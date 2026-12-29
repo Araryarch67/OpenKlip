@@ -1,0 +1,30 @@
+//! Inti OpenKlip: pemilihan kandidat, penyuntingan, SEO, dan antrean publikasi. Tanpa ketergantungan UI.
+
+pub mod analytics;
+pub mod anim;
+pub mod config;
+pub mod copywriting;
+pub mod db;
+pub mod discovery;
+pub mod editor;
+pub mod engine;
+pub mod fx;
+pub mod import;
+pub mod mcp;
+pub mod media;
+pub mod model;
+pub mod openpost;
+pub mod paths;
+pub mod photo;
+pub mod pipeline;
+pub mod proc;
+pub mod publish;
+pub mod render;
+pub mod secrets;
+pub mod selection;
+pub mod seo;
+pub mod snapshot;
+pub mod social;
+pub mod timeline;
+pub mod tools;
+pub mod voice;

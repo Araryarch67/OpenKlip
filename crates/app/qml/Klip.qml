@@ -1,0 +1,113 @@
+import QtQuick
+import QtQuick.Layouts
+import openklip
+
+Laman {
+    id: root
+    judul: "Klip"
+    property var pilihan: null
+    property bool manual: false
+    readonly property var k: Store.clips.find(c => c.id === pilihan) || Store.clips[0] || null
+    readonly property bool terkunci: !!k && k.publications.length > 0
+    aksi: [ Btn { text: root.manual ? "Tutup formulir" : "Klip manual"; ikon: root.manual ? "tutup" : "tambah"; onClicked: root.manual = !root.manual } ]
+
+    Kartu {
+        visible: root.manual
+        judul: "Klip manual"
+        info: "Hasilnya hanya disimpan di komputer, tidak pernah diposting otomatis."
+        Isian { id: mVideo; label: "Berkas live"; placeholder: "Pilih video"; pilihan: Btn { text: "Pilih"; onClicked: { fd.jenis = "video"; fd.target = mVideo; fd.open() } } }
+        RowLayout {
+            spacing: 16
+            Isian { id: mAt; label: "Momennya di menit"; placeholder: "1:23:45"; Layout.preferredWidth: 160; Layout.fillWidth: false }
+            Isian { id: mHook; label: "Hook (boleh kosong)"; placeholder: "Dia tidak sadar musuhnya di belakang" }
+        }
+        Isian { id: mJudul; label: "Judul (boleh kosong)" }
+        Isian { id: mTrans; label: "Transkrip (boleh kosong)"; placeholder: "SRT atau VTT"; pilihan: Btn { text: "Pilih"; onClicked: { fd.jenis = "teks"; fd.target = mTrans; fd.open() } } }
+        Btn { text: "Buat klip"; primary: true; enabled: !Store.job && mVideo.text && mAt.text
+            onClicked: if (Store.call("clip.manual", {path: mVideo.text, at: mAt.text, hook: mHook.text, title: mJudul.text, transcript: mTrans.text}) !== undefined) root.manual = false }
+        PilihBerkas { id: fd; property var target; onDipilih: p => target.text = p }
+    }
+    Kosong { visible: !root.k; ikon: "klip"; judul: "Belum ada klip"; isi: "Klip otomatis, klip manual, dan hasil editor terkumpul di sini."; tombol: "Buka editor video"; onKlik: Store.page = "Editor" }
+
+    RowLayout {
+        visible: !!root.k
+        Layout.fillWidth: true
+        spacing: 16
+        Kartu {
+            Layout.preferredWidth: 270; Layout.fillWidth: false; Layout.alignment: Qt.AlignTop
+            jarak: 4
+            Repeater {
+                model: Store.clips
+                delegate: Rectangle {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    implicitHeight: cc.implicitHeight + 16
+                    radius: 8
+                    color: root.k && root.k.id === modelData.id ? Theme.accentSoft : hh.hovered ? Theme.hover : "transparent"
+                    HoverHandler { id: hh; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: root.pilihan = modelData.id }
+                    ColumnLayout {
+                        id: cc
+                        x: 10; y: 8; width: parent.width - 20
+                        spacing: 5
+                        Txt { text: modelData.title || "Tanpa judul"; font.pixelSize: 13; Layout.fillWidth: true; maximumLineCount: 2; elide: Text.ElideRight }
+                        RowLayout {
+                            Pill { text: modelData.label; kind: dari(modelData.status) }
+                            Txt { text: Theme.waktu(modelData.created_at); dim: true; font.pixelSize: 12 }
+                        }
+                    }
+                }
+            }
+        }
+        Player { Layout.preferredWidth: 300; Layout.preferredHeight: 533; Layout.alignment: Qt.AlignTop; path: root.k && root.k.output_path || "" }
+        ColumnLayout {
+            Layout.fillWidth: true; Layout.alignment: Qt.AlignTop
+            spacing: 16
+            Kartu {
+                judul: "Judul dan teks"
+                info: root.terkunci ? "Sudah masuk antrean, jadi teksnya dikunci." : ""
+                enabled: !root.terkunci
+                Isian { id: eJudul; label: "Judul"; text: root.k && root.k.title || "" }
+                Isian { id: eDesk; label: "Deskripsi"; multi: true; text: root.k && root.k.description || "" }
+                Isian { id: eTag; label: "Hashtag"; text: root.k && root.k.hashtags || "" }
+                Btn { visible: !root.terkunci; text: "Simpan teks"; onClicked: Store.call("clip.copy", {id: root.k.id, title: eJudul.text, description: eDesk.text, hashtags: eTag.text}) }
+            }
+            RowLayout {
+                spacing: 8
+                Btn { text: "Posting"; primary: true; ikon: "kirim"; visible: !!root.k && root.k.kind !== "manual" && root.k.status === "ready"; onClicked: Store.call("clip.post", {id: root.k.id}) }
+                Btn { text: "Buka di editor"; ikon: "gunting"; visible: !!root.k && !!root.k.editable; onClicked: if (Store.call("editor.open", {id: root.k.id}) !== undefined) Store.page = "Editor" }
+                Btn { text: "Tulis post"; ikon: "pena"; visible: !!root.k && !!root.k.output_path && root.k.kind !== "manual"; tip: "Pilih akun, waktu, dan teks sendiri"; onClicked: Store.tulis({text: [root.k.title, root.k.description, root.k.hashtags].filter(x => x).join("\n\n"), title: root.k.title, files: [root.k.output_path]}) }
+                Btn { text: "Buka folder"; visible: !!root.k && !!root.k.output_path; onClicked: Qt.openUrlExternally(Theme.url(root.k.output_path.replace(/[\/\\][^\/\\]*$/, ""))) }
+            }
+            Kartu {
+                judul: "Saran supaya mudah ditemukan" + (root.k && root.k.seo ? " (" + root.k.seo.score + "/100)" : "")
+                info: "Perkiraan dari judul, hook, dan durasi. Bukan jaminan ramai."
+                visible: !!root.k && !!root.k.seo
+                Repeater {
+                    model: root.k && root.k.seo ? (root.k.seo.checks || []) : []
+                    delegate: RowLayout {
+                        required property var modelData
+                        Layout.fillWidth: true; spacing: 10
+                        Ikon { name: modelData.ok ? "cek" : "kurang"; size: 15; color: modelData.ok ? Theme.ok : Theme.warn; Layout.alignment: Qt.AlignTop; Layout.topMargin: 2 }
+                        Txt { text: modelData.ok ? modelData.label : modelData.label + ": " + modelData.tip; font.pixelSize: 13; Layout.fillWidth: true }
+                    }
+                }
+            }
+            Kartu {
+                judul: "Urutan momen"
+                visible: !!root.k && !!root.k.segments && root.k.segments.length > 0
+                Repeater {
+                    model: root.k && root.k.segments || []
+                    delegate: RowLayout {
+                        required property var modelData
+                        Layout.fillWidth: true; spacing: 12
+                        Txt { text: ({setup: "Awal", action: "Aksi", resolution: "Akhir", reaction: "Reaksi"})[modelData.role] || modelData.role || ""; font.pixelSize: 13; Layout.preferredWidth: 70 }
+                        Txt { text: Theme.jam(modelData.start) + " sampai " + Theme.jam(modelData.end); dim: true; font.pixelSize: 13; Layout.fillWidth: true }
+                        Txt { text: Math.round(modelData.end - modelData.start) + " dtk"; dim: true; font.pixelSize: 13 }
+                    }
+                }
+            }
+            Txt { visible: !!text; text: root.k ? root.k.error || root.k.note || "" : ""; color: root.k && root.k.error ? Theme.bad : Theme.dim; font.pixelSize: 13; Layout.fillWidth: true }
+        }
+    }
+}

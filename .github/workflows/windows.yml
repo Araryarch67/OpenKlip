@@ -1,0 +1,31 @@
+name: Windows
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.3"
+          arch: win64_msvc2022_64
+          modules: qtmultimedia qtimageformats qtshadertools
+          cache: true
+      - run: cargo test -p openklip-core --lib
+      - run: cargo build --release
+      - name: Kumpulkan berkas
+        run: |
+          mkdir OpenKlip
+          copy target\release\openklip.exe OpenKlip\
+          copy target\release\openklip-cli.exe OpenKlip\
+          copy README.md OpenKlip\
+          windeployqt --release --qmldir crates\app\qml OpenKlip\openklip.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenKlip-Windows
+          path: OpenKlip

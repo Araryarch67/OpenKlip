@@ -1,0 +1,321 @@
+//! Uji menyeluruh dengan media sintetis: pemilihan → klip sungguhan → antrean ke OpenPost tiruan.
+//! Butuh ffmpeg. Render FilmCraft diuji bila `filmcraft-cli` tersedia.
+
+use openklip_core::config::Settings;
+use openklip_core::db::Db;
+use openklip_core::discovery::{Discovery, FixtureData};
+use openklip_core::model::*;
+use openklip_core::openpost::OpenPost;
+use openklip_core::pipeline::{self, Ctx, ManualRequest, Outcome};
+use openklip_core::publish::{Publisher, enqueue};
+use openklip_core::{media, render, timeline};
+use serde_json::{Value, json};
+use std::path::Path;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+fn make_media(dir: &Path, id: &str, secs: u32) {
+    let ok = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("testsrc2=s=1280x720:r=30:d={secs}"), "-f", "lavfi", "-i"])
+        .arg(format!("sine=f=300:d={secs}"))
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest"])
+        .arg(dir.join(format!("{id}.mp4")))
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let ts = |t: f64| format!("00:{:02}:{:06.3}", (t / 60.0) as u32, t % 60.0);
+    let mut v = String::from("WEBVTT\n\n");
+    let mut t = 0.0;
+    let mut i = 0;
+    while t + 2.5 < secs as f64 {
+        let line = if i % 9 == 8 { "akhirnya menang juga gila!" } else { "oke kita coba jalan ke sana dulu" };
+        v += &format!("{} --> {}\n{line}\n\n", ts(t), ts(t + 2.5));
+        t += if i % 9 == 8 { 4.0 } else { 2.8 };
+        i += 1;
+    }
+    std::fs::write(dir.join(format!("{id}.id.vtt")), v).unwrap();
+}
+
+fn settings(root: &Path) -> Settings {
+    let mut s = Settings {
+        ai_planner: false,
+        output_dir: root.join("hasil"),
+        work_dir: root.join("kerja"),
+        media_library_dir: root.join("media"),
+        renderer: "bawaan".into(),
+        openpost_workspace_id: "w1".into(),
+        ..Settings::default()
+    };
+    s.openpost_accounts = [("youtube", "yt"), ("facebook", "fb"), ("instagram", "ig")].map(|(a, b)| (a.into(), b.into())).into();
+    std::fs::create_dir_all(&s.media_library_dir).unwrap();
+    s
+}
+
+fn fixture() -> FixtureData {
+    let e = |id: &str, ch: &str, title: &str, views: i64, ended: &str| {
+        json!({"id":id,"channel_id":ch,"title":title,"views":views,"likes":null,"ended_at":ended,"duration_s":7200.0,
+            "live_status":"was_live","has_transcript":true,"verified":true,"list_index":0})
+    };
+    serde_json::from_value(json!({"now":"2026-12-29T12:00:00Z","entries":[
+        e("baru2","windah","Main horor","10".parse().unwrap(),"2026-12-28T10:00:00Z"),
+        e("baru1","luthfi","Ngobrol santai",5,"2026-12-29T10:00:00Z"),
+        e("arsip1","deankt","Turnamen besar",9000,"2025-01-01T10:00:00Z"),
+        e("coc1","ciduk","Jawab pertanyaan penonton",99,"2026-12-29T11:00:00Z")]}))
+    .unwrap()
+}
+
+fn ctx(root: &Path) -> Ctx {
+    let settings = settings(root);
+    let db = Db::open(&root.join("t.db")).unwrap();
+    db.save_settings(&settings).unwrap();
+    Ctx { db: Arc::new(Mutex::new(db)), settings, discovery: Discovery::Fixture(fixture()) }
+}
+
+#[tokio::test]
+async fn run_picks_newest_with_media_then_archive_then_exhausts() {
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(d.path());
+    let (recent, archive, skipped) = {
+        assert_eq!(pipeline::run_auto(&c, "manual").await.unwrap(), Outcome::Exhausted);
+        pipeline::candidates(&c).unwrap()
+    };
+    assert_eq!(recent.iter().map(|x| x.entry.id.as_str()).collect::<Vec<_>>(), ["baru1", "baru2"]);
+    assert_eq!(archive[0].entry.id, "arsip1");
+    assert!(skipped.iter().any(|x| x.entry.id == "coc1"));
+
+    make_media(&c.settings.media_library_dir, "baru2", 90);
+    make_media(&c.settings.media_library_dir, "arsip1", 90);
+    let mut picked = vec![];
+    for _ in 0..2 {
+        let Outcome::Clip(id) = pipeline::run_auto(&c, "auto").await.unwrap() else { panic!("tanpa klip") };
+        let clip = c.db.lock().unwrap().clip(id).unwrap().unwrap();
+        assert_eq!(clip.status, ClipStatus::Ready.code());
+        let i = render::probe(&c.settings, Path::new(clip.output_path.as_deref().unwrap())).await.unwrap();
+        assert_eq!((i.width, i.height, i.video_codec.as_str(), i.audio_codec.as_deref()), (1080, 1920, "h264", Some("aac")));
+        assert!((30.0..=103.0).contains(&i.duration), "{}", i.duration);
+        assert!(c.db.lock().unwrap().clip_doc(id).unwrap().is_some());
+        // Posting belum aktif: tidak ada tugas publikasi.
+        assert!(c.db.lock().unwrap().publications_for_clip(id).unwrap().is_empty());
+        picked.push(clip.source_id.unwrap());
+    }
+    assert_eq!(picked, ["baru2", "arsip1"]);
+    assert_eq!(pipeline::run_auto(&c, "auto").await.unwrap(), Outcome::Exhausted);
+}
+
+#[tokio::test]
+async fn own_transcript_replaces_missing_youtube_subtitles() {
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(d.path());
+    {
+        let db = c.db.lock().unwrap();
+        for e in fixture().entries {
+            db.upsert_source(&SourceEntry { has_transcript: Some(false), ..e.entry }).unwrap();
+        }
+    }
+    let ids = |c: &Ctx| pipeline::candidates(c).unwrap().0.iter().map(|x| x.entry.id.clone()).collect::<Vec<_>>();
+    assert!(ids(&c).is_empty());
+    std::fs::write(c.settings.media_library_dir.join("baru1.srt"), "1\n00:00:01,000 --> 00:00:02,000\nhalo\n").unwrap();
+    assert_eq!(ids(&c), ["baru1"]);
+}
+
+#[tokio::test]
+async fn manual_clip_is_export_only() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = ctx(d.path());
+    c.settings.publishing_enabled = true;
+    let lib = c.settings.media_library_dir.clone();
+    make_media(&lib, "lokal", 80);
+    let req = |at| ManualRequest { path: lib.join("lokal.mp4"), at, transcript: None, hook: "Lihat ini!".into(), title: "Uji".into() };
+    let id = pipeline::manual(&c, &req(40.0)).await.unwrap();
+    let db = c.db.lock().unwrap();
+    assert_eq!(db.clip(id).unwrap().unwrap().status, ClipStatus::Exported.code());
+    assert!(db.publications_for_clip(id).unwrap().is_empty());
+    drop(db);
+    assert!(pipeline::manual(&c, &req(500.0)).await.is_err());
+}
+
+#[tokio::test]
+async fn interrupted_clip_resumes_after_restart() {
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(d.path());
+    make_media(&c.settings.media_library_dir, "baru1", 80);
+    let (run, lost, clip) = {
+        let db = c.db.lock().unwrap();
+        for e in fixture().entries {
+            db.upsert_source(&e.entry).unwrap();
+        }
+        let t = media::load_transcript(&c.settings.media_library_dir.join("baru1.id.vtt")).unwrap();
+        let p = timeline::heuristic_plan(&t, Some(80.0), &timeline::Limits::from_settings(&c.settings), None).unwrap();
+        let (run, lost) = (db.create_run("auto").unwrap(), db.create_run("auto").unwrap());
+        let clip = db.create_clip(Some(run), "auto", Some("baru1"), Some("luthfi"), None, &serde_json::to_string(&p).unwrap()).unwrap();
+        db.set_clip_status(clip, ClipStatus::Rendering, "x").unwrap();
+        (run, lost, clip)
+    };
+    assert_eq!(pipeline::recover(&c).await.unwrap(), [clip]);
+    let db = c.db.lock().unwrap();
+    assert_eq!(db.clip(clip).unwrap().unwrap().status, "ready");
+    let st = |id: i64| db.conn.query_row("SELECT status FROM runs WHERE id=?1", [id], |r| r.get::<_, String>(0)).unwrap();
+    assert_eq!((st(run).as_str(), st(lost).as_str()), ("clip_ready", "interrupted"));
+}
+
+#[tokio::test]
+async fn filmcraft_renders_same_document() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = ctx(d.path());
+    c.settings.renderer = "filmcraft".into();
+    if !render::filmcraft_available(&c.settings).await {
+        eprintln!("filmcraft-cli tidak ada, dilewati");
+        return;
+    }
+    let lib = c.settings.media_library_dir.clone();
+    make_media(&lib, "lokal", 60);
+    let id = pipeline::manual(&c, &ManualRequest { path: lib.join("lokal.mp4"), at: 30.0, transcript: None, hook: "Tunggu reaksinya!".into(), title: "Uji FilmCraft".into() })
+        .await
+        .unwrap();
+    let clip = c.db.lock().unwrap().clip(id).unwrap().unwrap();
+    if let Ok(keep) = std::env::var("OPENKLIP_KEEP") {
+        std::fs::copy(clip.output_path.unwrap(), Path::new(&keep).join("filmcraft.mp4")).unwrap();
+    }
+}
+
+// ---------- OpenPost tiruan ----------
+
+#[derive(Default)]
+struct Mock {
+    log: Vec<String>,
+    /// kunci idempoten → indeks publikasi
+    keys: std::collections::HashMap<String, usize>,
+    pubs: Vec<Value>,
+    fb_quota_hits: u32,
+}
+
+async fn serve(m: Arc<Mutex<Mock>>) -> String {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let b2 = base.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = l.accept().await.unwrap();
+            let (m, base) = (m.clone(), b2.clone());
+            tokio::spawn(async move {
+                let mut buf = vec![];
+                let mut tmp = vec![0u8; 65536];
+                let (head, len, at) = loop {
+                    let n = s.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let h = String::from_utf8_lossy(&buf[..i]).to_string();
+                        let len = h.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|x| x.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                        break (h, len, i + 4);
+                    }
+                };
+                while buf.len() < at + len {
+                    let n = s.read(&mut tmp).await.unwrap();
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let first = head.lines().next().unwrap().to_string();
+                let key = head.lines().find_map(|l| l.split_once(": ").filter(|x| x.0.eq_ignore_ascii_case("idempotency-key")).map(|x| x.1.to_string()));
+                let body: Value = serde_json::from_slice(&buf[at..]).unwrap_or(Value::Null);
+                assert!(head.to_lowercase().contains("authorization: bearer rahasia"), "{first}");
+                let (code, out) = reply(&mut m.lock().unwrap(), &base, &first, key, body);
+                let out = out.to_string();
+                let _ = s.write_all(format!("HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{out}", out.len()).as_bytes()).await;
+            });
+        }
+    });
+    base
+}
+
+fn reply(m: &mut Mock, base: &str, first: &str, key: Option<String>, body: Value) -> (u16, Value) {
+    let mut p = first.split(' ');
+    let (method, path) = (p.next().unwrap(), p.next().unwrap());
+    m.log.push(format!("{method} {path}"));
+    if path.ends_with("/upload-session") {
+        return (200, json!({"media_id":"m1","upload":{"mode":"single","method":"PUT","url":format!("{base}/up")},"complete_url":"/api/v1/media/m1/complete"}));
+    }
+    if path == "/up" || path.ends_with("/complete") {
+        return (200, json!({}));
+    }
+    if method == "POST" && path == "/api/v1/publications" {
+        let i = *m.keys.entry(key.unwrap()).or_insert_with(|| {
+            m.pubs.push(json!({"id":format!("p{}", m.pubs.len()),"revision":1,"status":"ready",
+                "renditions":[{"account":body["renditions"][0]["social_account_id"],"status":"ready"}]}));
+            m.pubs.len() - 1
+        });
+        return (201, m.pubs[i].clone());
+    }
+    let id = path.split('/').nth(4).unwrap();
+    let i: usize = id[1..].parse().unwrap();
+    let quota = m.pubs[i]["renditions"][0]["account"] == "fb";
+    if path.ends_with("/publish-now") || path.ends_with("/retry") {
+        let r = if quota && m.fb_quota_hits == 0 {
+            m.fb_quota_hits += 1;
+            json!({"account":"fb","status":"failed","error_code":"rate_limit","error_http_status":429,"error_message":"kuota habis","error_retryable":true,"delivery":{"recovery_action":"retry"}})
+        } else {
+            json!({"account":m.pubs[i]["renditions"][0]["account"],"status":"published","external_url":format!("https://contoh.id/{id}"),"external_id":id})
+        };
+        m.pubs[i]["renditions"][0] = r;
+        return (202, json!({}));
+    }
+    (200, m.pubs[i].clone())
+}
+
+#[tokio::test]
+async fn publications_are_independent_and_never_resent() {
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(d.path());
+    let mock = Arc::new(Mutex::new(Mock::default()));
+    let base = serve(mock.clone()).await;
+    let clip = {
+        let db = c.db.lock().unwrap();
+        let id = db.create_clip(None, "auto", None, None, None, "{}").unwrap();
+        let f = d.path().join("k.mp4");
+        std::fs::write(&f, vec![1u8; 200_000]).unwrap();
+        db.set_clip_output(id, f.to_str().unwrap(), 60.0, "Judul", "Isi", "#a #b").unwrap();
+        assert_eq!(enqueue(&db, &c.settings, id).unwrap().len(), 3);
+        assert_eq!(enqueue(&db, &c.settings, id).unwrap().len(), 3);
+        assert_eq!(db.publications_for_clip(id).unwrap().len(), 3);
+        id
+    };
+    let api = OpenPost::new(&base, Some("rahasia".into())).unwrap();
+    let p = Publisher { db: &c.db, settings: &c.settings, api: &api };
+    let skip_wait = || c.db.lock().unwrap().conn.execute("UPDATE publications SET retry_at=NULL", []).unwrap();
+    let status = |pf: &str| c.db.lock().unwrap().publications_for_clip(clip).unwrap().into_iter().find(|p| p.platform == pf).unwrap();
+
+    assert!(p.tick().await.unwrap().is_empty());
+    skip_wait();
+    let mut done = p.tick().await.unwrap();
+    assert_eq!(done.len(), 2);
+    assert_eq!(status("facebook").status, "waiting_quota");
+    assert!(status("facebook").retry_at.is_some());
+    // Belum waktunya: tidak ada permintaan baru.
+    let n = mock.lock().unwrap().log.len();
+    p.tick().await.unwrap();
+    assert_eq!(mock.lock().unwrap().log.len(), n);
+    skip_wait();
+    p.tick().await.unwrap();
+    skip_wait();
+    done.extend(p.tick().await.unwrap());
+    assert_eq!(done.len(), 3);
+    assert_eq!(status("facebook").status, "published");
+    assert!(status("youtube").post_url.unwrap().starts_with("https://contoh.id/"));
+
+    let db = c.db.lock().unwrap();
+    for x in &done {
+        assert!(db.claim_notification(&x.id).unwrap());
+        assert!(!db.claim_notification(&x.id).unwrap());
+        assert!(!db.requeue_publication(&x.id).unwrap());
+    }
+    drop(db);
+    let n = mock.lock().unwrap().log.len();
+    skip_wait();
+    p.tick().await.unwrap();
+    let m = mock.lock().unwrap();
+    assert_eq!(m.log.len(), n);
+    assert_eq!(m.log.iter().filter(|l| l.ends_with("/upload-session")).count(), 1);
+    assert_eq!(m.log.iter().filter(|l| l.ends_with("/publish-now")).count(), 3);
+}

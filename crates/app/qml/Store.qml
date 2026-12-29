@@ -1,0 +1,91 @@
+pragma Singleton
+import QtQuick
+import openklip
+
+// Satu-satunya pintu ke mesin Rust. `s` berisi keadaan; tiap bagian hanya diganti bila isinya berubah.
+Item {
+    id: root
+    property var runs: []
+    property var events: []
+    property var candidates: []
+    property var clips: []
+    property var animations: []
+    property var designs: []
+    property var channels: []
+    property var analytics: ({})
+    property var settings: ({channels: [], platforms: [], openpost_accounts: {}})
+    property int imported: 0
+    property bool paused: false
+    property var next_run: null
+    property var job: null
+    property var openpost: ({connected: false, login: "off", accounts: [], workspaces: []})
+    property var tools: []
+    property var notices: []
+    property int editor_rev: 0
+    property var editor_clip: null
+    property bool preparing: false
+    property var preview: null
+
+    property string page: "Ringkasan"
+    property string settingTab: "Alat"
+    property var draft: null
+    property var toast: null
+    property int lastNotice: -1
+    property var cache: ({})
+    property var waiting: ({})
+    property int seq: 0
+    readonly property var catalog: call("catalog") || ({})
+    readonly property var styles: call("styles") || []
+
+    signal ditolak(string pesan)
+
+    function apply(json) {
+        if (!json) return
+        const v = JSON.parse(json)
+        for (const k in v) {
+            const j = JSON.stringify(v[k])
+            if (cache[k] === j) continue
+            cache[k] = j
+            if (k in root) root[k] = v[k]
+        }
+        const n = notices.length ? notices[notices.length - 1] : null
+        if (n && n.id > lastNotice) {
+            if (lastNotice >= 0 || n.kind === "error") toast = {kind: n.kind, text: n.text}
+            lastNotice = n.id
+        } else if (lastNotice < 0) lastNotice = 0
+    }
+    function gagal(m) { toast = {kind: "error", text: m}; ditolak(m) }
+    function call(name, args) {
+        const r = JSON.parse(backend.call(name, JSON.stringify(args || {})))
+        if (r.error !== undefined) { gagal(r.error); return undefined }
+        if (r.ok && r.ok.message) toast = {kind: "ok", text: r.ok.message}
+        return r.ok === null ? null : r.ok
+    }
+    // `call` tanpa pesan galat, untuk hal yang wajar gagal.
+    function coba(name, args) {
+        const r = JSON.parse(backend.call(name, JSON.stringify(args || {})))
+        return r.error !== undefined ? undefined : r.ok
+    }
+    function ask(name, args, ok, fail) {
+        const i = ++seq
+        waiting[i] = {ok: ok, fail: fail}
+        backend.request(i, name, JSON.stringify(args || {}))
+    }
+    function kunci() { return "ok-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10) }
+    function simpan(patch) { return call("settings.save", patch) !== undefined }
+    function buka(p, tab) { if (tab) settingTab = tab; page = p }
+    function tulis(d) { draft = d; page = "Tulis" }
+
+    Backend {
+        id: backend
+        onStateJsonChanged: root.apply(stateJson)
+        onReplied: (id, result) => {
+            const w = root.waiting[id]; delete root.waiting[id]
+            const r = JSON.parse(result)
+            if (!w) return
+            if (r.error !== undefined) { if (w.fail) w.fail(r.error); else root.gagal(r.error) }
+            else if (w.ok) w.ok(r.ok)
+        }
+        Component.onCompleted: root.apply(stateJson)
+    }
+}

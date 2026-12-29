@@ -1,0 +1,820 @@
+//! Dokumen edit: satu trek video magnetik, trek audio, dan trek teks. Dipakai bersama oleh auto-kliping,
+//! editor timeline di aplikasi, dan kedua renderer. Semua operasi murni; waktu dalam detik.
+
+use crate::fx::{AudioFx, Fx, Transition};
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const FPS: f64 = 30.0;
+pub const MIN_LEN: f64 = 0.1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Look {
+    /// Video di tengah dengan latar blur.
+    Framed,
+    /// Video memenuhi layar.
+    Cover,
+    /// Hanya latar blur (kartu hook).
+    Blur,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VideoItem {
+    pub id: u32,
+    /// Kosong = layar hitam (kartu outro).
+    pub src: String,
+    pub start: f64,
+    pub dur: f64,
+    /// Titik awal di media sumber.
+    pub inp: f64,
+    /// Panjang media sumber.
+    pub src_dur: f64,
+    pub look: Look,
+    /// Skala terhadap lebar layar (1 = pas).
+    pub zoom: f64,
+    /// Mulai dari skala normal lalu mendekat.
+    pub push_in: bool,
+    pub gain_db: f64,
+    pub muted: bool,
+    pub has_audio: bool,
+    #[serde(default, skip_serializing_if = "Fx::is_default")]
+    pub fx: Fx,
+    /// Transisi menuju klip berikutnya.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Transition>,
+}
+
+impl VideoItem {
+    pub fn new(src: String, dur: f64, src_dur: f64, look: Look, has_audio: bool) -> Self {
+        VideoItem {
+            id: 0, src, start: 0.0, dur, inp: 0.0, src_dur, look, zoom: if look == Look::Framed { 1.2 } else { 1.0 }, push_in: false,
+            gain_db: 0.0, muted: false, has_audio, fx: Fx::default(), transition: None,
+        }
+    }
+
+    /// Panjang bagian sumber yang dipakai.
+    pub fn span(&self) -> f64 {
+        self.dur * self.fx.speed
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioItem {
+    pub id: u32,
+    pub src: String,
+    pub start: f64,
+    pub dur: f64,
+    pub inp: f64,
+    pub src_dur: f64,
+    pub gain_db: f64,
+    #[serde(default, skip_serializing_if = "AudioFx::is_default")]
+    pub fx: AudioFx,
+    /// Pelankan otomatis saat ada suara di klip video.
+    #[serde(default)]
+    pub duck: bool,
+}
+
+impl AudioItem {
+    pub fn new(src: String, start: f64, dur: f64) -> Self {
+        AudioItem { id: 0, src, start, dur, inp: 0.0, src_dur: dur, gain_db: 0.0, fx: AudioFx::default(), duck: false }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextItem {
+    pub id: u32,
+    pub text: String,
+    pub start: f64,
+    pub dur: f64,
+    pub size: f64,
+    pub color: String,
+    /// Garis tengah teks, 0–1 dari tinggi layar.
+    pub y: f64,
+    pub opacity: f64,
+    pub outline: bool,
+    pub pop: bool,
+    #[serde(default, skip_serializing_if = "TextStyle::is_default")]
+    pub style: TextStyle,
+}
+
+impl TextItem {
+    pub fn new(text: impl Into<String>, start: f64, dur: f64, size: f64, y: f64) -> Self {
+        TextItem {
+            id: 0, text: text.into(), start, dur, size, color: "#ffffff".into(), y, opacity: 100.0, outline: true, pop: false, style: TextStyle::default(),
+        }
+    }
+}
+
+/// Gaya teks tambahan di luar gaya klip otomatis.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextStyle {
+    /// Garis tengah mendatar, 0–1 dari lebar layar.
+    pub x: f64,
+    pub font: String,
+    pub italic: bool,
+    /// Warna kotak di belakang teks; kosong = tanpa kotak.
+    pub boxed: String,
+    pub rotation: f64,
+    /// "", fade, slide, type, karaoke
+    pub anim: String,
+    pub fade_out: bool,
+    /// "", down, up — teks diganti hitungan waktu.
+    pub timer: String,
+    /// Bagian dari takarir, supaya gayanya bisa diubah sekaligus.
+    pub caption: bool,
+}
+
+impl Default for TextStyle {
+    fn default() -> Self {
+        TextStyle {
+            x: 0.5, font: String::new(), italic: false, boxed: String::new(), rotation: 0.0, anim: String::new(), fade_out: false,
+            timer: String::new(), caption: false,
+        }
+    }
+}
+
+impl TextStyle {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+    /// Gaya yang hanya bisa digambar mesin FFmpeg.
+    fn plain(&self) -> bool {
+        TextStyle { caption: false, ..self.clone() }.is_default()
+    }
+}
+
+/// Gambar, video, atau bentuk di atas video utama. Ukuran dan posisi relatif terhadap kanvas.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Overlay {
+    pub id: u32,
+    pub src: String,
+    pub video: bool,
+    /// Bentuk yang digambar aplikasi; `src` berisi hasil gambarnya.
+    pub shape: String,
+    pub color: String,
+    pub start: f64,
+    pub dur: f64,
+    pub inp: f64,
+    pub src_dur: f64,
+    /// Lebar / tinggi.
+    pub aspect: f64,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub rotation: f64,
+    pub opacity: f64,
+    /// "", round, circle
+    pub mask: String,
+    /// Warna layar hijau yang dihapus; kosong = tidak ada.
+    pub key: String,
+    /// "", fade, slide
+    pub anim: String,
+    /// Bergerak ke [x, y, w] sampai akhir klip.
+    pub to: Option<[f64; 3]>,
+    pub gain_db: f64,
+    pub muted: bool,
+    pub has_audio: bool,
+}
+
+impl Default for Overlay {
+    fn default() -> Self {
+        Overlay {
+            id: 0, src: String::new(), video: false, shape: String::new(), color: "#ffd60a".into(), start: 0.0, dur: 3.0, inp: 0.0, src_dur: 1e6,
+            aspect: 1.0, x: 0.5, y: 0.5, w: 0.4, rotation: 0.0, opacity: 100.0, mask: String::new(), key: String::new(), anim: String::new(),
+            to: None, gain_db: 0.0, muted: false, has_audio: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Doc {
+    pub video: Vec<VideoItem>,
+    pub overlay: Vec<Overlay>,
+    pub audio: Vec<AudioItem>,
+    pub text: Vec<TextItem>,
+    pub markers: Vec<f64>,
+    pub w: u32,
+    pub h: u32,
+    pub next_id: u32,
+}
+
+impl Default for Doc {
+    fn default() -> Self {
+        Doc { video: vec![], overlay: vec![], audio: vec![], text: vec![], markers: vec![], w: 1080, h: 1920, next_id: 0 }
+    }
+}
+
+pub const CANVAS: &[(u32, u32)] = &[(1080, 1920), (1080, 1080), (1080, 1350), (1920, 1080)];
+
+fn color(s: &str) -> Result<String> {
+    if s.len() != 7 || !s.starts_with('#') || !s[1..].chars().all(|x| x.is_ascii_hexdigit()) {
+        bail!("warna harus seperti #ffd60a");
+    }
+    Ok(s.to_lowercase())
+}
+
+/// Timpa kolom yang dikenal saja; tipe yang salah menghasilkan galat.
+fn patch<T: Serialize + serde::de::DeserializeOwned>(cur: &T, p: &Value) -> Result<T> {
+    let mut v = serde_json::to_value(cur)?;
+    if let (Some(o), Some(n)) = (v.as_object_mut(), p.as_object()) {
+        o.extend(n.iter().map(|(k, x)| (k.clone(), x.clone())));
+    }
+    serde_json::from_value(v).context("nilai tidak valid")
+}
+
+/// Bulatkan ke batas frame.
+pub fn snap(t: f64) -> f64 {
+    (t.max(0.0) * FPS).round() / FPS
+}
+
+impl Doc {
+    pub fn id(&mut self) -> u32 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    pub fn duration(&self) -> f64 {
+        let v = self.video.iter().map(|x| x.start + x.dur);
+        let a = self.audio.iter().map(|x| x.start + x.dur);
+        let o = self.overlay.iter().map(|x| x.start + x.dur);
+        v.chain(a).chain(o).chain(self.text.iter().map(|x| x.start + x.dur)).fold(0.0, f64::max)
+    }
+
+    pub fn video_end(&self) -> f64 {
+        self.video.last().map(|v| v.start + v.dur).unwrap_or(0.0)
+    }
+
+    pub fn push_video(&mut self, mut v: VideoItem) -> u32 {
+        v.id = self.id();
+        v.start = self.video_end();
+        v.dur = snap(v.dur);
+        self.video.push(v);
+        self.next_id
+    }
+
+    pub fn push_text(&mut self, mut t: TextItem) -> u32 {
+        t.id = self.id();
+        t.start = snap(t.start);
+        t.dur = snap(t.dur).max(1.0 / FPS);
+        self.text.push(t);
+        self.next_id
+    }
+
+    /// Trek video selalu rapat tanpa celah.
+    fn repack(&mut self) {
+        let mut at = 0.0;
+        for v in &mut self.video {
+            v.start = at;
+            at = snap(at + v.dur);
+        }
+    }
+
+    /// Hapus rentang `[a,b]` dari trek audio dan teks lalu geser isinya ke kiri.
+    fn ripple_out(&mut self, a: f64, b: f64) {
+        let d = b - a;
+        // (awal baru, panjang baru, tambahan titik masuk)
+        let cut = |s: f64, len: f64| -> Option<(f64, f64, f64)> {
+            let e = s + len;
+            if e <= a + 1e-6 {
+                Some((s, len, 0.0))
+            } else if s >= b - 1e-6 {
+                Some((s - d, len, 0.0))
+            } else {
+                let keep = (a - s).max(0.0) + (e - b).max(0.0);
+                (keep >= MIN_LEN).then(|| (s.min(a), keep, if s >= a { b - s } else { 0.0 }))
+            }
+        };
+        self.audio.retain_mut(|x| match cut(x.start, x.dur) {
+            // Audio yang menutupi seluruh potongan dibiarkan utuh (musik latar, suara pengisi).
+            Some(_) if x.start < a && x.start + x.dur > b => true,
+            Some((s, l, off)) => {
+                (x.start, x.dur, x.inp) = (snap(s), snap(l), x.inp + off);
+                true
+            }
+            None => false,
+        });
+        self.overlay.retain_mut(|x| match cut(x.start, x.dur) {
+            Some(_) if x.start < a && x.start + x.dur > b => true,
+            Some((s, l, off)) => {
+                (x.start, x.dur, x.inp) = (snap(s), snap(l), x.inp + off);
+                true
+            }
+            None => false,
+        });
+        self.markers.retain(|m| *m < a || *m > b);
+        for m in self.markers.iter_mut().filter(|m| **m > b) {
+            *m -= d;
+        }
+        self.text.retain_mut(|x| match cut(x.start, x.dur) {
+            Some((s, l, _)) => {
+                (x.start, x.dur) = (snap(s), snap(l));
+                true
+            }
+            None => false,
+        });
+    }
+
+    fn ripple_in(&mut self, at: f64, d: f64) {
+        for s in self.audio.iter_mut().map(|x| &mut x.start).chain(self.text.iter_mut().map(|x| &mut x.start)).chain(self.overlay.iter_mut().map(|x| &mut x.start)).chain(self.markers.iter_mut()) {
+            if *s >= at - 1e-6 {
+                *s = snap(*s + d);
+            }
+        }
+    }
+
+    pub fn split(&mut self, id: u32, t: f64) -> Result<u32> {
+        let t = snap(t);
+        let ok = |s: f64, d: f64| t - s >= MIN_LEN - 1e-6 && s + d - t >= MIN_LEN - 1e-6;
+        macro_rules! split {
+            ($track:ident, |$b:ident, $off:ident| $adj:expr, |$a:ident, $rest:ident| $left:expr) => {
+                if let Some(i) = self.$track.iter().position(|x| x.id == id) {
+                    let (s, d) = (self.$track[i].start, self.$track[i].dur);
+                    if !ok(s, d) {
+                        bail!("letakkan garis waktu di tengah klip untuk memotong");
+                    }
+                    let nid = self.id();
+                    let $off = t - s;
+                    let mut $b = self.$track[i].clone();
+                    self.$track[i].dur = $off;
+                    ($b.id, $b.start, $b.dur) = (nid, t, d - $off);
+                    $adj;
+                    let ($a, $rest) = (&mut self.$track[i], d - $off);
+                    $left;
+                    self.$track.insert(i + 1, $b);
+                    return Ok(nid);
+                }
+            };
+        }
+        split!(video, |b, off| {
+            if !b.fx.reverse {
+                b.inp += off * b.fx.speed;
+            }
+            b.push_in = false;
+            b.fx.fade_in = 0.0;
+        }, |a, rest| {
+            // Klip mundur memutar akhir sumber lebih dulu.
+            if a.fx.reverse {
+                a.inp += rest * a.fx.speed;
+            }
+            a.transition = None;
+            a.fx.fade_out = 0.0;
+        });
+        split!(overlay, |b, off| {
+            b.inp += off;
+            b.anim.clear();
+        }, |_a, _r| ());
+        split!(audio, |b, off| {
+            b.inp += off;
+            b.fx.fade_in = 0.0;
+        }, |a, _r| a.fx.fade_out = 0.0);
+        split!(text, |b, _off| b.pop = false, |_a, _r| ());
+        bail!("klip tidak ditemukan")
+    }
+
+    /// Hapus klip. Menghapus video ikut merapatkan teks dan audio setelahnya.
+    pub fn delete(&mut self, id: u32) -> Result<()> {
+        if let Some(i) = self.video.iter().position(|x| x.id == id) {
+            let v = self.video.remove(i);
+            self.ripple_out(v.start, v.start + v.dur);
+            self.repack();
+            return Ok(());
+        }
+        let n = self.audio.len() + self.text.len() + self.overlay.len();
+        self.audio.retain(|x| x.id != id);
+        self.text.retain(|x| x.id != id);
+        self.overlay.retain(|x| x.id != id);
+        if n == self.audio.len() + self.text.len() + self.overlay.len() {
+            bail!("klip tidak ditemukan");
+        }
+        Ok(())
+    }
+
+    /// Geser tepi klip ke waktu `t` di timeline.
+    pub fn trim(&mut self, id: u32, left: bool, t: f64) -> Result<()> {
+        // Boleh negatif: tepi kiri klip pertama ditarik ke luar untuk memunculkan isi sebelumnya.
+        let t = (t * FPS).round() / FPS;
+        if let Some(i) = self.video.iter().position(|x| x.id == id) {
+            let v = &mut self.video[i];
+            let (s, e) = (v.start, v.start + v.dur);
+            let r = v.fx.speed;
+            // Sisa sumber sebelum dan sesudah bagian yang dipakai, dalam detik garis waktu.
+            let (before, after) = (v.inp / r, ((v.src_dur - v.inp - v.span()) / r).max(0.0));
+            let (head, tail) = match (v.src.is_empty(), v.fx.reverse) {
+                (true, _) => (0.0, f64::INFINITY),
+                (_, false) => (before, after),
+                (_, true) => (after, before),
+            };
+            let (a, b) = if left {
+                let n = t.clamp(s - head, e - MIN_LEN);
+                if !v.fx.reverse {
+                    v.inp = (v.inp + (n - s) * r).max(0.0);
+                }
+                v.dur = e - n;
+                (s, n)
+            } else {
+                let n = t.clamp(s + MIN_LEN, e + tail);
+                if v.fx.reverse {
+                    v.inp = (v.inp + (e - n) * r).max(0.0);
+                }
+                v.dur = n - s;
+                (n, e)
+            };
+            if b > a {
+                self.ripple_out(a, b);
+            } else if a > b {
+                self.ripple_in(if left { s } else { e }, a - b);
+            }
+            self.repack();
+            return Ok(());
+        }
+        if let Some(x) = self.audio.iter_mut().find(|x| x.id == id) {
+            let e = x.start + x.dur;
+            if left {
+                let n = t.clamp((x.start - x.inp).max(0.0), e - MIN_LEN);
+                x.inp += n - x.start;
+                x.start = n;
+                x.dur = e - n;
+            } else {
+                x.dur = (t - x.start).clamp(MIN_LEN, x.src_dur - x.inp);
+            }
+            return Ok(());
+        }
+        if let Some(x) = self.overlay.iter_mut().find(|x| x.id == id) {
+            let e = x.start + x.dur;
+            let still = !x.video;
+            if left {
+                let n = t.clamp(if still { 0.0 } else { (x.start - x.inp).max(0.0) }, e - MIN_LEN);
+                x.inp = if still { 0.0 } else { x.inp + n - x.start };
+                (x.start, x.dur) = (n, e - n);
+            } else {
+                x.dur = (t - x.start).clamp(MIN_LEN, x.src_dur - x.inp);
+            }
+            return Ok(());
+        }
+        let x = self.text.iter_mut().find(|x| x.id == id).context("klip tidak ditemukan")?;
+        let e = x.start + x.dur;
+        if left {
+            x.start = t.clamp(0.0, e - MIN_LEN);
+            x.dur = e - x.start;
+        } else {
+            x.dur = (t - x.start).max(MIN_LEN);
+        }
+        Ok(())
+    }
+
+    /// Pindahkan klip. Video berpindah urutan; audio dan teks bebas di garis waktu.
+    pub fn move_to(&mut self, id: u32, t: f64) -> Result<()> {
+        if let Some(i) = self.video.iter().position(|x| x.id == id) {
+            // Tepi yang memimpin gerakan harus melewati tengah klip tetangga.
+            let v = self.video.remove(i);
+            let edge = if t < v.start { t } else { t + v.dur };
+            let j = self.video.iter().filter(|x| x.start + x.dur / 2.0 < edge).count();
+            self.video.insert(j, v);
+            self.repack();
+            return Ok(());
+        }
+        let t = snap(t);
+        if let Some(x) = self.audio.iter_mut().find(|x| x.id == id) {
+            x.start = t;
+        } else if let Some(x) = self.overlay.iter_mut().find(|x| x.id == id) {
+            x.start = t;
+        } else {
+            self.text.iter_mut().find(|x| x.id == id).context("klip tidak ditemukan")?.start = t;
+        }
+        Ok(())
+    }
+
+    /// Pisahkan suara dari klip video agar bisa dipotong sendiri.
+    pub fn detach_audio(&mut self, id: u32) -> Result<u32> {
+        let i = self.video.iter().position(|x| x.id == id).context("pilih klip video")?;
+        let v = self.video[i].clone();
+        if !v.has_audio || v.muted {
+            bail!("klip ini tidak punya suara untuk dipisahkan");
+        }
+        self.video[i].muted = true;
+        if v.fx.speed != 1.0 || v.fx.reverse {
+            bail!("kembalikan kecepatan klip ke normal dulu sebelum memisahkan suaranya");
+        }
+        let nid = self.id();
+        self.audio.push(AudioItem { id: nid, inp: v.inp, src_dur: v.src_dur, gain_db: v.gain_db, fx: v.fx.audio(), ..AudioItem::new(v.src, v.start, v.dur) });
+        Ok(nid)
+    }
+
+    /// Sisipkan video di batas klip terdekat dengan `at`.
+    pub fn insert_video(&mut self, mut v: VideoItem, at: f64) -> u32 {
+        v.id = self.id();
+        v.dur = snap(v.dur);
+        let j = self.video.iter().position(|x| at < x.start + x.dur / 2.0).unwrap_or(self.video.len());
+        let t = self.video.get(j).map(|x| x.start).unwrap_or(self.video_end());
+        self.ripple_in(t, v.dur);
+        self.video.insert(j, v);
+        self.repack();
+        self.next_id
+    }
+
+    /// Duplikat klip tepat setelah aslinya.
+    pub fn duplicate(&mut self, id: u32) -> Result<u32> {
+        if let Some(i) = self.video.iter().position(|x| x.id == id) {
+            let mut v = self.video[i].clone();
+            v.id = self.id();
+            self.ripple_in(self.video[i].start + v.dur, v.dur);
+            self.video.insert(i + 1, v);
+            self.repack();
+            return Ok(self.next_id);
+        }
+        macro_rules! dup {
+            ($t:ident) => {
+                if let Some(mut x) = self.$t.iter().find(|x| x.id == id).cloned() {
+                    x.id = self.id();
+                    x.start = snap(x.start + x.dur);
+                    self.$t.push(x);
+                    return Ok(self.next_id);
+                }
+            };
+        }
+        dup!(overlay);
+        dup!(audio);
+        dup!(text);
+        bail!("klip tidak ditemukan")
+    }
+
+    /// Terapkan efek atau transisi satu klip ke semua klip video.
+    pub fn apply_to_all(&mut self, id: u32, transition: bool) -> Result<()> {
+        let v = self.video.iter().find(|x| x.id == id).context("pilih klip video")?.clone();
+        for x in self.video.iter_mut().filter(|x| x.id != id && !x.src.is_empty()) {
+            if transition {
+                x.transition = v.transition.clone();
+            } else {
+                // Kecepatan, arah, dan potongan gambar tetap milik masing-masing klip.
+                x.fx = Fx { speed: x.fx.speed, reverse: x.fx.reverse, crop: x.fx.crop, fade_in: x.fx.fade_in, fade_out: x.fx.fade_out, ..v.fx.clone() };
+            }
+        }
+        Ok(())
+    }
+
+    /// Buang rentang waktu dari semua trek (dipakai untuk jeda hening).
+    pub fn cut_range(&mut self, a: f64, b: f64) -> Result<()> {
+        let (a, b) = (snap(a), snap(b));
+        for t in [a, b] {
+            if let Some(v) = self.video.iter().find(|v| t > v.start + MIN_LEN && t < v.start + v.dur - MIN_LEN).map(|v| v.id) {
+                self.split(v, t)?;
+            }
+        }
+        let ids: Vec<u32> = self.video.iter().filter(|v| v.start >= a - MIN_LEN && v.start + v.dur <= b + MIN_LEN).map(|v| v.id).collect();
+        for id in ids {
+            self.delete(id)?;
+        }
+        Ok(())
+    }
+
+    /// Fitur yang tidak punya padanan di jalur FilmCraft kita.
+    pub fn needs_ffmpeg(&self) -> bool {
+        !self.overlay.is_empty() || self.text.iter().any(|t| !t.style.plain()) || self.audio.iter().any(|a| a.duck)
+    }
+
+    /// Ubah properti yang boleh diedit pengguna.
+    pub fn set(&mut self, id: u32, p: &Value) -> Result<()> {
+        let f = |k: &str, lo: f64, hi: f64| p[k].as_f64().map(|x| x.clamp(lo, hi));
+        let b = |k: &str| p[k].as_bool();
+        let mut ripple = None;
+        if let Some(v) = self.video.iter_mut().find(|x| x.id == id) {
+            v.gain_db = f("gain_db", -60.0, 20.0).unwrap_or(v.gain_db);
+            v.zoom = f("zoom", 1.0, 4.0).unwrap_or(v.zoom);
+            v.muted = b("muted").unwrap_or(v.muted);
+            v.push_in = b("push_in").unwrap_or(v.push_in);
+            if let Some(l) = p.get("look") {
+                v.look = serde_json::from_value(l.clone())?;
+            }
+            if let Some(x) = p.get("fx") {
+                let n: Fx = patch(&v.fx, x)?;
+                let n = n.checked()?;
+                if n.speed != v.fx.speed {
+                    let (old, dur) = (v.dur, snap(v.span() / n.speed).max(MIN_LEN));
+                    v.dur = dur;
+                    ripple = Some((v.start + old, dur - old));
+                }
+                v.fx = n;
+            }
+            if let Some(t) = p.get("transition") {
+                v.transition = serde_json::from_value::<Option<Transition>>(t.clone())?.map(Transition::checked).transpose()?;
+            }
+        } else if let Some(a) = self.audio.iter_mut().find(|x| x.id == id) {
+            a.gain_db = f("gain_db", -60.0, 20.0).unwrap_or(a.gain_db);
+            a.duck = b("duck").unwrap_or(a.duck);
+            if let Some(x) = p.get("fx") {
+                a.fx = patch::<AudioFx>(&a.fx, x)?.checked()?;
+            }
+        } else if let Some(o) = self.overlay.iter_mut().find(|x| x.id == id) {
+            // Waktu, sumber, dan ID hanya berubah lewat operasi garis waktu.
+            let mut safe = p.clone();
+            if let Some(m) = safe.as_object_mut() {
+                for k in ["id", "src", "video", "start", "dur", "inp", "src_dur", "aspect", "has_audio"] {
+                    m.remove(k);
+                }
+            }
+            let mut n: Overlay = patch(o, &safe)?;
+            n.color = color(&n.color)?;
+            if !n.key.is_empty() {
+                n.key = color(&n.key)?;
+            }
+            (n.x, n.y, n.w) = (n.x.clamp(-0.5, 1.5), n.y.clamp(-0.5, 1.5), n.w.clamp(0.02, 3.0));
+            n.to = n.to.map(|t| [t[0].clamp(-0.5, 1.5), t[1].clamp(-0.5, 1.5), t[2].clamp(0.02, 3.0)]);
+            (n.opacity, n.gain_db, n.rotation) = (n.opacity.clamp(0.0, 100.0), n.gain_db.clamp(-60.0, 20.0), n.rotation.clamp(-360.0, 360.0));
+            *o = n;
+        } else {
+            let t = self.text.iter_mut().find(|x| x.id == id).context("klip tidak ditemukan")?;
+            if let Some(s) = p["text"].as_str() {
+                t.text = s.chars().take(300).collect();
+            }
+            t.size = f("size", 20.0, 260.0).unwrap_or(t.size);
+            t.y = f("y", 0.05, 0.95).unwrap_or(t.y);
+            t.opacity = f("opacity", 0.0, 100.0).unwrap_or(t.opacity);
+            t.outline = b("outline").unwrap_or(t.outline);
+            t.pop = b("pop").unwrap_or(t.pop);
+            if let Some(c) = p["color"].as_str() {
+                t.color = color(c)?;
+            }
+            if let Some(x) = p.get("style") {
+                let mut n: TextStyle = patch(&t.style, x)?;
+                n.x = n.x.clamp(0.0, 1.0);
+                n.rotation = n.rotation.clamp(-180.0, 180.0);
+                n.font.retain(|c| c.is_alphanumeric() || c == ' ' || c == '-');
+                if !n.boxed.is_empty() {
+                    n.boxed = color(&n.boxed)?;
+                }
+                t.style = n;
+            }
+        }
+        if let Some((at, d)) = ripple {
+            if d > 0.0 {
+                self.ripple_in(at, d);
+            } else if d < 0.0 {
+                self.ripple_out(at + d, at);
+            }
+            self.repack();
+        }
+        Ok(())
+    }
+}
+
+/// Riwayat urungkan/ulangi untuk satu sesi editor.
+#[derive(Default)]
+pub struct Session {
+    pub doc: Doc,
+    undo: Vec<Doc>,
+    redo: Vec<Doc>,
+}
+
+impl Session {
+    pub fn new(doc: Doc) -> Self {
+        Session { doc, ..Default::default() }
+    }
+
+    pub fn edit<T>(&mut self, f: impl FnOnce(&mut Doc) -> Result<T>) -> Result<T> {
+        let before = self.doc.clone();
+        match f(&mut self.doc) {
+            Ok(v) => {
+                if self.doc != before {
+                    self.undo.push(before);
+                    self.redo.clear();
+                    if self.undo.len() > 200 {
+                        self.undo.remove(0);
+                    }
+                }
+                Ok(v)
+            }
+            Err(e) => {
+                self.doc = before;
+                Err(e)
+            }
+        }
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(d) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.doc, d));
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(d) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.doc, d));
+        }
+    }
+
+    pub fn can(&self) -> (bool, bool) {
+        (!self.undo.is_empty(), !self.redo.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    pub fn vid(dur: f64, inp: f64) -> VideoItem {
+        VideoItem { inp, ..VideoItem::new("a.mp4".into(), dur, 100.0, Look::Framed, true) }
+    }
+
+    fn txt(start: f64, dur: f64) -> TextItem {
+        TextItem { pop: true, ..TextItem::new("x", start, dur, 90.0, 0.7) }
+    }
+
+    fn doc() -> Doc {
+        let mut d = Doc::default();
+        d.push_video(vid(4.0, 10.0)); // 1
+        d.push_video(vid(6.0, 30.0)); // 2
+        d.push_text(txt(1.0, 1.0)); // 3
+        d.push_text(txt(5.0, 1.0)); // 4
+        d
+    }
+
+    #[test]
+    fn split_then_delete_ripples() {
+        let mut d = doc();
+        let b = d.split(1, 2.5).unwrap();
+        assert!((d.video[1].inp - 12.5).abs() < 1e-9 && (d.video[1].dur - 1.5).abs() < 1e-9);
+        d.delete(b).unwrap();
+        assert!((d.duration() - 8.5).abs() < 1e-9);
+        assert!((d.text[1].start - 3.5).abs() < 1e-9);
+        assert!((d.text[0].start - 1.0).abs() < 1e-9);
+        assert!(d.split(1, 0.0).is_err());
+    }
+
+    #[test]
+    fn trim_is_limited_by_source() {
+        let mut d = doc();
+        d.trim(1, true, 1.0).unwrap();
+        assert!((d.video[0].inp - 11.0).abs() < 1e-9 && (d.video[0].dur - 3.0).abs() < 1e-9 && d.video[0].start == 0.0);
+        assert!((d.video[1].start - 3.0).abs() < 1e-9);
+        assert!((d.text[1].start - 4.0).abs() < 1e-9);
+        d.trim(2, false, 9999.0).unwrap();
+        assert!((d.video[1].dur - 70.0).abs() < 1e-9);
+        d.trim(1, true, -50.0).unwrap();
+        assert!(d.video[0].inp.abs() < 1e-9 && (d.video[0].dur - 14.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn detach_cut_and_undo() {
+        let mut s = Session::new(doc());
+        let a = s.edit(|d| d.detach_audio(2)).unwrap();
+        assert!(s.doc.video[1].muted && s.edit(|d| d.detach_audio(2)).is_err());
+        s.edit(|d| d.split(a, 7.0)).unwrap();
+        assert_eq!(s.doc.audio.len(), 2);
+        s.undo();
+        s.undo();
+        assert!(s.doc.audio.is_empty() && !s.doc.video[1].muted && s.can() == (false, true));
+        s.redo();
+        assert_eq!(s.doc.audio.len(), 1);
+    }
+
+    #[test]
+    fn reorder_and_insert_keep_track_packed() {
+        let mut d = doc();
+        d.move_to(2, 0.0).unwrap();
+        assert_eq!(d.video.iter().map(|v| v.id).collect::<Vec<_>>(), [2, 1]);
+        let id = d.insert_video(vid(2.0, 0.0), 6.0);
+        assert_eq!(d.video[1].id, id);
+        assert!(d.video.windows(2).all(|w| (w[0].start + w[0].dur - w[1].start).abs() < 1e-9));
+        assert!(d.set(3, &json!({"color":"merah"})).is_err());
+    }
+
+    #[test]
+    fn speed_and_reverse_keep_source_mapping() {
+        let mut d = doc();
+        d.set(1, &json!({"fx":{"speed":2.0}})).unwrap();
+        assert!((d.video[0].dur - 2.0).abs() < 1e-9 && (d.video[1].start - 2.0).abs() < 1e-9 && (d.text[1].start - 3.0).abs() < 1e-9);
+        let r = d.split(1, 1.0).unwrap();
+        assert!((d.video[1].inp - 12.0).abs() < 1e-9 && r == d.video[1].id);
+        // Klip mundur: bagian kiri memutar akhir sumber.
+        let mut d = doc();
+        d.set(1, &json!({"fx":{"reverse":true}})).unwrap();
+        d.split(1, 1.0).unwrap();
+        assert!((d.video[0].inp - 13.0).abs() < 1e-9 && (d.video[1].inp - 10.0).abs() < 1e-9);
+        assert!(d.set(1, &json!({"fx":{"speed":"cepat"}})).is_err());
+    }
+
+    #[test]
+    fn silence_cut_and_duplicate() {
+        let mut d = doc();
+        d.cut_range(1.0, 5.0).unwrap();
+        assert!((d.duration() - 6.0).abs() < 1e-9, "{}", d.duration());
+        let n = d.duplicate(1).unwrap();
+        assert_eq!(d.video[1].id, n);
+        assert!((d.duration() - 7.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn overlay_props_are_limited() {
+        let mut d = doc();
+        d.overlay.push(Overlay { id: 50, src: "a.png".into(), ..Default::default() });
+        d.set(50, &json!({"src":"/etc/passwd","x":9,"to":[0.5,0.5,0.2]})).unwrap();
+        assert_eq!((d.overlay[0].src.as_str(), d.overlay[0].x), ("a.png", 1.5));
+        assert!(d.needs_ffmpeg());
+    }
+}

@@ -1,0 +1,148 @@
+//! Keadaan aplikasi dalam bentuk JSON untuk antarmuka.
+
+use crate::config::Settings;
+use crate::db::Db;
+use crate::model::*;
+use crate::publish::platform_label;
+use crate::{analytics, anim};
+use anyhow::Result;
+use rusqlite::types::ValueRef;
+use rusqlite::{Params, Row};
+use serde_json::{Map, Value, json};
+
+/// Jalankan kueri dan jadikan tiap baris objek JSON; kolom `*_json` langsung diurai.
+fn rows(db: &Db, sql: &str, p: impl Params) -> Result<Vec<Value>> {
+    let mut st = db.conn.prepare_cached(sql)?;
+    let names: Vec<String> = st.column_names().iter().map(|s| s.to_string()).collect();
+    let conv = |r: &Row| -> rusqlite::Result<Value> {
+        let mut m = Map::new();
+        for (i, n) in names.iter().enumerate() {
+            let v = match r.get_ref(i)? {
+                ValueRef::Null | ValueRef::Blob(_) => Value::Null,
+                ValueRef::Integer(x) => json!(x),
+                ValueRef::Real(x) => json!(x),
+                ValueRef::Text(t) => {
+                    let t = String::from_utf8_lossy(t);
+                    if n.ends_with("_json") { serde_json::from_str(&t).unwrap_or(Value::Null) } else { json!(t) }
+                }
+            };
+            m.insert(n.trim_end_matches("_json").to_string(), v);
+        }
+        Ok(Value::Object(m))
+    };
+    let out = st.query_map(p, conv)?.collect::<rusqlite::Result<_>>()?;
+    Ok(out)
+}
+
+fn label(v: &mut Value, f: impl Fn(&str) -> Option<&'static str>) {
+    let l = v["status"].as_str().and_then(f).unwrap_or("");
+    v["label"] = json!(l);
+}
+
+pub fn build(db: &Db, s: &Settings) -> Result<Value> {
+    let mut runs = rows(
+        db,
+        "SELECT r.id,r.kind,r.status,r.reason,r.selected_reason,r.attempts,r.started_at,r.finished_at,x.title AS source_title,x.channel_id
+         FROM runs r LEFT JOIN sources x ON x.id=r.selected_source_id ORDER BY r.id DESC LIMIT 30",
+        [],
+    )?;
+    for r in &mut runs {
+        label(r, |c| RunStatus::parse(c).map(|x| x.label()));
+    }
+    let events = match runs.first() {
+        Some(r) => rows(db, "SELECT at,status,message FROM run_events WHERE run_id=?1 ORDER BY id DESC LIMIT 12", [r["id"].as_i64()])?,
+        None => vec![],
+    };
+    let candidates = rows(
+        db,
+        "SELECT c.run_id,c.source_id,c.channel_id,c.pool,c.decision,c.reason,s.title,s.views,s.likes,s.ended_at
+         FROM candidates c LEFT JOIN sources s ON s.id=c.source_id
+         WHERE c.run_id=(SELECT MAX(run_id) FROM candidates)
+         ORDER BY CASE c.decision WHEN 'selected' THEN 0 WHEN 'rejected' THEN 1 WHEN 'not_tried' THEN 2 ELSE 3 END, c.rank LIMIT 60",
+        [],
+    )?;
+    let mut pubs = rows(
+        db,
+        "SELECT id,clip_id,platform,status,post_url,retry_at,attempts,last_error,request_id,confirmed_at,
+           (SELECT views FROM metrics m WHERE m.publication_id=publications.id ORDER BY m.id DESC LIMIT 1) AS views
+         FROM publications WHERE clip_id IN (SELECT id FROM clips WHERE status<>'imported' ORDER BY id DESC LIMIT 60)",
+        [],
+    )?;
+    for p in &mut pubs {
+        label(p, |c| PublicationStatus::parse(c).map(|x| x.label()));
+        p["platform_label"] = json!(platform_label(p["platform"].as_str().unwrap_or("")));
+    }
+    let mut clips = rows(
+        db,
+        "SELECT id,kind,source_id,channel_id,status,output_path,duration_s,title,description,hashtags,error,created_at,seo_json,
+           doc_json IS NOT NULL AS editable,
+           json_extract(plan_json,'$.segments') AS segments_json, json_extract(plan_json,'$.hook') AS hook,
+           (SELECT message FROM clip_events e WHERE e.clip_id=clips.id ORDER BY e.id DESC LIMIT 1) AS note
+         FROM clips WHERE status<>'imported' ORDER BY id DESC LIMIT 60",
+        [],
+    )?;
+    for c in &mut clips {
+        label(c, |x| ClipStatus::parse(x).map(|x| x.label()));
+        let id = c["id"].clone();
+        c["publications"] = pubs.iter().filter(|p| p["clip_id"] == id).cloned().collect();
+    }
+    let animations = rows(db, "SELECT id,idea,style,scenes,status,script_json,clip_id,error,created_at FROM animations ORDER BY id DESC LIMIT 20", [])?;
+    let designs = rows(db, "SELECT id,title,thumb,template,updated_at FROM designs ORDER BY updated_at DESC LIMIT 60", [])?;
+    let channels = rows(
+        db,
+        "SELECT c.id,c.last_scan_at,c.last_scan_error,c.last_turn_at,(SELECT COUNT(*) FROM sources s WHERE s.channel_id=c.id) AS sources FROM channels c",
+        [],
+    )?;
+    let imported = rows(db, "SELECT COUNT(*) AS n FROM source_usage WHERE origin='import'", [])?;
+    let (summary, patterns) = analytics::summarize(&db.metric_rows()?, s.analytics_min_sample as usize);
+    Ok(json!({
+        "runs": runs, "events": events, "candidates": candidates, "clips": clips, "animations": animations, "designs": designs,
+        "channels": channels, "imported": imported[0]["n"],
+        "analytics": {"summary": summary, "patterns": patterns, "min_sample": s.analytics_min_sample},
+        "settings": s,
+    }))
+}
+
+/// Daftar gaya animasi untuk pemilih; tidak berubah selama aplikasi berjalan.
+pub fn styles() -> Value {
+    anim::STYLES
+        .iter()
+        .map(|s| json!({"id":s.id,"name":s.name,"desc":s.desc,"guide":s.guide,"custom":s.scene_kit,
+            "spec":serde_json::from_str::<Value>(s.spec).unwrap_or_default()}))
+        .collect()
+}
+
+/// Pilihan efek untuk panel editor.
+pub fn catalog() -> Value {
+    use crate::{fx, photo};
+    let two = |l: &[(&str, &str)]| -> Value { l.iter().map(|x| json!({"id":x.0,"name":x.1})).collect() };
+    let three = |l: &[(&str, &str, &str)]| -> Value { l.iter().map(|x| json!({"id":x.0,"name":x.1})).collect() };
+    json!({
+        "fonts": crate::paths::data_dir().join("fonts"),
+        "looks": three(fx::LOOKS), "effects": three(fx::EFFECTS), "motions": two(fx::MOTIONS), "eqs": three(fx::EQS),
+        "transitions": two(fx::TRANSITIONS), "photo_looks": two(photo::LOOKS),
+        "shapes": fx::SHAPES.iter().map(|x| json!({"id":x.0,"name":x.1,"aspect":x.2})).collect::<Vec<_>>(),
+        "fx": fx::Fx::default(), "audio_fx": fx::AudioFx::default(), "adjust": photo::Adjust::default(),
+        "text_style": crate::editor::TextStyle::default(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_from_empty_and_filled_db() {
+        let db = Db::open_in_memory().unwrap();
+        let s = Settings::default();
+        assert_eq!(build(&db, &s).unwrap()["runs"], json!([]));
+        let r = db.create_run("auto").unwrap();
+        let c = db.create_clip(Some(r), "auto", None, None, None, r#"{"hook":"Hai","segments":[{"start":1,"end":2,"role":"setup"}]}"#).unwrap();
+        db.ensure_publication(c, "youtube", "a").unwrap();
+        let v = build(&db, &s).unwrap();
+        assert_eq!(v["runs"][0]["label"], "Memindai");
+        assert_eq!(v["clips"][0]["segments"][0]["start"], 1);
+        assert_eq!(v["clips"][0]["publications"][0]["platform_label"], "YouTube Shorts");
+        assert_eq!(styles().as_array().unwrap().len(), anim::STYLES.len());
+    }
+}
