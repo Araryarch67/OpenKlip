@@ -39,6 +39,9 @@ jobs:
       - name: Coba jalankan
         run: |
           echo '{"jsonrpc":"2.0","id":1,"method":"initialize"}' | APPIMAGE_EXTRACT_AND_RUN=1 ./OpenKlip-x86_64.AppImage mcp | grep '"name":"openklip"'
+          # Qt milik mesin CI disingkirkan supaya berkas yang tertinggal dari paket ketahuan.
+          unset LD_LIBRARY_PATH QT_PLUGIN_PATH QML2_IMPORT_PATH QML_IMPORT_PATH
+          mv "$QT_ROOT_DIR" "$QT_ROOT_DIR-mati"
           export APPIMAGE_EXTRACT_AND_RUN=1 OPENKLIP_HOME=$RUNNER_TEMP/rumah QT_FORCE_STDERR_LOGGING=1
           timeout 90 xvfb-run -a ./OpenKlip-x86_64.AppImage --uji $PWD/packaging/cek.qml > cek.log 2>&1 || true
           cat cek.log

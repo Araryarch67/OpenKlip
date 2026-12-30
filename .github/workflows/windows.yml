@@ -32,7 +32,10 @@ jobs:
         run: |
           $env:OPENKLIP_HOME = "$env:RUNNER_TEMP\rumah"
           $env:QT_FORCE_STDERR_LOGGING = "1"
+          # Qt milik mesin CI disingkirkan supaya berkas yang tertinggal dari paket ketahuan.
           $env:PATH = "C:\Windows\System32;C:\Windows"
+          Remove-Item Env:QT_PLUGIN_PATH, Env:QML2_IMPORT_PATH, Env:QML_IMPORT_PATH -ErrorAction SilentlyContinue
+          Rename-Item $env:QT_ROOT_DIR "$(Split-Path $env:QT_ROOT_DIR -Leaf)-mati"
           $p = Start-Process OpenKlip\openklip.exe -ArgumentList "--uji", "$PWD\packaging\cek.qml" -RedirectStandardError cek.log -RedirectStandardOutput cek.txt -PassThru
           if (-not $p.WaitForExit(90000)) { $p.Kill() }
           $log = Get-Content cek.log -Raw
