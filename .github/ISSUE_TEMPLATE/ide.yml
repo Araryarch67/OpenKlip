@@ -1,0 +1,11 @@
+name: Punya ide
+description: Usulkan fitur atau perbaikan
+labels: [enhancement]
+body:
+  - type: textarea
+    id: ide
+    attributes:
+      label: Apa yang ingin kamu lakukan?
+      description: Ceritakan kebutuhannya, bukan hanya tombolnya.
+    validations:
+      required: true

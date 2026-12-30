@@ -45,6 +45,7 @@ jobs:
           versi=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           mkdir -p deb/DEBIAN deb/opt deb/usr/bin deb/usr/share/applications deb/usr/share/icons/hicolor/scalable/apps
           cp -a AppDir deb/opt/openklip
+          install -Dm644 LICENSE deb/usr/share/doc/openklip/copyright
           ln -s /opt/openklip/usr/bin/openklip deb/usr/bin/openklip
           cp packaging/openklip.desktop deb/usr/share/applications/
           cp packaging/openklip.svg deb/usr/share/icons/hicolor/scalable/apps/

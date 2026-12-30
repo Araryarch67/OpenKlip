@@ -26,6 +26,7 @@ jobs:
           copy target\release\openklip.exe OpenKlip\
           copy target\release\openklip-cli.exe OpenKlip\
           copy README.md OpenKlip\
+          copy LICENSE OpenKlip\
           windeployqt --release --no-compiler-runtime --qmldir crates\app\qml OpenKlip\openklip.exe
           $crt = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\14*\x64\Microsoft.VC143.CRT" -Directory | Select-Object -Last 1
           copy "$($crt.FullName)\*.dll" OpenKlip\

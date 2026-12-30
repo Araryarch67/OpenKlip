@@ -1,109 +1,173 @@
+<div align="center">
+
+<img src="packaging/openklip.svg" width="96" alt="Logo OpenKlip">
+
 # OpenKlip
 
-Aplikasi desktop untuk mencari satu momen live yang lengkap, mengeditnya jadi klip vertikal, lalu mempostingnya. Dibuat dengan Rust dan QML. Semua proses berjalan di komputermu.
+**Cari momen seru dari live, sunting jadi klip, lalu posting. Gratis, dan berjalan di komputermu sendiri.**
+
+[![Rilis](https://img.shields.io/github/v/release/Araryarch67/OpenKlip?label=rilis)](https://github.com/Araryarch67/OpenKlip/releases/latest)
+[![Windows](https://github.com/Araryarch67/OpenKlip/actions/workflows/windows.yml/badge.svg)](https://github.com/Araryarch67/OpenKlip/actions/workflows/windows.yml)
+[![Linux](https://github.com/Araryarch67/OpenKlip/actions/workflows/linux.yml/badge.svg)](https://github.com/Araryarch67/OpenKlip/actions/workflows/linux.yml)
+[![Lisensi GPL-3.0](https://img.shields.io/badge/lisensi-GPL--3.0-blue)](LICENSE)
+
+[Unduh](#pasang) · [Mulai](#mulai) · [Fitur](#fitur) · [Pertanyaan umum](#pertanyaan-umum) · [Ikut membangun](CONTRIBUTING.md)
+
+</div>
+
+<img src="docs/gambar/beranda.png" alt="Beranda OpenKlip dengan tiga pilihan: Aku punya videonya, Carikan untukku, dan Unggah video">
+
+*English: OpenKlip is a free, local desktop app for Windows and Linux that finds one complete moment in a livestream, edits it into a vertical clip, and publishes it to YouTube, Facebook, and Instagram. The interface is in Indonesian.*
 
 ## Pasang
 
-Unduh dari [halaman rilis](https://github.com/Araryarch67/OpenKlip/releases):
+Unduh dari [rilis terbaru](https://github.com/Araryarch67/OpenKlip/releases/latest).
 
-- **Windows 10 atau 11:** unduh dan buka `OpenKlip-Setup.exe`. Kalau tidak mau memasang, ekstrak `OpenKlip-Windows-portable.zip` lalu buka `openklip.exe`. Aplikasinya belum bertanda tangan, jadi Windows mungkin menampilkan peringatan SmartScreen.
-- **Ubuntu 22.04, Debian 12, atau yang lebih baru:** pasang `OpenKlip-amd64.deb`.
-- **Linux lain:** izinkan `OpenKlip-x86_64.AppImage` dijalankan (klik kanan › Properti), lalu buka.
+| Sistem | Berkas | Cara |
+| --- | --- | --- |
+| Windows 10 dan 11 | `OpenKlip-Setup.exe` | Buka, lalu ikuti pemasangannya |
+| Windows, tanpa memasang | `OpenKlip-Windows-portable.zip` | Ekstrak, buka `openklip.exe` |
+| Ubuntu 22.04+, Debian 12+ | `OpenKlip-amd64.deb` | Buka dengan pemasang aplikasi |
+| Linux lain | `OpenKlip-x86_64.AppImage` | Klik kanan › Properti › izinkan dijalankan, lalu buka |
 
-FFmpeg dan yt-dlp yang sudah ada di komputermu langsung dipakai. Kalau tidak ketemu, tekan **Pilih lokasi** di **Pengaturan › Alat**. Di Windows, alat yang belum ada bisa dipasang dari dalam aplikasi. Di Linux, pasang FFmpeg lewat pengelola paketmu dulu, misalnya `sudo apt install ffmpeg`; yt-dlp tetap bisa dipasang dari aplikasi.
+Aplikasinya belum bertanda tangan, jadi Windows mungkin menampilkan peringatan SmartScreen. Untuk memastikan berkasnya asli, cocokkan dengan `SHA256SUMS.txt` di halaman rilis.
+
+OpenKlip memakai FFmpeg dan yt-dlp. Yang sudah ada di komputermu langsung terdeteksi. Di Windows, yang belum ada bisa dipasang dari dalam aplikasi. Di Linux, pasang FFmpeg dulu lewat pengelola paketmu:
+
+```bash
+sudo apt install ffmpeg
+```
 
 ## Mulai
 
-1. Buka OpenKlip. Panduannya menuntun satu per satu: pasang alat, pilih channel, sambungkan akun, lalu buat klip pertama. Bisa dibuka lagi dari **Pengaturan › Buka panduan**.
-2. Di Beranda pilih **Aku punya videonya** (tempel satu alamat YouTube) atau **Carikan untukku** (dari channel pilihanmu), lalu ikuti langkah 1-2-3.
-3. Lihat hasilnya di **Klip**. Ubah di editor kalau perlu, lalu tekan **Posting**.
+1. **Ikuti panduannya.** Saat pertama dibuka, OpenKlip menuntun satu per satu: pasang alat, pilih channel, sambungkan akun.
+2. **Buat klip.** Pilih **Aku punya videonya** untuk satu alamat YouTube, atau **Carikan untukku** untuk mencari dari channel pilihanmu.
+3. **Lihat hasilnya di halaman Klip.** Revisi atau edit kalau perlu, lalu tekan **Posting**.
 
-Setelah ada akun yang tersambung, klip dari automation langsung diposting begitu selesai. Mau menonton atau merevisinya dulu? Matikan **Lewati revisi** di Pengaturan › Posting.
+> [!IMPORTANT]
+> Setelah ada akun yang tersambung, klip dari automation **langsung diposting** begitu selesai. Mau menontonnya dulu? Matikan **Lewati revisi** di Pengaturan › Posting.
 
-## Yang bisa dilakukan
+## Fitur
 
-| Layar | Isi |
-| --- | --- |
-| Beranda | Klip dari satu alamat YouTube atau dari channel pilihanmu, ucapan selamat saat views atau SEO naik, peringatan dan saran saat turun |
-| Automation › Kandidat | Live yang diperiksa, yang dipilih, dan alasan yang ditolak |
-| Klip | Kolom revisi: tulis maumu dan agent AI yang mengubah klipnya, atau edit sendiri, dengan versi lama tetap bisa dikembalikan. Juga pratinjau, judul, teks, saran supaya mudah ditemukan, klip manual dari berkasmu |
-| Posting › Terkirim | Status tiap platform, coba lagi, waktu tunggu kuota |
-| Editor video | Split, trim, slip, slide, roll, J-cut dan L-cut, copy-paste klip dan style, grup, lock, hide, mute, dan solo per track, guide dan safe area, keyframe dengan grafik dan bezier, jalur gerak, speed ramp, animasi masuk, keluar, dan loop, blend mode, mask, overlay, emoji, GIF, teks (13 template, outline, gradasi, shadow, glow, jarak huruf, teks melengkung), subtitle dua bahasa, impor SRT, edit lewat transkrip, efek, warna, LUT, transisi, green screen, audio (mixer, keyframe volume, equalizer, compressor, reverb, voice changer, normalisasi LUFS, potong mengikuti beat, text to speech), voice over, rekam kamera dan layar, ekspor MP4, GIF, MP3, SRT |
-| Automation | Semua langkah dari mencari live sampai posting, apa yang sedang dikerjakan, dan kapan putaran berikutnya |
-| Editor foto | Layer, teks, bentuk, kuas, hapus objek kecil, hapus latar polos, penyesuaian warna, templat, banyak halaman, ekspor PNG, JPG, WebP, PDF, GIF, MP4 |
-| Animasi | Ide jadi naskah, kamu rapikan, lalu jadi video dengan 13 gaya |
-| Posting › Unggah video | Unggah satu atau beberapa videomu sendiri: pilih, beri judul, pilih akun, pencet Unggah. Persentasenya terlihat, dan tiap video diberi tanda akan masuk ke Shorts dan Reels atau ke Video YouTube |
-| Posting | Tulis post, kalender, jadwal rutin, inbox, analitik, ide, pustaka media, link pendek |
+<img src="docs/gambar/automation.png" alt="Halaman Automation yang menampilkan tiap langkah dari memeriksa channel sampai posting">
 
-Klip otomatis disunting begini: momen dipilih AI (atau cara bawaan kalau AI tidak ada), jeda kosong dibuang, zoom berganti di tiap potongan, wajah ditaruh di atas dan gameplay di bawah, judul menetap di atas, subtitle kinetik muncul mengikuti ucapan, lalu ditutup efek suara dan animasi penutup. Letak wajah dicari otomatis; kalau meleset, atur di **Pengaturan › Channel**.
+**Klip otomatis**
+- Memeriksa live terbaru, memilih satu momen yang utuh, lalu menyunting awal, kejadian, dan reaksinya.
+- Wajah di atas, gameplay di bawah, subtitle kinetik, efek suara, dan animasi penutup.
+- Tiap langkahnya terlihat, termasuk alasan sebuah live ditolak.
+- Menggabungkan beberapa klip jadi video panjang landscape.
 
-Tiga detik pertama dipilih khusus. Selama jeda, OpenKlip membaca teks otomatis lima detik pertama video pendek di sekitar channel pantauanmu, membandingkan yang ramai dengan yang sepi, lalu memilih satu dari empat gaya pembuka untuk tiap klip. Gaya itu dicocokkan dengan views klipmu sendiri setelah terbit. Hasilnya ada di **Posting › Analitik**.
+**Revisi**
+- Tulis maumu, misalnya "buang 5 detik awal", dan agent AI yang mengubah klipnya. Versi lama bisa dikembalikan.
 
-Penutup diatur di **Pengaturan › Klip**: ajakan, nama di label, tujuh gaya animasi (atau acak), atau gambar dan video buatanmu. Efek suara bisa ditambah dari berkasmu sendiri; pastikan kamu boleh memakainya.
+**Editor video**
+- Potong, trim, keyframe, speed ramp, mask, transisi, efek, LUT, green screen, dan 13 template teks.
+- Audio: mixer, equalizer, compressor, reverb, voice changer, normalisasi LUFS, potong mengikuti beat, dan text to speech.
+- Edit lewat transkrip, subtitle dua bahasa, impor SRT, serta ekspor MP4, GIF, MP3, dan SRT.
 
-Beberapa klip bisa digabung jadi satu video panjang landscape: tekan **Video panjang** di Klip, atau nyalakan pembuatan otomatis di **Pengaturan › Klip**. Targetnya 10 menit lebih: tiap momen diambil lebih panjang dari live aslinya, paling lama 3 menit, jadi butuh sekitar 4 klip. Tidak ada musik latar kecuali kamu memilih berkasmu sendiri.
+**Posting**
+- Langsung dari komputermu ke YouTube, Facebook, dan Instagram, dengan beberapa akun dan automation.
+- Batas posting per jam dan per hari, kalender, jadwal rutin, dan analitik.
+- Mempelajari judul dan hook video yang ramai untuk klip berikutnya.
 
-Potongannya mengikuti cerita: AI (atau perhitungan dari transkrip kalau AI tidak ada) mencari awal dan akhir kejadiannya, lalu setiap potongan digeser ke akhir kalimat. Transisinya dipilih dari isi adegan, dan lompatan waktu yang jauh diberi keterangan.
+**Lainnya**
+- Editor foto, pembuat animasi dari ide, remote dari HP, dan kendali lewat MCP.
 
-Tekan F1 di editor video untuk melihat semua shortcut.
+## Menyambungkan akun
 
-Kalau jendela ditutup, OpenKlip tetap jalan di system tray. Pilih **Keluar** di menu tray untuk menghentikannya.
+OpenKlip mengunggah tanpa server perantara, jadi kamu mendaftarkan aplikasimu sendiri, cukup sekali. Buka **Pengaturan › Posting › Pandu aku** dan ikuti langkahnya.
+
+- **YouTube:** OpenKlip membuka halaman Google yang tepat dan menemukan sendiri berkas yang kamu unduh.
+- **Facebook dan Instagram:** butuh aplikasi di Meta for Developers, Halaman Facebook, dan akun Instagram profesional. Selama aplikasinya masih mode Development, postingannya hanya terlihat oleh orang yang punya peran di sana.
+
+Video tegak atau kotak sampai 3 menit masuk ke Shorts. Reels di Facebook paling lama 90 detik. Pengguna [OpenPost](https://github.com/getopenpost/openpost) juga bisa menyambungkannya.
 
 ## Remote dari HP
 
-Nyalakan di **Pengaturan › Alat › Remote dari HP**, lalu scan kode QR-nya dengan kamera HP di WiFi yang sama. Dari HP kamu bisa menonton klip, minta revisi, memposting, dan menjalankan automation. Komputernya harus menyala.
+Nyalakan di **Pengaturan › Alat › Remote dari HP**, lalu scan kode QR-nya di WiFi yang sama. Dari HP kamu bisa menonton klip, minta revisi, memposting, dan mengatur jalannya automation. Komputernya harus tetap menyala dengan OpenKlip terbuka.
 
-Fitur ini mati secara bawaan. PIN-nya sekali pakai, hanya perangkat di jaringan pribadi yang dilayani, dan akun, pengaturan, serta berkas tidak bisa diubah dari HP. Sambungannya HTTP biasa tanpa enkripsi, jadi jangan dipakai di WiFi umum. Untuk membukanya dari luar rumah, pasang [Tailscale](https://tailscale.com) di komputer dan HP.
+> [!WARNING]
+> Sambungannya HTTP tanpa enkripsi. Pakai di WiFi rumah, jangan di WiFi umum. Dari luar rumah, pakai [Tailscale](https://tailscale.com).
 
-## Jalankan lewat Claude, Codex, atau Antigravity (MCP)
+## Claude, Codex, dan Antigravity (MCP)
 
-Buka **Pengaturan › Alat**, lalu tekan **Sambungkan** di sebelah nama agent-nya. Untuk agent lain, tekan **Salin prompt** lalu kirim ke agent itu. Setelah itu cukup minta, misalnya "buatkan satu klip dengan OpenKlip".
+Buka **Pengaturan › Alat**, lalu tekan **Sambungkan** di sebelah nama agent-nya. Untuk agent lain, tekan **Salin prompt**. Setelah itu cukup minta, misalnya "buatkan satu klip dengan OpenKlip".
 
-Semua perintah aplikasi tersedia lewat MCP. Kalau OpenKlip terbuka, AI mengendalikan jendela itu. Kalau tertutup, mesinnya berjalan di latar dan berhenti sendiri. Memposting, mengirim pesan, menghapus, dan mengubah akun dipisah ke alat khusus yang harus menunggu izinmu.
+Memposting, mengirim pesan, menghapus, dan mengubah akun memakai alat terpisah yang ditandai butuh izinmu.
 
-Sambungannya hanya menerima permintaan dari komputer ini dan memakai kunci acak yang diganti setiap kali dibuka.
+## Privasi dan keamanan
 
-## Media sumber
+- Video disunting di komputermu. Isinya keluar hanya saat kamu memposting.
+- Kalau fitur AI dipakai, transkrip dan judul dikirim ke agent AI milikmu, seperti Claude atau Codex, dan memakai kuotamu.
+- Kredensial disimpan di Windows Credential Manager atau Secret Service di Linux.
+- Di Linux tanpa Secret Service, kredensial ada di `rahasia.json` yang hanya bisa dibaca akunmu tapi **tidak dienkripsi**. Pasang GNOME Keyring atau KWallet untuk memindahkannya otomatis.
 
-OpenKlip hanya memakai video yang kamu taruh di folder media, channel yang kamu tandai sudah memberi izin, atau alamat video yang kamu nyatakan boleh dipakai. Pastikan kamu memang boleh memakai videonya.
+Menemukan celah? Baca [SECURITY.md](SECURITY.md).
 
-## Posting
+## Pertanyaan umum
 
-OpenKlip mengunggah langsung dari komputermu ke YouTube, Facebook, dan Instagram. Gratis, tanpa Docker dan tanpa layanan berbayar. Komputer harus menyala dan OpenKlip harus jalan saat post terbit.
+<details>
+<summary><b>Video siapa yang boleh dipakai?</b></summary>
 
-YouTube sendiri yang menentukan tempat tayangnya dari bentuk dan panjang video: tegak atau kotak sampai 3 menit masuk Shorts, sisanya jadi video biasa. Facebook dan Instagram hanya menerima Reels, paling lama 90 detik di Facebook. Format yang tidak cocok dirapikan otomatis sebelum dikirim.
+Hanya video yang memang boleh kamu pakai: milikmu sendiri, atau yang pemiliknya memberi izin. OpenKlip hanya mengambil dari folder mediamu, channel yang kamu tandai berizin, atau alamat yang kamu nyatakan boleh. Tanggung jawab izinnya ada padamu.
+</details>
 
-Kamu perlu mendaftarkan aplikasimu sendiri sekali di awal:
+<details>
+<summary><b>Apakah harus punya langganan AI?</b></summary>
 
-- **YouTube:** buka **Pengaturan › Posting › Pandu aku**. OpenKlip membuka halaman Google yang benar dan menemukan sendiri berkas yang kamu unduh. Mode Personal dari Google tidak butuh verifikasi, dan sambungannya tidak putus tiap 7 hari. Kalau halamannya tidak tersedia untukmu, panduannya punya cara lain.
-- **Facebook dan Instagram:** buat aplikasi di Meta for Developers, lalu isi App ID dan App Secret di layar yang sama. Selama aplikasinya masih mode Development, post hanya terlihat oleh orang yang punya peran di aplikasi itu.
+Tidak. Tanpa AI, momen dipilih dengan perhitungan bawaan. AI membuat pilihan momen, judul, dan potongannya lebih baik, dan diperlukan untuk revisi lewat agent serta naskah animasi.
+</details>
 
-Yang sudah memakai [OpenPost](https://github.com/getopenpost/openpost) tetap bisa menyambungkannya, misalnya untuk inbox dan link pendek.
+<details>
+<summary><b>Kenapa masih berjalan setelah jendelanya kututup?</b></summary>
 
-Naskah animasi dan pemilihan momen dengan AI memakai kuota akun Claude atau Codex milikmu.
+Supaya jadwal dan posting tetap jalan. Klik kanan ikonnya di system tray, lalu pilih **Keluar**. Bisa juga diubah di Pengaturan › Alat.
+</details>
 
-Penghapus latar bekerja untuk latar polos. Latar ramai belum bisa.
+<details>
+<summary><b>Apakah klipnya pasti ramai?</b></summary>
 
-## Batasan
+Tidak ada yang bisa menjamin. Saran SEO dan hook berasal dari pola video lain dan performa klipmu sendiri.
+</details>
 
-- Saran SEO dihitung dari judul, hook, durasi, dan performa klipmu sendiri. Bukan jaminan ramai.
-- Kredensial disimpan di Windows Credential Manager, atau di penyimpanan kunci desktop (Secret Service) di Linux, tidak di berkas atau log. Linux yang tidak punya Secret Service memakai berkas `rahasia.json` di folder data OpenKlip, yang hanya bisa dibaca akunmu sendiri tapi tidak dienkripsi. Pasang GNOME Keyring atau KWallet kalau ingin yang terenkripsi; isinya dipindahkan otomatis.
-- Klip yang sudah terkirim tidak dikirim ulang. Kalau statusnya meragukan, OpenKlip meminta kamu memeriksanya.
+<details>
+<summary><b>Wajahnya terpotong atau salah letak</b></summary>
+
+Letaknya dicari otomatis. Kalau meleset, atur sendiri di Pengaturan › Channel.
+</details>
 
 ## Membangun dari kode
 
-Butuh Rust, Qt 6.8 atau lebih baru (dengan Qt Multimedia), dan FFmpeg.
+Butuh [Rust](https://rustup.rs) terbaru, Qt 6.8+ dengan Qt Multimedia, dan FFmpeg.
+
+```bash
+git clone https://github.com/Araryarch67/OpenKlip.git
+```
 
 ```bash
 cargo run --release -p openklip
 ```
 
-```bash
-cargo test
-```
+| Folder | Isi |
+| --- | --- |
+| `crates/core` | Mesin: pencarian momen, editor, render, posting, MCP |
+| `crates/app` | Tampilan QML |
+| `crates/cli` | Perintah `openklip-cli` untuk terminal dan server MCP |
+| `packaging` | Installer, ikon, dan catatan rilis |
 
-Data aplikasi bisa dipindah dengan variabel `OPENKLIP_HOME`. Alur GitHub Actions membuat folder siap pakai untuk Windows dan AppImage untuk Linux.
+Cara menjalankan tes dan mengirim perubahan ada di [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Komponen pihak ketiga
+## Status
 
-Font Inter, Space Grotesk, dan Bangers memakai lisensi OFL ([Inter](crates/core/assets/OFL-Inter.txt), [Space Grotesk](crates/core/assets/OFL-SpaceGrotesk.txt), [Bangers](crates/core/assets/OFL-Bangers.txt)). Ikonnya dari Material Symbols ([Apache 2.0](crates/core/assets/LICENSE-MaterialSymbols.txt)). Gaya animasi diunduh dari [claude-animation-skills](https://github.com/artemnovitckii/claude-animation-skills) (MIT) saat kamu memasangnya. Paket siap pakai menyertakan Qt dan pustaka FFmpeg-nya (LGPL). OpenPost dijalankan sebagai program terpisah dan kodenya tidak disalin ke sini.
+OpenKlip masih versi awal. Upload YouTube sudah dicoba ke akun asli, sedangkan Facebook dan Instagram baru diuji dengan server tiruan. Paket Windows dan Linux diuji otomatis di setiap perubahan. Menemukan masalah? [Buat laporan](https://github.com/Araryarch67/OpenKlip/issues/new/choose).
+
+## Lisensi
+
+[GPL-3.0](LICENSE). Kamu boleh memakai, mengubah, dan membagikannya. Versi yang kamu sebarkan harus tetap open source dengan lisensi yang sama.
+
+Komponen pihak ketiga:
+
+- Font [Inter](crates/core/assets/OFL-Inter.txt), [Space Grotesk](crates/core/assets/OFL-SpaceGrotesk.txt), dan [Bangers](crates/core/assets/OFL-Bangers.txt): OFL
+- [Material Symbols](crates/core/assets/LICENSE-MaterialSymbols.txt): Apache 2.0
+- Qt dan pustaka FFmpeg-nya di paket siap pakai: LGPL
+- [claude-animation-skills](https://github.com/artemnovitckii/claude-animation-skills), diunduh saat kamu memasangnya: MIT
