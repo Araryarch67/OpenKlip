@@ -125,7 +125,8 @@ pub const TRANSITIONS: &[(&str, &str)] = &[
     ("circleopen", "Circle open"), ("circleclose", "Circle close"), ("rectcrop", "Box"), ("vertopen", "Split vertikal"), ("horzopen", "Split horizontal"),
     ("zoomin", "Zoom"), ("pixelize", "Pixelate"), ("dissolve", "Dissolve"), ("hblur", "Whip blur"), ("radial", "Clock wipe"), ("diagtl", "Diagonal"),
     ("hlslice", "Slice"), ("squeezeh", "Squeeze"), ("hlwind", "Wind"), ("smoothleft", "Smooth kiri"), ("smoothup", "Smooth atas"),
-    ("whip", "Whip pan"), ("whipup", "Whip pan atas"), ("luma", "Luma fade"), ("hatibuka", "Mask hati"), ("bintangbuka", "Mask bintang"), ("ketupatbuka", "Mask diamond"),
+    ("whip", "Whip pan"), ("whipup", "Whip pan atas"), ("luma", "Luma fade"), ("zoomlewat", "Zoom through"), ("spin", "Spin"), ("kilat", "Flash"), ("lightleak", "Light leak"),
+    ("glitch", "Glitch"), ("fokus", "Blur dissolve"), ("hatibuka", "Mask hati"), ("bintangbuka", "Mask bintang"), ("ketupatbuka", "Mask diamond"),
 ];
 
 fn known(id: &str, mut list: impl Iterator<Item = &'static str>, what: &str) -> Result<()> {
@@ -546,7 +547,19 @@ fn tempdir(settings: &Settings) -> Result<Tmp> {
 /// Ganti klip berefek dengan hasil olahannya dan transisi dengan klip gabungan, tanpa mengubah durasi.
 pub async fn flatten(settings: &Settings, doc: &Doc) -> Result<Doc> {
     let mut d = doc.clone();
-    for v in &mut d.video {
+    // Separuh panjang tiap transisi, dan sisa gambar di luar potongan yang bisa ikut bergerak selama transisi.
+    let halves: Vec<f64> = d.video.iter().enumerate().map(|(i, v)| match (&v.transition, d.video.get(i + 1)) {
+        (Some(t), Some(n)) => Some(snap(t.dur / 2.0).min(snap(v.dur * 0.4)).min(snap(n.dur * 0.4))).filter(|h| *h >= 2.0 / FPS as f64).unwrap_or(0.0),
+        _ => 0.0,
+    }).collect();
+    let mut spare = vec![];
+    for (i, v) in d.video.iter_mut().enumerate() {
+        let (pre, post) = handles(v, if i > 0 { halves[i - 1] } else { 0.0 }, halves[i]);
+        spare.push((pre, post));
+        let dur = v.dur;
+        v.inp -= pre * v.fx.speed;
+        v.dur += pre + post;
+        crate::motion::shift(&mut v.keys, pre);
         if !v.fx.is_default() && !v.src.is_empty() {
             v.src = bake(settings, v).await?.to_string_lossy().into_owned();
             (v.inp, v.src_dur, v.fx) = (0.0, v.dur, Fx::default());
@@ -556,6 +569,7 @@ pub async fn flatten(settings: &Settings, doc: &Doc) -> Result<Doc> {
             (v.inp, v.src_dur, v.look, v.zoom, v.push_in) = (0.0, v.dur, Look::Cover, 1.0, false);
             (v.pose, v.keys, v.cut, v.anims) = (Default::default(), vec![], None, Default::default());
         }
+        (v.inp, v.dur) = (v.inp + pre, dur);
     }
     for a in &mut d.audio {
         if !a.fx.is_default() {
@@ -563,19 +577,20 @@ pub async fn flatten(settings: &Settings, doc: &Doc) -> Result<Doc> {
             (a.inp, a.src_dur, a.fx) = (0.0, a.dur, AudioFx::default());
         }
     }
-    let mut i = 0;
+    let (mut i, mut n) = (0, 0);
     while i + 1 < d.video.len() {
+        let half = halves[n];
+        n += 1;
         let Some(t) = d.video[i].transition.take() else {
             i += 1;
             continue;
         };
-        let half = (snap(t.dur / 2.0)).min(snap(d.video[i].dur * 0.4)).min(snap(d.video[i + 1].dur * 0.4));
-        if half < 2.0 / FPS as f64 {
+        if half <= 0.0 {
             i += 1;
             continue;
         }
-        let a = VideoItem { inp: d.video[i].inp + d.video[i].dur - half, dur: half, push_in: false, ..d.video[i].clone() };
-        let b = VideoItem { dur: half, transition: None, push_in: false, ..d.video[i + 1].clone() };
+        let a = VideoItem { inp: d.video[i].inp + d.video[i].dur - half, dur: half + spare[n - 1].1, push_in: false, ..d.video[i].clone() };
+        let b = VideoItem { inp: d.video[i + 1].inp - spare[n].0, dur: half + spare[n].0, transition: None, push_in: false, ..d.video[i + 1].clone() };
         let src = join(settings, &a, &b, &t.kind, half, (d.w, d.h)).await?;
         d.video[i].dur -= half;
         let next = &mut d.video[i + 1];
@@ -594,9 +609,20 @@ pub async fn flatten(settings: &Settings, doc: &Doc) -> Result<Doc> {
     Ok(d)
 }
 
+/// Bagian sumber sebelum dan sesudah potongan yang boleh ikut diputar selama transisi, dalam detik timeline.
+fn handles(v: &VideoItem, pre: f64, post: f64) -> (f64, f64) {
+    let f = &v.fx;
+    // Efek yang terikat pada awal atau akhir klip akan bergeser, jadi klip seperti itu memakai frame diam.
+    if v.src.is_empty() || v.push_in || v.anims.active() || f.reverse || f.stabilize || !f.ramp.is_empty() || !f.motion.is_empty() || f.fade_in > 0.0 || f.fade_out > 0.0 {
+        return (0.0, 0.0);
+    }
+    let fit = |want: f64, room: f64| (want.min(room / f.speed) * FPS as f64 + 1e-6).floor().max(0.0) / FPS as f64;
+    (fit(pre, v.inp), fit(post, v.src_dur - v.inp - v.span() - 0.1))
+}
+
 /// Gabungkan ekor A dan kepala B; sisi yang kehabisan gambar menahan frame terakhir atau pertamanya.
 async fn join(settings: &Settings, a: &VideoItem, b: &VideoItem, kind: &str, half: f64, size: (u32, u32)) -> Result<PathBuf> {
-    let out = cache(settings, &(a, b, kind, half, size), &a.src, "mp4")?;
+    let out = cache(settings, &(a, b, kind, half, size, "gerak"), &a.src, "mp4")?;
     if out.exists() {
         return Ok(out);
     }
@@ -606,21 +632,23 @@ async fn join(settings: &Settings, a: &VideoItem, b: &VideoItem, kind: &str, hal
     let (mut fc, mut n) = (String::new(), 0);
     for (l, v) in [("a", a), ("b", b)] {
         let pad = if l == "a" { "stop" } else { "start" };
+        // Suara berganti tepat di tengah dengan saling melebur sebentar, supaya tidak terdengar bunyi potongan.
+        let sound = if l == "a" { format!("afade=t=out:st={half:.4}:d=0.16,apad") } else { format!("afade=t=in:st={:.4}:d=0.16,adelay={1}|{1},apad", (v.dur - half - 0.16).max(0.0), ((d - v.dur) * 1000.0).round()) };
         if v.src.is_empty() {
             fc += &format!("color=black:s={}x{}:r={FPS}:d={d:.4},setsar=1,format=yuv420p,settb=AVTB[{l}];", size.0, size.1);
         } else {
-            c.args(["-ss", &format!("{:.4}", v.inp), "-t", &format!("{half:.4}"), "-i", &v.src]);
-            fc += &render::compose_chain(settings, v, n, half, size, &format!("{l}0")).await?;
+            c.args(["-ss", &format!("{:.4}", v.inp), "-t", &format!("{:.4}", v.dur), "-i", &v.src]);
+            fc += &render::compose_chain(settings, v, n, v.dur, size, &format!("{l}0")).await?;
             fc += &format!("[{l}0]tpad={pad}_mode=clone:{pad}_duration={half:.4},trim=0:{d:.4},setpts=PTS-STARTPTS,settb=AVTB[{l}];");
         }
         if !v.src.is_empty() && v.has_audio && !v.muted {
-            fc += &format!("[{n}:a]aresample=48000,aformat=channel_layouts=stereo,volume={}dB,apad,atrim=0:{half:.4}[{l}s];", v.gain_db);
+            fc += &format!("[{n}:a]aresample=48000,aformat=channel_layouts=stereo,volume={}dB,{sound},atrim=0:{d:.4}[{l}s];", v.gain_db);
         } else {
-            fc += &format!("anullsrc=r=48000:cl=stereo,atrim=0:{half:.4}[{l}s];");
+            fc += &format!("anullsrc=r=48000:cl=stereo,atrim=0:{d:.4}[{l}s];");
         }
         n += usize::from(!v.src.is_empty());
     }
-    fc += &format!("{},format=yuv420p[v];[as][bs]concat=n=2:v=0:a=1[s]", mix_chain(kind, d, size));
+    fc += &format!("{},format=yuv420p[v];[as][bs]amerge=inputs=2,pan=stereo|c0=c0+c2|c1=c1+c3[s]", mix_chain(kind, d, size));
     let tmp = out.with_extension("tmp.mp4");
     c.args(["-filter_complex", &fc, "-map", "[v]", "-map", "[s]", "-t", &format!("{d:.4}")]).args(VENC).arg(&tmp);
     proc::run(c, Duration::from_secs(900), "transisi").await?;
@@ -634,6 +662,13 @@ fn mix_chain(kind: &str, d: f64, (w, h): (u32, u32)) -> String {
     // `P` berjalan dari 1 ke 0; bentuk membesar dari tengah sampai menutup semua sudut.
     let far = (w as f64).hypot(h as f64) / 2.0;
     let r = |k: f64| format!("max(1,(1-P)*(0.3+0.7*(1-P))*{:.1})", far * k);
+    // Gerak yang makin cepat menuju tengah, lalu melambat sesudahnya.
+    let inn = format!("pow(min(t/{:.4},1),3)", d / 2.0);
+    let out = format!("pow(1-clip((t-{0:.4})/{0:.4},0,1),3)", d / 2.0);
+    let swap = format!("[a1][b1]overlay=0:0:enable='gte(t,{:.4})'", d / 2.0 - 0.001);
+    let mirror = format!("pad={}:{}:{}:{},fillborders=left={2}:right={2}:top={3}:bottom={3}:mode=mirror", w * 2, h * 2, w / 2, h / 2);
+    // Kabur bertingkat di sekitar tengah: (mulai, ukuran).
+    let soft = |l: &[(f64, u32)]| l.iter().map(|(a, s)| format!(",avgblur={}:enable='between(t,{:.4},{:.4})'", (*s).max(1), d * a, d * (1.0 - a))).collect::<String>();
     match kind {
         "whip" | "whipup" => {
             let dir = |s: u32| if kind == "whip" { format!("sizeX={s}:sizeY=1") } else { format!("sizeX=1:sizeY={s}") };
@@ -642,6 +677,29 @@ fn mix_chain(kind: &str, d: f64, (w, h): (u32, u32)) -> String {
             format!("[a][b]xfade=transition={}:duration={d:.4}:offset=0,avgblur={}:{},avgblur={}:{},avgblur={}:{}",
                 if kind == "whip" { "smoothleft" } else { "smoothup" }, dir(big / 60), on(0.08, 0.92), dir(big / 24), on(0.2, 0.8), dir(big / 14), on(0.34, 0.66))
         }
+        // Berganti di tengah gerakan tercepat; tepi yang kosong diisi cerminan gambarnya.
+        "zoomlewat" => format!("[a]scale=w='2*trunc({w}*(1+1.1*{inn})/2)':h='2*trunc({h}*(1+1.1*{inn})/2)':eval=frame,crop={w}:{h},setsar=1[a1];\
+            [b]{mirror},scale=w='2*trunc({w}*(1-0.32*{out}))':h='2*trunc({h}*(1-0.32*{out}))':eval=frame,crop={w}:{h},setsar=1[b1];{swap}{}", soft(&[(0.3, w / 200), (0.4, w / 90)])),
+        "spin" => format!("[a]{mirror},rotate=a='0.8*{inn}':ow={w}:oh={h},setsar=1[a1];[b]{mirror},rotate=a='-0.8*{out}':ow={w}:oh={h},setsar=1[b1];{swap}{}", soft(&[(0.28, w / 220), (0.38, w / 100)])),
+        "kilat" => format!("[a]eq=brightness='0.95*{inn}':eval=frame[a1];[b]eq=brightness='0.95*{out}':eval=frame,scale=w='2*trunc({w}*(1+0.1*{out})/2)':h='2*trunc({h}*(1+0.1*{out})/2)':eval=frame,crop={w}:{h},setsar=1[b1];{swap}"),
+        "lightleak" => {
+            let blob = |k: f64, at: f64, wide: f64| format!("{k}*sin(PI*min(T/{d:.4},1))*exp(-pow((X/W-({at}+1.5*T/{d:.4}))/{wide},2)-pow((Y/H-0.4)/0.9,2))");
+            let ch = |k: f64, k2: f64| format!("min(255,{}+{})", blob(k, -0.35, 0.3), blob(k2, -0.05, 0.16));
+            format!("color=black:s={}x{}:r={FPS}:d={d:.4},format=gbrp,geq=r='{}':g='{}':b='{}',scale={w}:{h}:flags=bicubic,setsar=1[lk];[a][b]xfade=transition=fade:duration={:.4}:offset={:.4},format=gbrp[m];[m][lk]blend=all_mode=screen:shortest=1",
+                even(w as f64 / 8.0), even(h as f64 / 8.0), ch(255.0, 230.0), ch(120.0, 170.0), ch(35.0, 90.0), d, 0)
+        }
+        "glitch" => {
+            let on = |a: f64, b: f64| format!("enable='between(t,{:.4},{:.4})'", d * a, d * b);
+            let s = w / 40;
+            let mut f = String::from("[a]null[a1];[b]null[b1];") + &swap + ",split=4[g0][g1][g2][g3];";
+            // Tiga pita gambar terlempar ke samping pada saat yang berbeda.
+            for (i, (y, tall, x, a, b)) in [(0.14, 0.12, 0.07, 0.15, 0.45), (0.46, 0.18, -0.1, 0.35, 0.65), (0.74, 0.1, 0.05, 0.55, 0.85)].into_iter().enumerate() {
+                let (y, tall) = (even(h as f64 * y), even(h as f64 * tall));
+                f += &format!("[g{}]crop={w}:{tall}:0:{y}[p{i}];[{}][p{i}]overlay=x={:.0}:y={y}:{}[q{i}];", i + 1, if i == 0 { "g0".into() } else { format!("q{}", i - 1) }, w as f64 * x, on(a, b));
+            }
+            f + &format!("[q2]rgbashift=rh=-{s}:bh={s}:{},rgbashift=rh={}:bh=-{}:gv=6:{},noise=alls=26:allf=t:{}", on(0.1, 0.42), s * 2, s * 2, on(0.42, 0.7), on(0.1, 0.8))
+        }
+        "fokus" => format!("[a][b]xfade=transition=fade:duration={:.4}:offset={:.4},trim=0:{d:.4}{}", d, 0, soft(&[(0.06, w / 320), (0.16, w / 220), (0.26, w / 150), (0.36, w / 110)])),
         // Bagian gelap berganti lebih dulu.
         "luma" => own("B+(A-B)*clip((a0(X,Y)/255-(1-P)*1.25+0.25)/0.25,0,1)".into()),
         "hatibuka" => {

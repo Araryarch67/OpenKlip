@@ -47,8 +47,9 @@ Laman {
             Layout.fillWidth: true; Layout.alignment: Qt.AlignTop
             spacing: 16
             Kartu {
+                judul: "1. Tulis isinya"
                 Isian { id: judul; label: "Judul (dipakai YouTube)"; visible: root.video || root.youtube }
-                Isian { id: isi; label: "Isi post"; multi: true; tinggi: 210; placeholder: "Tulis di sini" }
+                Isian { id: isi;  multi: true; tinggi: 210; placeholder: "Tulis di sini" }
                 Flow {
                     Layout.fillWidth: true
                     spacing: 8
@@ -91,10 +92,10 @@ Laman {
             Layout.preferredWidth: 330; Layout.maximumWidth: 330; Layout.alignment: Qt.AlignTop
             spacing: 16
             Kartu {
-                judul: "Terbit di"
+                judul: "2. Pilih akunnya"
                 jarak: 8
                 Txt { visible: !Store.akunMedsos.length; dim: true; text: "Belum ada akun yang tersambung."; Layout.fillWidth: true }
-                Btn { visible: !Store.akunMedsos.length; text: "Hubungkan akun"; onClicked: Store.buka("Pengaturan", "Posting") }
+                Btn { visible: !Store.akunMedsos.length; text: "Sambungkan akun"; primary: true; onClicked: { if (Store.sendiri) Store.panduan = "youtube"; else Store.buka("Pengaturan", "Posting") } }
                 Repeater {
                     model: Store.akunMedsos.filter(a => !a.messaging_only)
                     delegate: Saklar {
@@ -108,7 +109,7 @@ Laman {
                 }
             }
             Kartu {
-                judul: "Pengaturan"
+                judul: "Bentuk dan privasi"
                 visible: (root.files.length + root.media.length) > 0
                 Txt { text: "Bentuk"; dim: true; font.pixelSize: 13 }
                 Pilih { id: jenis; Layout.fillWidth: true; value: ""; opsi: root.video ? [{id: "", name: "Video pendek (Shorts, Reels)"}, {id: "video", name: "Video panjang"}].concat(Store.sendiri ? [] : [{id: "story", name: "Story"}]) : [{id: "", name: "Post biasa"}].concat(Store.sendiri ? [] : [{id: "story", name: "Story"}]); onDipilih: i => value = i }
@@ -116,7 +117,7 @@ Laman {
                 Pilih { id: priv; visible: root.youtube; Layout.fillWidth: true; value: Store.settings.youtube_privacy; opsi: [{id: "public", name: "Publik"}, {id: "unlisted", name: "Tidak publik"}, {id: "private", name: "Pribadi"}]; onDipilih: i => value = i }
             }
             Kartu {
-                judul: "Waktu"
+                judul: "3. Kapan?"
                 Row {
                     spacing: 6
                     Btn { text: "Sekarang"; on: root.waktu === "now"; onClicked: root.waktu = "now" }
@@ -124,8 +125,9 @@ Laman {
                 }
                 PilihWaktu { id: pw; visible: root.waktu === "schedule" }
                 Btn { visible: root.waktu === "schedule"; text: "Pakai slot kosong berikutnya"; onClicked: Store.ask("slots.next", {}, r => { if (r.slot_time) pw.atur(new Date(r.slot_time)); else Store.gagal("Belum ada jadwal rutin. Buat dulu di Kalender.") }) }
-                Btn { text: root.sibuk ? "Mengirim…" : root.waktu === "now" ? "Terbitkan" : "Jadwalkan post"; primary: true; Layout.fillWidth: true
-                    enabled: !root.sibuk && root.pilih.length > 0 && (isi.text.trim() || (root.files.length + root.media.length)); onClicked: root.kirim(root.waktu) }
+                Utama { Layout.fillWidth: true; ikon: "kirim"; text: root.sibuk ? "Mengirim…" : root.waktu === "now" ? "Terbitkan" : "Jadwalkan post"
+                    kurang: root.sibuk ? "Tunggu sebentar" : !(isi.text.trim() || root.files.length + root.media.length) ? "Isi nomor 1 dulu" : !root.pilih.length ? "Pilih akun di nomor 2 dulu" : ""
+                    onClicked: root.kirim(root.waktu) }
                 Btn { text: "Simpan sebagai draf"; Layout.fillWidth: true; enabled: !root.sibuk && (Store.sendiri || !root.youtube) && (isi.text.trim() || (root.files.length + root.media.length)); onClicked: root.kirim("draft") }
             }
         }

@@ -39,7 +39,7 @@ fn label(v: &mut Value, f: impl Fn(&str) -> Option<&'static str>) {
     v["label"] = json!(l);
 }
 
-/// Baris alur kerja satu putaran, dari awal.
+/// Baris automation satu putaran, dari awal.
 pub fn flow(db: &Db, cycle: &str) -> Result<Vec<Value>> {
     let mut l = rows(db, "SELECT id,at,step,level,message FROM flow WHERE cycle=?1 ORDER BY id DESC LIMIT 400", [cycle])?;
     l.reverse();
@@ -66,7 +66,7 @@ pub fn build(db: &Db, s: &Settings) -> Result<Value> {
         Some(r) => rows(db, "SELECT at,status,message FROM run_events WHERE run_id=?1 ORDER BY id DESC LIMIT 12", [r["id"].as_i64()])?,
         None => vec![],
     };
-    // Alur kerja putaran yang terakhir bergerak, beserta daftar putaran sebelumnya.
+    // Automation putaran yang terakhir bergerak, beserta daftar putaran sebelumnya.
     let cycle: String = db.conn.query_row("SELECT cycle FROM flow ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap_or_default();
     let flow = json!({"cycle":cycle,"rows":flow(db, &cycle)?});
     let candidates = rows(
@@ -92,6 +92,7 @@ pub fn build(db: &Db, s: &Settings) -> Result<Value> {
         db,
         "SELECT id,kind,source_id,channel_id,status,output_path,duration_s,title,description,hashtags,error,created_at,seo_json,
            doc_json IS NOT NULL AS editable,
+           (kind='long' OR json_extract(plan_json,'$.kind')='video' OR COALESCE(json_extract(doc_json,'$.w')>json_extract(doc_json,'$.h'),0) OR COALESCE(duration_s,0)>180.5) IS TRUE AS regular,
            json_extract(plan_json,'$.segments') AS segments_json, json_extract(plan_json,'$.hook') AS hook,
            (SELECT message FROM clip_events e WHERE e.clip_id=clips.id ORDER BY e.id DESC LIMIT 1) AS note
          FROM clips WHERE status<>'imported' AND (kind<>'post' OR id IN (SELECT clip_id FROM publications)) ORDER BY id DESC LIMIT 120",
@@ -101,7 +102,7 @@ pub fn build(db: &Db, s: &Settings) -> Result<Value> {
         label(c, |x| ClipStatus::parse(x).map(|x| x.label()));
         let id = c["id"].clone();
         c["publications"] = pubs.iter().filter(|p| p["clip_id"] == id).cloned().map(|mut p| {
-            if c["kind"] == "long" {
+            if c["regular"] == 1 && p["platform"] == "youtube" {
                 p["platform_label"] = json!("YouTube");
             }
             p
@@ -115,11 +116,12 @@ pub fn build(db: &Db, s: &Settings) -> Result<Value> {
         "SELECT c.id,c.last_scan_at,c.last_scan_error,c.last_turn_at,(SELECT COUNT(*) FROM sources s WHERE s.channel_id=c.id) AS sources FROM channels c",
         [],
     )?;
+    let news = if s.news { rows(db, "SELECT id,at,good,title,body,tip,clip_id FROM news WHERE seen=0 ORDER BY id DESC LIMIT 10", [])? } else { vec![] };
     let imported = rows(db, "SELECT COUNT(*) AS n FROM source_usage WHERE origin='import'", [])?;
     let (summary, patterns) = analytics::summarize(&db.metric_rows()?, s.analytics_min_sample as usize);
     Ok(json!({
         "runs": runs, "flow": flow, "events": events, "candidates": candidates, "clips": clips, "posts": posts, "accounts": db.accounts()?, "animations": animations, "designs": designs,
-        "channels": channels, "imported": imported[0]["n"],
+        "channels": channels, "news": news, "imported": imported[0]["n"],
         "analytics": {"summary": summary, "patterns": patterns, "min_sample": s.analytics_min_sample},
         "settings": s,
     }))
@@ -149,6 +151,7 @@ pub fn catalog() -> Value {
         "edge_anims": crate::motion::EDGE_ANIMS.iter().map(|x| json!({"id":x.0,"name":x.1,"d":x.2,"back":x.3})).collect::<Vec<_>>(),
         "loop_anims": crate::motion::LOOP_ANIMS.iter().map(|x| json!({"id":x.0,"name":x.1,"d":x.2,"period":x.3,"spin":x.4})).collect::<Vec<_>>(),
         "anims": crate::motion::Anims::default(), "blend_shader": crate::paths::data_dir().join("fonts").join("campur.frag.qsb"),
+        "text_anims": two(crate::letters::ANIMS), "text_templates": crate::letters::templates(),
         "text_style": crate::editor::TextStyle::default(),
     })
 }

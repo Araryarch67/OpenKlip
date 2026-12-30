@@ -3,14 +3,14 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import openklip
 
-// Alur kerja otomatis dari awal sampai berulang, dengan catatan rinci tiap langkah.
+// Automation otomatis dari awal sampai berulang, dengan catatan rinci tiap langkah.
 Laman {
     id: root
-    judul: "Alur kerja"
+    judul: "Automation"
     lebar: 1100
     readonly property var langkah: [
         {id: "mulai", n: "Mulai", d: "Dijalankan jadwal atau tombol", i: "main"},
-        {id: "pindai", n: "Periksa kanal", d: "Membaca live yang sudah selesai di tiap kanal", i: "segar"},
+        {id: "pindai", n: "Periksa channel", d: "Membaca live yang sudah selesai di tiap channel", i: "segar"},
         {id: "pilih", n: "Urutkan live", d: "Membuang yang sudah dipakai atau tidak diizinkan", i: "daftar"},
         {id: "momen", n: "Cari momen", d: "Membaca transkrip dan memilih satu kejadian utuh", i: "lampu"},
         {id: "unduh", n: "Ambil video", d: "Hanya bagian momennya", i: "unduh"},
@@ -25,7 +25,7 @@ Laman {
     property var riwayat: []
     readonly property bool terkini: !pilihan || pilihan === Store.flow.cycle
     readonly property var baris: terkini ? Store.flow.rows : lama
-    readonly property bool jalan: terkini && !!Store.job && ["run", "recover", "manual"].includes(Store.job.kind)
+    readonly property bool jalan: terkini && !!Store.job && ["run", "recover", "manual", "url"].includes(Store.job.kind)
     readonly property string kini: { if (!jalan || !baris.length) return ""; const b = baris[baris.length - 1]; return b.step === "selesai" ? "" : b.step }
     property double sekarang: Date.now()
     Timer { interval: 1000; repeat: true; running: root.visible; triggeredOnStart: true; onTriggered: root.sekarang = Date.now() }
@@ -66,7 +66,7 @@ Laman {
     aksi: [
         Btn { text: Store.settings.schedule_enabled ? Store.paused ? "Lanjutkan" : "Jeda" : "Nyalakan pengulangan"; ikon: Store.settings.schedule_enabled && !Store.paused ? "jeda" : "ulang"
             onClicked: { if (!Store.settings.schedule_enabled) Store.simpan({schedule_enabled: true}); else Store.call("run.pause", {paused: !Store.paused}) } },
-        Btn { text: "Hentikan"; danger: true; visible: !!Store.job && Store.job.kind === "run"; onClicked: Store.call("run.stop") },
+        Btn { text: "Hentikan"; danger: true; visible: !!Store.job && ["run", "url"].includes(Store.job.kind); onClicked: Store.call("run.stop") },
         Btn { text: "Jalankan sekarang"; primary: true; ikon: "main"; enabled: !Store.job; onClicked: Store.call("run.now") }
     ]
 

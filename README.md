@@ -10,12 +10,12 @@ Unduh dari [halaman rilis](https://github.com/Araryarch67/OpenKlip/releases):
 - **Ubuntu 22.04, Debian 12, atau yang lebih baru:** pasang `OpenKlip-amd64.deb`.
 - **Linux lain:** izinkan `OpenKlip-x86_64.AppImage` dijalankan (klik kanan › Properti), lalu buka.
 
-Di Windows, FFmpeg, yt-dlp, dan alat lain bisa dipasang dari dalam aplikasi. Di Linux, pasang FFmpeg lewat pengelola paketmu dulu, misalnya `sudo apt install ffmpeg`; yt-dlp tetap bisa dipasang dari aplikasi.
+FFmpeg dan yt-dlp yang sudah ada di komputermu langsung dipakai. Kalau tidak ketemu, tekan **Pilih lokasi** di **Pengaturan › Alat**. Di Windows, alat yang belum ada bisa dipasang dari dalam aplikasi. Di Linux, pasang FFmpeg lewat pengelola paketmu dulu, misalnya `sudo apt install ffmpeg`; yt-dlp tetap bisa dipasang dari aplikasi.
 
 ## Mulai
 
-1. Buka OpenKlip. Panduan empat langkah muncul sekali: pasang alat, hubungkan medsos, pilih kanal, atur jadwal.
-2. Tekan **Jalankan sekarang** di Ringkasan. Satu kali jalan menghasilkan paling banyak satu klip.
+1. Buka OpenKlip. Panduannya menuntun satu per satu: pasang alat, pilih channel, sambungkan akun, lalu buat klip pertama. Bisa dibuka lagi dari **Pengaturan › Buka panduan**.
+2. Di Beranda pilih **Aku punya videonya** (tempel satu alamat YouTube) atau **Carikan untukku** (dari channel pilihanmu), lalu ikuti langkah 1-2-3.
 3. Lihat hasilnya di **Klip**. Ubah di editor kalau perlu, lalu tekan **Posting**.
 
 Posting mati secara bawaan. Nyalakan di Pengaturan › Posting setelah kamu puas dengan hasilnya.
@@ -24,20 +24,24 @@ Posting mati secara bawaan. Nyalakan di Pengaturan › Posting setelah kamu puas
 
 | Layar | Isi |
 | --- | --- |
-| Kandidat | Live yang diperiksa, yang dipilih, dan alasan yang ditolak |
+| Beranda | Klip dari satu alamat YouTube atau dari channel pilihanmu, ucapan selamat saat views atau SEO naik, peringatan dan saran saat turun |
+| Automation › Kandidat | Live yang diperiksa, yang dipilih, dan alasan yang ditolak |
 | Klip | Pratinjau, judul, teks, saran supaya mudah ditemukan, klip manual dari berkasmu |
-| Publikasi | Status tiap platform, coba lagi, waktu tunggu kuota |
-| Editor video | Split, trim, slip, slide, roll, J-cut dan L-cut, copy-paste klip dan style, grup, lock, hide, mute, dan solo per track, guide dan safe area, keyframe dengan grafik dan bezier, jalur gerak, speed ramp, animasi masuk, keluar, dan loop, blend mode, mask, overlay, emoji, GIF, teks, subtitle, efek, warna, LUT, transisi, green screen, voice over, rekam kamera dan layar, ekspor MP4, GIF, MP3, SRT |
-| Alur kerja | Semua langkah dari mencari live sampai posting, apa yang sedang dikerjakan, dan kapan putaran berikutnya |
+| Posting › Terkirim | Status tiap platform, coba lagi, waktu tunggu kuota |
+| Editor video | Split, trim, slip, slide, roll, J-cut dan L-cut, copy-paste klip dan style, grup, lock, hide, mute, dan solo per track, guide dan safe area, keyframe dengan grafik dan bezier, jalur gerak, speed ramp, animasi masuk, keluar, dan loop, blend mode, mask, overlay, emoji, GIF, teks (13 template, outline, gradasi, shadow, glow, jarak huruf, teks melengkung), subtitle dua bahasa, impor SRT, edit lewat transkrip, efek, warna, LUT, transisi, green screen, voice over, rekam kamera dan layar, ekspor MP4, GIF, MP3, SRT |
+| Automation | Semua langkah dari mencari live sampai posting, apa yang sedang dikerjakan, dan kapan putaran berikutnya |
 | Editor foto | Layer, teks, bentuk, kuas, hapus objek kecil, hapus latar polos, penyesuaian warna, templat, banyak halaman, ekspor PNG, JPG, WebP, PDF, GIF, MP4 |
 | Animasi | Ide jadi naskah, kamu rapikan, lalu jadi video dengan 13 gaya |
-| Medsos | Tulis post, kalender, jadwal rutin, inbox, analitik, ide, pustaka media, link pendek |
+| Posting › Unggah video | Unggah satu atau beberapa videomu sendiri: pilih, beri judul, pilih akun, pencet Unggah. Persentasenya terlihat, dan tiap video diberi tanda akan masuk ke Shorts dan Reels atau ke Video YouTube |
+| Posting | Tulis post, kalender, jadwal rutin, inbox, analitik, ide, pustaka media, link pendek |
 
-Klip otomatis disunting begini: momen dipilih AI (atau cara bawaan kalau AI tidak ada), jeda kosong dibuang, zoom berganti di tiap potongan, wajah ditaruh di atas dan gameplay di bawah, judul menetap di atas, subtitle kinetik muncul mengikuti ucapan, lalu ditutup efek suara dan animasi penutup. Letak wajah dicari otomatis; kalau meleset, atur di **Pengaturan › Kanal**.
+Klip otomatis disunting begini: momen dipilih AI (atau cara bawaan kalau AI tidak ada), jeda kosong dibuang, zoom berganti di tiap potongan, wajah ditaruh di atas dan gameplay di bawah, judul menetap di atas, subtitle kinetik muncul mengikuti ucapan, lalu ditutup efek suara dan animasi penutup. Letak wajah dicari otomatis; kalau meleset, atur di **Pengaturan › Channel**.
 
 Penutup diatur di **Pengaturan › Klip**: ajakan, nama di label, tujuh gaya animasi (atau acak), atau gambar dan video buatanmu. Efek suara bisa ditambah dari berkasmu sendiri; pastikan kamu boleh memakainya.
 
 Beberapa klip bisa digabung jadi satu video panjang landscape: tekan **Video panjang** di Klip, atau nyalakan pembuatan otomatis di **Pengaturan › Klip**. Targetnya 10 menit lebih: tiap momen diambil lebih panjang dari live aslinya, paling lama 3 menit, jadi butuh sekitar 4 klip. Tidak ada musik latar kecuali kamu memilih berkasmu sendiri.
+
+Potongannya mengikuti cerita: AI (atau perhitungan dari transkrip kalau AI tidak ada) mencari awal dan akhir kejadiannya, lalu setiap potongan digeser ke akhir kalimat. Transisinya dipilih dari isi adegan, dan lompatan waktu yang jauh diberi keterangan.
 
 Tekan F1 di editor video untuk melihat semua shortcut.
 
@@ -53,15 +57,17 @@ Sambungannya hanya menerima permintaan dari komputer ini dan memakai kunci acak 
 
 ## Media sumber
 
-OpenKlip hanya memakai video yang kamu taruh di folder media, atau kanal yang kamu tandai sudah memberi izin. Pastikan kamu memang boleh memakai videonya.
+OpenKlip hanya memakai video yang kamu taruh di folder media, channel yang kamu tandai sudah memberi izin, atau alamat video yang kamu nyatakan boleh dipakai. Pastikan kamu memang boleh memakai videonya.
 
 ## Posting
 
 OpenKlip mengunggah langsung dari komputermu ke YouTube, Facebook, dan Instagram. Gratis, tanpa Docker dan tanpa layanan berbayar. Komputer harus menyala dan OpenKlip harus jalan saat post terbit.
 
+YouTube sendiri yang menentukan tempat tayangnya dari bentuk dan panjang video: tegak atau kotak sampai 3 menit masuk Shorts, sisanya jadi video biasa. Facebook dan Instagram hanya menerima Reels, paling lama 90 detik di Facebook. Format yang tidak cocok dirapikan otomatis sebelum dikirim.
+
 Kamu perlu mendaftarkan aplikasimu sendiri sekali di awal:
 
-- **YouTube:** buat proyek di Google Cloud, aktifkan YouTube Data API v3, lalu buat OAuth client jenis **Desktop app** dan unduh berkas JSON-nya. Pilih berkas itu di **Pengaturan › Posting**. Ubah status aplikasi Google ke **In production**; di mode Testing, sambungannya putus setiap 7 hari. Google akan menampilkan layar "unverified app" karena aplikasinya milikmu sendiri.
+- **YouTube:** buka **Pengaturan › Posting › Pandu aku**. OpenKlip membuka halaman Google yang benar dan menemukan sendiri berkas yang kamu unduh. Mode Personal dari Google tidak butuh verifikasi, dan sambungannya tidak putus tiap 7 hari. Kalau halamannya tidak tersedia untukmu, panduannya punya cara lain.
 - **Facebook dan Instagram:** buat aplikasi di Meta for Developers, lalu isi App ID dan App Secret di layar yang sama. Selama aplikasinya masih mode Development, post hanya terlihat oleh orang yang punya peran di aplikasi itu.
 
 Yang sudah memakai [OpenPost](https://github.com/getopenpost/openpost) tetap bisa menyambungkannya, misalnya untuk inbox dan link pendek.

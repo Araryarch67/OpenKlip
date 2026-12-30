@@ -64,7 +64,7 @@ impl Discovery {
                     .arg(limit.to_string())
                     .args(["--extractor-args", "youtubetab:approximate_date", "--extractor-args", "youtube:lang=id"])
                     .arg(&ch.url);
-                let out = proc::run(c, Duration::from_secs(180), "yt-dlp daftar kanal").await?;
+                let out = proc::run(c, Duration::from_secs(180), "yt-dlp daftar channel").await?;
                 let v: Value = serde_json::from_slice(&out.stdout).context("JSON yt-dlp")?;
                 Ok(parse_flat_playlist(&v, &ch.id))
             }
@@ -94,6 +94,39 @@ impl Discovery {
 
 fn ts(v: &Value) -> Option<DateTime<Utc>> {
     v.as_i64().and_then(|t| Utc.timestamp_opt(t, 0).single())
+}
+
+/// Awalan ID kanal untuk video yang alamatnya ditempel pengguna.
+pub const URL_CHANNEL: &str = "url:";
+
+/// ID video dan detik awal (`t=`) dari alamat YouTube dalam bentuk apa pun.
+pub fn video_of(link: &str) -> Option<(String, Option<f64>)> {
+    let link = link.trim();
+    let u = reqwest::Url::parse(&if link.contains("://") { link.to_string() } else { format!("https://{link}") }).ok()?;
+    let host = u.host_str()?.trim_start_matches("www.").trim_start_matches("m.").trim_start_matches("music.");
+    let parts: Vec<&str> = u.path_segments()?.collect();
+    let q = |k: &str| u.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
+    let id = match (host, parts.as_slice()) {
+        ("youtu.be", [id, ..]) => id.to_string(),
+        ("youtube.com" | "youtube-nocookie.com", ["watch", ..]) => q("v")?,
+        ("youtube.com" | "youtube-nocookie.com", ["live" | "shorts" | "embed", id, ..]) => id.to_string(),
+        _ => return None,
+    };
+    let ok = id.len() == 11 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    ok.then(|| (id, q("t").or_else(|| q("start")).and_then(|t| offset(&t))))
+}
+
+/// "90", "90s", atau "1h2m3s".
+fn offset(t: &str) -> Option<f64> {
+    let (mut sum, mut n) = (0.0, String::new());
+    for c in t.chars() {
+        if c.is_ascii_digit() {
+            n.push(c);
+            continue;
+        }
+        sum += std::mem::take(&mut n).parse::<f64>().ok()? * match c { 'h' => 3600.0, 'm' => 60.0, 's' => 1.0, _ => return None };
+    }
+    Some(sum + if n.is_empty() { 0.0 } else { n.parse().ok()? })
 }
 
 pub fn parse_flat_playlist(v: &Value, channel_id: &str) -> Vec<SourceEntry> {
@@ -138,7 +171,11 @@ pub fn parse_video_info(v: &Value, base: &SourceEntry) -> SourceEntry {
     };
     SourceEntry {
         id: base.id.clone(),
-        channel_id: base.channel_id.clone(),
+        // Video dari satu URL tidak punya kanal di pengaturan; namanya ikut di ID supaya tetap bisa disebut.
+        channel_id: match v["channel"].as_str().or(v["uploader"].as_str()) {
+            Some(n) if base.channel_id == URL_CHANNEL => format!("{URL_CHANNEL}{n}"),
+            _ => base.channel_id.clone(),
+        },
         title: v["title"].as_str().map(String::from).unwrap_or_else(|| base.title.clone()),
         views: v["view_count"].as_i64().or(base.views),
         likes: v["like_count"].as_i64().or(base.likes),
@@ -161,6 +198,18 @@ fn seconds(v: &Value) -> Option<f64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_every_youtube_link_shape() {
+        for l in ["https://www.youtube.com/watch?v=8WVBT7FrgJI&list=x", "youtu.be/8WVBT7FrgJI?si=abc", "https://m.youtube.com/live/8WVBT7FrgJI", "https://youtube.com/shorts/8WVBT7FrgJI"] {
+            assert_eq!(video_of(l), Some(("8WVBT7FrgJI".into(), None)), "{l}");
+        }
+        assert_eq!(video_of("https://youtu.be/8WVBT7FrgJI?t=1h2m3s").unwrap().1, Some(3723.0));
+        assert_eq!(video_of("https://youtu.be/8WVBT7FrgJI?t=95").unwrap().1, Some(95.0));
+        for l in ["", "https://www.youtube.com/@windahbasudara", "https://contoh.com/watch?v=8WVBT7FrgJI", "https://youtu.be/--exec"] {
+            assert_eq!(video_of(l), None, "{l}");
+        }
+    }
 
     #[test]
     fn dotted_durations_are_minutes() {

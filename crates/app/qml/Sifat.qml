@@ -140,19 +140,47 @@ Rectangle {
                 Isian { visible: !root.st.timer; multi: true; tinggi: 70; text: root.tx.text; onSelesai: t => { if (root.j === "text" && t !== root.m.text) root.p({text: t}) } }
                 Geser { label: "Ukuran"; from: 20; to: 260; value: root.tx.size; onDipasang: v => root.p({size: v}) }
                 Baris { label: "Warna"; Warna { value: root.tx.color; onDipasang: c => root.p({color: c}) } }
-                Baris { label: "Background"; Warna { value: root.st.boxed; bolehKosong: true; onDipasang: c => root.s("boxed", c) } }
-                Baris { label: "Font"; Pilih { Layout.fillWidth: true; value: root.st.font; opsi: [{id: "", name: "Bawaan"}].concat(Qt.fontFamilies().filter(x => /^[\w -]+$/.test(x)).map(x => ({id: x, name: x}))); onDipilih: i => root.s("font", i) } }
-                Baris { label: "Animasi"; Pilih { Layout.fillWidth: true; value: root.st.anim; opsi: [{id: "", name: "Tidak ada"}, {id: "fade", name: "Fade in"}, {id: "slide", name: "Slide up"}, {id: "type", name: "Typewriter"}, {id: "karaoke", name: "Karaoke"}, {id: "kinetik", name: "Kinetik"}]; onDipilih: i => root.s("anim", i) } }
+                Baris { label: "Font"; Pilih { Layout.fillWidth: true; value: root.st.font; opsi: [{id: "", name: "Inter"}, {id: "Inter Regular", name: "Inter Regular"}].concat(Qt.fontFamilies().filter(x => /^[\w -]+$/.test(x) && x !== "Inter").map(x => ({id: x, name: x}))); onDipilih: i => root.s("font", i) } }
+                Baris { label: "Template"; Pilih { Layout.fillWidth: true; value: "-"; opsi: [{id: "-", name: "Pilih gaya"}].concat(Store.catalog.text_templates.filter(x => !x.props.style || !x.props.style.timer), Store.settings.text_styles || []); onDipilih: i => { if (i !== "-") root.ed.aksi("editor.text_style", {template: i, ids: root.ed.pilih.filter(x => root.ed.jenisDari(x) === "text").concat(root.ed.pilih.length ? [] : [root.m.id])}); Qt.callLater(sync) } } }
+                Baris { label: "Animasi"; Pilih { Layout.fillWidth: true; value: root.st.anim; opsi: root.kosong(Store.catalog.text_anims); onDipilih: i => root.s("anim", i) } }
                 Baris { label: "Penghitung"; Pilih { Layout.fillWidth: true; value: root.st.timer; opsi: [{id: "", name: "Tidak"}, {id: "down", name: "Countdown"}, {id: "up", name: "Stopwatch"}]; onDipilih: i => root.s("timer", i) } }
                 Geser { label: "Posisi X"; from: 0; to: 100; nol: 50; satuan: "%"; value: Math.round(root.st.x * 100); onDipasang: v => root.s("x", v / 100) }
                 Geser { label: "Posisi Y"; from: 5; to: 95; nol: 50; satuan: "%"; value: Math.round(root.tx.y * 100); onDipasang: v => root.p({y: v / 100}) }
                 Geser { label: "Rotasi"; from: -180; to: 180; nol: 0; satuan: "°"; value: root.st.rotation || 0; onDipasang: v => root.s("rotation", v) }
                 Geser { label: "Opacity"; from: 0; to: 100; satuan: "%"; value: root.tx.opacity; onDipasang: v => root.p({opacity: v}) }
                 Flow { Layout.fillWidth: true; spacing: 6
-                    Btn { text: "Outline"; on: root.tx.outline; onClicked: root.p({outline: !root.m.outline}) }
                     Btn { text: "Italic"; on: !!root.st.italic; onClicked: root.s("italic", !root.st.italic) }
                     Btn { text: "Pop"; on: root.tx.pop; onClicked: root.p({pop: !root.m.pop}) }
                     Btn { text: "Fade out"; on: !!root.st.fade_out; onClicked: root.s("fade_out", !root.st.fade_out) } }
+                Bagian { judul: "Sorot kata"; visible: !root.st.timer
+                    Txt { text: "Klik kata yang mau diberi warna."; dim: true; font.pixelSize: 12; Layout.fillWidth: true }
+                    Flow { Layout.fillWidth: true; spacing: 4
+                        Repeater { model: root.tx.text.split(/\s+/).filter(x => x)
+                            delegate: Btn { required property string modelData; required property int index; text: modelData; on: (root.st.accent || []).includes(index); onClicked: { const l = (root.st.accent || []).filter(i => i !== index); if (!on) l.push(index); root.ed.set(root.m.id, {style: {accent: l}}) } } } }
+                    Baris { label: "Warna sorot"; Warna { value: root.st.accent_color; bawaan: "#ff1f1f"; onDipasang: c => root.s("accent_color", c) } } }
+                Bagian { judul: "Outline dan gradasi"; buka: false
+                    Btn { text: "Outline"; on: root.tx.outline; onClicked: root.p({outline: !root.m.outline}) }
+                    Geser { visible: root.tx.outline; label: "Tebal"; from: 1; to: 30; nol: 7; value: root.st.stroke; onDipasang: v => root.s("stroke", v) }
+                    Baris { visible: root.tx.outline; label: "Warna outline"; Warna { value: root.st.stroke_color; bolehKosong: true; onDipasang: c => root.s("stroke_color", c) } }
+                    Baris { label: "Gradasi ke"; Warna { value: root.st.color2; bolehKosong: true; onDipasang: c => root.s("color2", c) } } }
+                Bagian { judul: "Background"; buka: false
+                    Baris { label: "Warna"; Warna { value: root.st.boxed; bolehKosong: true; onDipasang: c => root.s("boxed", c) } }
+                    Geser { visible: !!root.st.boxed; label: "Sudut bulat"; satuan: "%"; value: root.st.round; onDipasang: v => root.s("round", v) } }
+                Bagian { judul: "Shadow dan glow"; buka: false
+                    Geser { label: "Shadow"; to: 40; value: root.st.shadow; onDipasang: v => root.s("shadow", v) }
+                    Geser { visible: root.st.shadow > 0; label: "Blur shadow"; value: root.st.shadow_blur; onDipasang: v => root.s("shadow_blur", v) }
+                    Baris { visible: root.st.shadow > 0; label: "Warna shadow"; Warna { value: root.st.shadow_color; bawaan: "#000000"; onDipasang: c => root.s("shadow_color", c) } }
+                    Geser { label: "Glow"; value: root.st.glow; onDipasang: v => root.s("glow", v) }
+                    Baris { visible: root.st.glow > 0; label: "Warna glow"; Warna { value: root.st.glow_color; bawaan: "#36c5f0"; onDipasang: c => root.s("glow_color", c) } } }
+                Bagian { judul: "Jarak dan lengkungan"; buka: false
+                    Geser { label: "Jarak huruf"; from: -10; to: 100; nol: 0; value: root.st.spacing; onDipasang: v => root.s("spacing", v) }
+                    Geser { label: "Jarak baris"; from: 0.5; to: 3; step: 0.1; nol: 1; value: root.st.line; onDipasang: v => root.s("line", v) }
+                    Geser { label: "Lengkungan"; from: -100; to: 100; nol: 0; value: root.st.curve; onDipasang: v => root.s("curve", v) } }
+                Bagian { judul: "Bahasa kedua"; buka: false; visible: !root.st.timer
+                    Isian { placeholder: "Terjemahan di bawah teks"; text: root.st.second; onSelesai: t => { if (root.j === "text" && t !== root.st.second) root.ed.set(root.m.id, {style: {second: t}}) } }
+                    Baris { label: "Warna"; Warna { value: root.st.second_color; bolehKosong: true; onDipasang: c => root.s("second_color", c) } } }
+                Bagian { judul: "Simpan sebagai template"; buka: false
+                    Isian { id: nt; placeholder: "Nama template"; pilihan: Btn { text: "Simpan"; enabled: nt.text.trim() !== ""; onClicked: { if (Store.call("editor.save_text_style", {id: root.m.id, name: nt.text}) !== undefined) { Store.toast = {kind: "ok", text: "Template tersimpan di panel Teks"}; nt.text = "" } } } } }
             }
 
             // ---------- video ----------

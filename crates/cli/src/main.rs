@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 const HELP: &str = "openklip-cli <perintah>\n\
   sekali                         jalankan satu putaran\n\
   manual <video> <timestamp>     buat klip manual\n\
+  url <alamat> [menit]           buat klip dari satu video YouTube yang boleh kamu pakai\n\
   panjang <id> <id> ...          gabungkan klip jadi video panjang landscape\n\
   impor <berkas>                 impor riwayat EtaKlip\n\
   cocokkan <data.json>           bandingkan urutan kandidat dengan data uji EtaKlip\n\
@@ -25,6 +26,7 @@ fn main() -> Result<()> {
     match a.first().map(String::as_str) {
         Some("sekali") => job("run.now", json!({})),
         Some("manual") => job("clip.manual", json!({"path":std::path::absolute(arg(1)?)?,"at":arg(2)?})),
+        Some("url") => job("clip.url", json!({"url":arg(1)?,"at":a.get(2).cloned().unwrap_or_default(),"allowed":true})),
         Some("panjang") => job("clip.long", json!({"clips":a[1..].iter().map(|x| x.parse::<i64>()).collect::<Result<Vec<_>, _>>().context("tulis nomor klipnya")?})),
         Some("pasang") => {
             let (e, id) = (Engine::start()?, arg(1)?);

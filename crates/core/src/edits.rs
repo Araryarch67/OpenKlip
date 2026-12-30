@@ -595,6 +595,73 @@ impl Doc {
     }
 
     /// Pakai tampilan klip yang disalin; isi, waktu, dan kecepatan tetap milik masing-masing.
+    /// Buang bagian video saat teks-teks ini tampil, beserta teksnya.
+    pub fn cut_text(&mut self, ids: &[u32]) -> Result<f64> {
+        self.unlocked(Kind::Text)?;
+        self.unlocked(Kind::Video)?;
+        let mut spans: Vec<(f64, f64)> = self.text.iter().filter(|t| ids.contains(&t.id)).map(|t| (t.start, t.start + t.dur)).collect();
+        if spans.is_empty() {
+            bail!("pilih dulu baris subtitle");
+        }
+        self.text.retain(|t| !ids.contains(&t.id));
+        spans.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let before = self.duration();
+        let mut floor = f64::MAX;
+        for (a, b) in spans {
+            // Baris yang bertumpuk tidak dipotong dua kali.
+            let b = b.min(floor);
+            floor = a;
+            if b - a >= MIN_LEN {
+                self.cut_range(a, b)?;
+            }
+        }
+        Ok(before - self.duration())
+    }
+
+    /// Buang beberapa kata dari satu teks beserta videonya.
+    pub fn cut_words(&mut self, id: u32, words: &[usize]) -> Result<f64> {
+        self.unlocked(Kind::Text)?;
+        self.unlocked(Kind::Video)?;
+        let t = self.text.iter().find(|t| t.id == id).context("teks tidak ditemukan")?.clone();
+        let list: Vec<&str> = t.text.split_whitespace().collect();
+        let gone = |i: usize| words.contains(&i);
+        if !(0..list.len()).any(gone) {
+            bail!("pilih dulu katanya");
+        }
+        if (0..list.len()).all(gone) {
+            return self.cut_text(&[id]);
+        }
+        let starts = t.word_starts();
+        let end = |i: usize| starts.get(i + 1).copied().unwrap_or(t.dur);
+        let mut spans: Vec<(f64, f64)> = vec![];
+        for i in (0..list.len()).filter(|i| gone(*i)) {
+            match spans.last_mut() {
+                Some(l) if (l.1 - starts[i]).abs() < 1e-6 => l.1 = end(i),
+                _ => spans.push((starts[i], end(i))),
+            }
+        }
+        // Potongan di bawah satu langkah minimum dibiarkan; katanya saja yang hilang.
+        spans.iter_mut().for_each(|s| *s = (snap(t.start + s.0) - t.start, snap(t.start + s.1) - t.start));
+        spans.retain(|s| s.1 - s.0 >= MIN_LEN);
+        let before = self.duration();
+        for (a, b) in spans.iter().rev() {
+            self.cut_range(t.start + a, t.start + b)?;
+        }
+        let shift = |x: f64| x - spans.iter().map(|s| (x.min(s.1) - s.0).max(0.0)).sum::<f64>();
+        let mut n = t.clone();
+        // Ganti baris yang ditulis pengguna tetap ada.
+        let mut i = 0;
+        n.text = t.text.lines().map(|l| l.split_whitespace().filter(|_| { i += 1; !gone(i - 1) }).collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+        n.style.times = if t.style.times.is_empty() { vec![] } else { (0..list.len()).filter(|i| !gone(*i)).map(|i| shift(starts[i])).collect() };
+        n.style.accent = t.style.accent.iter().filter(|i| !gone(**i)).map(|i| i - (0..*i).filter(|j| gone(*j)).count()).collect();
+        n.dur = snap(shift(t.dur)).max(MIN_LEN);
+        match self.text.iter_mut().find(|x| x.id == id) {
+            Some(x) => *x = n,
+            None => { self.text.push(n); }
+        }
+        Ok(before - self.duration())
+    }
+
     pub fn paste_attributes(&mut self, c: &Clipboard, ids: &[u32]) -> Result<usize> {
         for i in ids {
             self.guard(*i)?;
@@ -632,7 +699,7 @@ impl Doc {
         if let Some(a) = first(&c.text, |x| x.id, c.lead) {
             for x in self.text.iter_mut().filter(|x| ids.contains(&x.id)) {
                 (x.size, x.color, x.y, x.opacity, x.outline, x.pop) = (a.size, a.color.clone(), a.y, a.opacity, a.outline, a.pop);
-                x.style = TextStyle { times: x.style.times.clone(), caption: x.style.caption, timer: x.style.timer.clone(), accent: x.style.accent.clone(), ..a.style.clone() };
+                x.style = TextStyle { times: x.style.times.clone(), caption: x.style.caption, timer: x.style.timer.clone(), accent: x.style.accent.clone(), second: x.style.second.clone(), ..a.style.clone() };
                 n += 1;
             }
         }
@@ -832,5 +899,47 @@ mod tests {
         assert!(d.video[1].src == "b.mp4" && d.video[1].fx.saturation == 0.3);
         close(d.video[1].dur, 3.0);
         close(d.video[2].start, 7.0);
+    }
+
+    fn spoken() -> Doc {
+        let mut d = Doc::default();
+        d.push_video(vid(10.0, 0.0));
+        let mut a = TextItem::new("halo ehm semua teman", 2.0, 2.0, 80.0, 0.8);
+        a.style = TextStyle { caption: true, times: vec![0.0, 0.5, 1.0, 1.5], accent: vec![3], ..Default::default() };
+        d.push_text(a);
+        d.push_text(TextItem { style: TextStyle { caption: true, ..Default::default() }, ..TextItem::new("baris dua", 5.0, 1.0, 80.0, 0.8) });
+        d
+    }
+
+    #[test]
+    fn cutting_a_word_cuts_the_video_with_it() {
+        let mut d = spoken();
+        let id = d.text[0].id;
+        assert!((d.cut_words(id, &[1]).unwrap() - 0.5).abs() < 1e-6);
+        let t = d.text.iter().find(|t| t.id == id).unwrap();
+        assert_eq!((t.text.as_str(), t.style.accent.clone()), ("halo semua teman", vec![2]));
+        assert!((t.start - 2.0).abs() < 1e-6 && (t.dur - 1.5).abs() < 1e-6, "{t:?}");
+        assert!(t.style.times.iter().zip([0.0, 0.5, 1.0]).all(|(a, b)| (a - b).abs() < 1e-6), "{:?}", t.style.times);
+        assert!((d.duration() - 9.5).abs() < 1e-6);
+        // Baris berikutnya ikut maju, dan video di sambungannya melompati kata yang dibuang.
+        assert!(d.text.iter().any(|t| t.text == "baris dua" && (t.start - 4.5).abs() < 1e-6));
+        assert_eq!(d.video.len(), 2);
+        assert!((d.video[1].start - 2.5).abs() < 1e-6 && (d.video[1].inp - 3.0).abs() < 1e-6);
+        assert!(d.cut_words(id, &[9]).is_err());
+    }
+
+    #[test]
+    fn cutting_whole_lines_removes_text_and_video() {
+        let mut d = spoken();
+        let ids: Vec<u32> = d.text.iter().map(|t| t.id).collect();
+        assert!((d.cut_text(&ids).unwrap() - 3.0).abs() < 1e-6);
+        assert!(d.text.is_empty() && (d.duration() - 7.0).abs() < 1e-6);
+        let mut d = spoken();
+        let id = d.text[0].id;
+        d.cut_words(id, &[0, 1, 2, 3]).unwrap();
+        assert!(d.text.len() == 1 && (d.duration() - 8.0).abs() < 1e-6);
+        let mut d = spoken();
+        d.tracks.video.lock = true;
+        assert!(d.cut_words(id, &[1]).is_err() && (d.duration() - 10.0).abs() < 1e-6);
     }
 }

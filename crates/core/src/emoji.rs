@@ -25,7 +25,8 @@ fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn fonts() -> Vec<PathBuf> {
+/// Folder font sistem dan pengguna.
+pub(crate) fn font_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = vec![];
     if cfg!(windows) {
         dirs.push(PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts"));
@@ -36,8 +37,12 @@ fn fonts() -> Vec<PathBuf> {
     if let Some(d) = dirs::data_local_dir() {
         dirs.push(d.join("Microsoft/Windows/Fonts"));
     }
+    dirs
+}
+
+fn fonts() -> Vec<PathBuf> {
     let mut out = vec![];
-    dirs.iter().for_each(|d| walk(d, 3, &mut out));
+    font_dirs().iter().for_each(|d| walk(d, 3, &mut out));
     out
 }
 

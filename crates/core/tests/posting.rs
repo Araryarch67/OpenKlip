@@ -31,6 +31,9 @@ struct Fake {
     ig_lose_answer: bool,
     feed: u32,
     meta_bodies: Vec<String>,
+    yt_body: Value,
+    thumbs: Vec<usize>,
+    thumb_denied: bool,
 }
 
 type S = Arc<Mutex<Fake>>;
@@ -106,10 +109,16 @@ fn reply(m: &mut Fake, base: &str, head: &str, path: &str, h: &dyn Fn(&str) -> O
             }
             let v: Value = serde_json::from_slice(body).unwrap();
             assert_eq!((v["snippet"]["title"].as_str(), v["status"]["privacyStatus"].as_str()), (Some("Judul"), Some("unlisted")));
+            m.yt_body = v;
             m.yt_sessions += 1;
             m.yt_bytes = 0;
             m.yt_gone = false;
             Some((200, format!("Location: {base}/sesi/{}\r\n", m.yt_sessions), json!({})))
+        }
+        "/upload/youtube/v3/thumbnails/set" => {
+            assert!(path.ends_with("videoId=VID") && h("content-type").as_deref() == Some("image/jpeg"));
+            m.thumbs.push(body.len());
+            if m.thumb_denied { Some((403, String::new(), json!({"error":{"errors":[{"reason":"forbidden"}],"message":"tidak boleh"}}))) } else { ok(json!({})) }
         }
         r if r.starts_with("/sesi") => {
             let range = h("content-range").unwrap_or_default();
@@ -335,4 +344,43 @@ async fn long_videos_go_to_youtube_as_regular_videos() {
     }
     assert_eq!(r.of("youtube").status, "published");
     assert_eq!(r.of("youtube").post_url.as_deref(), Some("https://www.youtube.com/watch?v=VID"));
+}
+
+#[tokio::test]
+async fn own_videos_keep_their_text_and_get_a_thumbnail() {
+    for denied in [false, true] {
+        let r = rig(&["youtube"], Fake { thumb_denied: denied, ..Default::default() }).await;
+        let pic = r._dir.path().join("t.jpg");
+        let file = r._dir.path().join("k.mp4");
+        std::fs::write(&pic, [1u8; 500]).unwrap();
+        r.db.lock().unwrap().conn.execute("UPDATE clips SET kind='post',hashtags=NULL,description='Halo semua #seru',plan_json=?1", [json!({"text":"Halo semua #seru","kind":"video","privacy":"unlisted","kids":true,"thumbnail":pic,"files":[file]}).to_string()]).unwrap();
+        for _ in 0..4 {
+            r.tick().await;
+        }
+        let p = r.of("youtube");
+        assert_eq!((p.status.as_str(), p.post_url.as_deref()), ("published", Some("https://www.youtube.com/watch?v=VID")), "{:?}", p.last_error);
+        let f = r.fake.lock().unwrap();
+        // Thumbnail yang ditolak tidak membatalkan videonya dan tidak membuatnya diunggah lagi.
+        assert_eq!((f.thumbs.as_slice(), f.yt_sessions, f.yt_videos.len()), (&[500usize][..], 1, 1));
+        assert_eq!((f.yt_body["snippet"]["description"].as_str(), f.yt_body["status"]["selfDeclaredMadeForKids"].as_bool()), (Some("Halo semua #seru"), Some(true)));
+        assert_eq!(f.yt_body["snippet"]["tags"], json!(["seru"]));
+    }
+}
+
+#[tokio::test]
+async fn progress_shows_while_sending_and_clears_after() {
+    let r = rig(&["youtube"], Fake::default()).await;
+    assert_eq!(r.hub.uploads(), json!({}));
+    let seen = Mutex::new(vec![]);
+    let watch = async {
+        loop {
+            if let Some(n) = r.hub.uploads().as_object().unwrap().values().next() {
+                seen.lock().unwrap().push(n.as_u64().unwrap());
+            }
+            tokio::time::sleep(std::time::Duration::from_micros(50)).await;
+        }
+    };
+    tokio::select! { _ = watch => {}, _ = r.tick() => {} }
+    assert!(seen.lock().unwrap().iter().all(|n| *n <= 100) && !seen.lock().unwrap().is_empty());
+    assert_eq!(r.hub.uploads(), json!({}));
 }

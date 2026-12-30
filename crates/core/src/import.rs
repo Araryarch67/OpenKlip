@@ -122,6 +122,6 @@ mod tests {
         assert_eq!(video_id("https://www.youtube.com/watch?v=abcdefghijk&t=1").as_deref(), Some("abcdefghijk"));
         assert_eq!(video_id("https://youtu.be/abc-_fghijk").as_deref(), Some("abc-_fghijk"));
         assert_eq!(video_id("id"), None);
-        assert_eq!(parse("id,kanal\nabcdefghijk,windah,Judul, koma\n").unwrap()[0].title, "Judul, koma");
+        assert_eq!(parse("id,channel\nabcdefghijk,windah,Judul, koma\n").unwrap()[0].title, "Judul, koma");
     }
 }

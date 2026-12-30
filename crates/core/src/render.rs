@@ -5,7 +5,7 @@ use crate::config::Settings;
 use crate::editor::{AudioItem, Doc, Look, TextItem, TextStyle, VideoItem, snap, Overlay};
 use crate::mcp::McpClient;
 use crate::media::Word;
-use crate::{fx, proc};
+use crate::{fx, letters, proc};
 use crate::timeline::Plan;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -28,12 +28,13 @@ pub const BAND: f64 = 0.12;
 pub const SIDE_PART: f64 = 0.34;
 const SIDE_GAP: u32 = 8;
 /// Potongan video per perintah FFmpeg; dokumen yang lebih panjang disatukan bertahap.
-const BATCH: usize = 16;
+/// Tiap potongan memegang sekitar 100 MB, jadi angkanya menentukan apakah laptop 8 GB kuat.
+const BATCH: usize = 6;
+/// Thread penyandi. Lebih dari ini nyaris tidak lebih cepat, tapi memorinya terus naik di prosesor berinti banyak.
+const ENC: &str = "8";
 pub const COMIC: &str = "Bangers";
-/// Jarak baris judul berwarna, kali ukuran teks. Sama dengan TeksKlip.qml.
-const LINE: f64 = 0.95;
 const BASE_ZOOM: f64 = 1.2;
-const TEXT_MARGIN: f64 = 70.0;
+pub(crate) const TEXT_MARGIN: f64 = 70.0;
 /// Tick FilmCraft per detik.
 const TICKS: f64 = 254_016_000_000.0;
 
@@ -255,7 +256,8 @@ pub async fn doc_from_job(settings: &Settings, job: &RenderJob) -> Result<Doc> {
         });
     }
     if job.watermark_image.is_none() && !job.watermark_text.trim().is_empty() {
-        d.push_text(TextItem { opacity: 45.0, outline: false, ..text(&job.watermark_text, 0.0, d.video_end(), 54.0, if simple { 0.13 } else { 0.8 }) });
+        let end = d.video_end();
+        d.push_text(letters::watermark(&job.watermark_text, end, 34.0, None, if simple { 0.13 } else { 0.8 }, (d.w, d.h)));
     }
     let end = d.video_end();
     let sfx = job.end_sfx.as_ref().map(|(_, l)| l.min(MAX_SFX)).unwrap_or(0.0);
@@ -318,9 +320,11 @@ pub async fn render_doc(settings: &Settings, doc: &Doc, watermark: Option<&Path>
     prepare_output(output)?;
     let doc = &doc.effective();
     let audible = !doc.audio.is_empty() || doc.video.iter().any(|v| v.has_audio && !v.muted) || doc.overlay.iter().any(|o| o.has_audio && !o.muted);
-    let doc = &condense(settings, fx::flatten(settings, doc).await?, work).await?;
+    let doc = &fx::flatten(settings, doc).await?;
     let engine = if settings.renderer != "filmcraft" || doc.needs_ffmpeg() || !filmcraft_available(settings).await {
-        render_ffmpeg(settings, doc, watermark, output, work).await?;
+        render_audio(settings, doc, work).await?;
+        render_ffmpeg(settings, &condense(settings, doc.clone(), work).await?, watermark, output, work).await?;
+        let _ = std::fs::remove_file(work.join("suara.wav"));
         "mesin bawaan"
     } else {
         render_filmcraft(settings, doc, watermark, output).await?;
@@ -588,148 +592,34 @@ fn wrap_lines(text: &str, size: f64, width: u32) -> usize {
 
 // ---------------- FFmpeg (cadangan) ----------------
 
-fn ass_time(s: f64) -> String {
+pub(crate) fn ass_time(s: f64) -> String {
     let cs = (s.max(0.0) * 100.0).round() as u64;
     format!("{}:{:02}:{:02}.{:02}", cs / 360_000, cs / 6000 % 60, cs / 100 % 60, cs % 100)
 }
 
-fn ass_escape(s: &str) -> String {
+pub(crate) fn ass_escape(s: &str) -> String {
     s.replace('\\', "").replace('{', "(").replace('}', ")").replace('\n', "\\N")
 }
 
-fn bgr(c: &str) -> String {
+pub(crate) fn bgr(c: &str) -> String {
     format!("{}{}{}", &c[5..7], &c[3..5], &c[1..3])
 }
 
 /// Hitungan waktu untuk teks penghitung.
-fn clock(t: f64) -> String {
+pub(crate) fn clock(t: f64) -> String {
     let s = t.max(0.0).round() as u64;
     format!("{:02}:{:02}", s / 60, s % 60)
 }
 
 pub fn build_ass(doc: &Doc) -> String {
-    let style = |name: &str, border: u8| format!(
-        "Style: {name},Inter,90,&H00FFFFFF,&H00FFFFFF,&H00100D0B,&HFF000000,-1,0,0,0,100,100,0,0,{border},0,0,5,{m},{m},0,1\n", m = TEXT_MARGIN);
-    let mut s = format!(
-        "[Script Info]\nScriptType: v4.00+\nPlayResX: {}\nPlayResY: {}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\n\
+    let head = format!(
+        "[Script Info]\nScriptType: v4.00+\nPlayResX: {}\nPlayResY: {}\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\n\
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
-{}{}\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
-        doc.w, doc.h, style("T", 1), style("K", 3)
+Style: T,Inter,90,&H00FFFFFF,&H00FFFFFF,&H00100D0B,&H00000000,-1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1\n\n\
+[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+        doc.w, doc.h
     );
-    for (i, t) in doc.text.iter().enumerate() {
-        let st = &t.style;
-        let alpha = 255 - (t.opacity * 2.55).round().clamp(0.0, 255.0) as u8;
-        let (x, y) = (st.x * doc.w as f64, t.y * doc.h as f64);
-        let mut tags = format!("\\fs{:.0}\\1c&H{}&\\alpha&H{alpha:02X}&", t.size * 1.2, bgr(&t.color));
-        if !st.boxed.is_empty() {
-            tags += &format!("\\bord{:.0}\\3c&H{}&", t.size * 0.22, bgr(&st.boxed));
-        } else {
-            tags += &format!("\\bord{}", if t.outline { (t.size * 0.07).round() } else { 0.0 });
-        }
-        if !st.font.is_empty() {
-            tags += &format!("\\fn{}", st.font);
-        }
-        if st.font == COMIC {
-            // Bangers hanya punya satu ketebalan; penebalan buatan membuat hurufnya menyatu.
-            tags += "\\b0";
-        }
-        if st.italic {
-            tags += "\\i1";
-        }
-        if st.rotation != 0.0 {
-            tags += &format!("\\frz{:.1}", -st.rotation);
-        }
-        let fade_in = if ["fade", "slide"].contains(&st.anim.as_str()) { 250 } else { 0 };
-        let fade_out = if st.fade_out { 250 } else { 0 };
-        let at = std::cell::Cell::new((x, y));
-        let mut push = |a: f64, b: f64, first: bool, last: bool, body: &str| {
-            let (x, y) = at.get();
-            let mut g = tags.clone();
-            g += &if first && st.anim == "slide" {
-                format!("\\move({x:.0},{:.0},{x:.0},{y:.0},0,250)", y + t.size)
-            } else {
-                format!("\\pos({x:.0},{y:.0})")
-            };
-            if first && t.pop {
-                g += "\\fscx80\\fscy80\\t(0,100,\\fscx100\\fscy100)";
-            }
-            let (fi, fo) = (if first { fade_in } else { 0 }, if last { fade_out } else { 0 });
-            if fi + fo > 0 {
-                g += &format!("\\fad({fi},{fo})");
-            }
-            let name = if st.boxed.is_empty() { "T" } else { "K" };
-            s.push_str(&format!("Dialogue: {i},{},{},{name},,0,0,0,,{{{g}}}{body}\n", ass_time(a), ass_time(b)));
-        };
-        let end = t.start + t.dur;
-        if !st.timer.is_empty() {
-            let n = t.dur.ceil() as usize;
-            for k in 0..n {
-                let a = t.start + k as f64;
-                let v = if st.timer == "down" { t.dur.ceil() - k as f64 } else { k as f64 };
-                push(a, (a + 1.0).min(end), k == 0, k + 1 == n, &clock(v));
-            }
-        } else if st.anim == "kinetik" {
-            // Kata muncul saat diucapkan: membal, menyala, lalu tenang. Kata berikutnya sudah punya tempat, hanya belum terlihat.
-            let words: Vec<String> = t.text.split_whitespace().map(ass_escape).collect();
-            let starts = t.word_starts();
-            let (calm, hot) = (bgr(&t.color), if t.color.eq_ignore_ascii_case("#ffd60a") { bgr("#ff3b30") } else { bgr("#ffd60a") });
-            for k in 0..words.len() {
-                let a = t.start + if k == 0 { 0.0 } else { starts[k] };
-                let b = if k + 1 == words.len() { end } else { t.start + starts[k + 1] };
-                if b - a < 0.01 {
-                    continue;
-                }
-                let body: Vec<String> = words.iter().enumerate().map(|(j, w)| match j.cmp(&k) {
-                    std::cmp::Ordering::Less => w.clone(),
-                    std::cmp::Ordering::Equal => format!(
-                        "{{\\1c&H{hot}&\\fscx55\\fscy55\\t(0,90,\\fscx126\\fscy126)\\t(90,190,\\fscx106\\fscy106)}}{w}{{\\1c&H{calm}&\\fscx100\\fscy100}}"),
-                    std::cmp::Ordering::Greater => format!("{{\\alpha&HFF&}}{w}"),
-                }).collect();
-                push(a, b, k == 0, k + 1 == words.len(), &body.join(" "));
-            }
-        } else if !st.accent.is_empty() {
-            // Tiap baris ditulis sendiri supaya jaraknya rapat; jarak bawaan font ini terlalu longgar.
-            let lines: Vec<&str> = t.text.lines().collect();
-            let (mut j, half) = (0, (lines.len() as f64 - 1.0) / 2.0);
-            for (n, l) in lines.iter().enumerate() {
-                let body: Vec<String> = l.split_whitespace().map(|w| {
-                    j += 1;
-                    if st.accent.contains(&(j - 1)) { format!("{{\\1c&H{}&}}{}{{\\1c&H{}&}}", bgr("#ff1f1f"), ass_escape(w), bgr(&t.color)) } else { ass_escape(w) }
-                }).collect();
-                let (sin, cos) = st.rotation.to_radians().sin_cos();
-                let d = (n as f64 - half) * t.size * LINE;
-                at.set((x - d * sin, y + d * cos));
-                push(t.start, end, true, true, &body.join(" "));
-            }
-        } else if st.anim == "karaoke" {
-            let words: Vec<&str> = t.text.split_whitespace().collect();
-            let total = words.iter().map(|w| w.chars().count()).sum::<usize>().max(1) as f64;
-            let mut a = t.start;
-            for k in 0..words.len() {
-                let b = if k + 1 == words.len() { end } else { a + t.dur * words[k].chars().count() as f64 / total };
-                let body: Vec<String> = words
-                    .iter()
-                    .enumerate()
-                    .map(|(j, w)| if j == k { format!("{{\\1c&H0AD6FF&}}{}{{\\1c&H{}&}}", ass_escape(w), bgr(&t.color)) } else { ass_escape(w) })
-                    .collect();
-                push(a, b, k == 0, k + 1 == words.len(), &body.join(" "));
-                a = b;
-            }
-        } else if st.anim == "type" {
-            // Sisa teks tetap ada tetapi transparan, jadi baris tidak bergeser saat diketik.
-            let ch: Vec<char> = t.text.chars().collect();
-            let each = (t.dur * 0.6 / ch.len().max(1) as f64).min(0.06);
-            for k in 1..=ch.len() {
-                let (l, r): (String, String) = (ch[..k].iter().collect(), ch[k..].iter().collect());
-                let a = t.start + (k - 1) as f64 * each;
-                let b = if k == ch.len() { end } else { a + each };
-                push(a, b, k == 1, k == ch.len(), &format!("{}{{\\alpha&HFF&}}{}", ass_escape(&l), ass_escape(&r)));
-            }
-        } else {
-            push(t.start, end, true, true, &ass_escape(&t.text));
-        }
-    }
-    s
+    doc.text.iter().enumerate().fold(head, |s, (i, t)| s + &crate::letters::events(t, i, doc))
 }
 
 /// Geser potongan gameplay menjauhi kamera wajah supaya wajahnya tidak tampil dua kali.
@@ -897,7 +787,7 @@ pub fn write_fonts(dir: &Path) -> Result<()> {
 }
 
 /// Video dengan puluhan potongan akan membuka puluhan berkas sekaligus dan menghabiskan memori.
-/// Potongannya disatukan per kelompok dulu; teks, lapisan, dan musik tetap dipasang di akhir.
+/// Gambarnya disatukan per kelompok dulu; teks, lapisan, dan suara tetap dipasang di akhir.
 async fn condense(settings: &Settings, mut doc: Doc, work: &Path) -> Result<Doc> {
     if doc.video.len() <= BATCH * 2 {
         return Ok(doc);
@@ -908,35 +798,62 @@ async fn condense(settings: &Settings, mut doc: Doc, work: &Path) -> Result<Doc>
         let total = group.last().map(|v| v.start + v.dur - from).unwrap_or(0.0);
         let mut c = proc::cmd(&settings.ffmpeg_path);
         c.args(["-v", "error", "-y"]);
-        let (mut fc, mut cat, mut mix) = (String::new(), String::new(), String::from("[sil]"));
-        let (mut n_in, mut n_mix) = (0, 0);
+        let (mut fc, mut cat, mut n_in) = (String::new(), String::new(), 0);
         for (i, v) in group.iter().enumerate() {
             cat += &format!("[v{i}]");
             if v.src.is_empty() {
                 fc += &format!("color=black:s={}x{}:r={FPS}:d={:.4},setsar=1,format=yuv420p[v{i}];", doc.w, doc.h, v.dur);
                 continue;
             }
-            c.args(["-ss", &format!("{:.4}", v.inp), "-t", &format!("{:.4}", v.dur), "-i"]).arg(std::path::absolute(&v.src)?);
+            c.args(["-threads", "1", "-an", "-ss", &format!("{:.4}", v.inp), "-t", &format!("{:.4}", v.dur), "-i"]).arg(std::path::absolute(&v.src)?);
             fc += &compose_chain(settings, v, n_in, v.dur, (doc.w, doc.h), &format!("v{i}")).await?;
-            if v.has_audio && !v.muted {
-                fc += &audio_chain(n_in, v.dur, v.gain_db, v.start - from, n_mix);
-                mix += &format!("[m{n_mix}]");
-                n_mix += 1;
-            }
             n_in += 1;
         }
-        fc += &format!("anullsrc=r=48000:cl=stereo,atrim=0:{total:.4}[sil];{cat}concat=n={}:v=1:a=0[vo];{mix}amix=inputs={}:normalize=0:duration=first[ao]", group.len(), n_mix + 1);
+        fc += &format!("{cat}concat=n={}:v=1:a=0[vo]", group.len());
         let name = format!("bagian{n}.mkv");
         std::fs::write(work.join("bagian.txt"), &fc)?;
         let flag = proc::filter_file(&settings.ffmpeg_path).await;
-        c.current_dir(work).args([flag, "bagian.txt", "-map", "[vo]", "-map", "[ao]", "-r", &FPS.to_string(), "-t", &format!("{total:.4}")])
-            .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "15", "-c:a", "pcm_s16le"]).arg(&name);
+        c.current_dir(work).args([flag, "bagian.txt", "-map", "[vo]", "-r", &FPS.to_string(), "-t", &format!("{total:.4}")])
+            .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "15", "-threads", ENC]).arg(&name);
         proc::run(c, Duration::from_secs(3600), "FFmpeg menyatukan potongan").await?;
         let src = std::path::absolute(work.join(name))?.to_string_lossy().into_owned();
-        out.push(VideoItem { start: from, ..VideoItem::new(src, total, total, Look::Cover, true) });
+        out.push(VideoItem { start: from, ..VideoItem::new(src, total, total, Look::Cover, false) });
     }
     doc.video = out;
     Ok(doc)
+}
+
+/// Semua suara jadi satu berkas, tanpa membuka gambarnya. Kalau dicampur bersamaan dengan gambar, FFmpeg membaca
+/// semua potongan sekaligus dan gambar yang belum terpakai menumpuk di memori sampai beberapa GB.
+async fn render_audio(settings: &Settings, doc: &Doc, work: &Path) -> Result<()> {
+    let mut c = proc::cmd(&settings.ffmpeg_path);
+    c.current_dir(work).args(["-v", "error", "-y"]);
+    let total = doc.duration();
+    let (mut fc, mut voice, mut music, mut n) = (String::new(), vec![], vec![], 0);
+    let video = doc.video.iter().filter(|v| !v.src.is_empty() && v.has_audio && !v.muted).map(|v| (&v.src, v.inp, v.dur, v.gain_db, v.start, false));
+    let over = doc.overlay.iter().filter(|o| o.video && o.has_audio && !o.muted).map(|o| (&o.src, o.inp, o.dur, o.gain_db, o.start, false));
+    for (src, inp, dur, gain, start, duck) in video.chain(over).chain(doc.audio.iter().map(|a| (&a.src, a.inp, a.dur, a.gain_db, a.start, a.duck))) {
+        c.args(["-vn", "-ss", &format!("{inp:.4}"), "-t", &format!("{dur:.4}"), "-i"]).arg(std::path::absolute(src)?);
+        fc += &audio_chain(n, dur, gain, start, n);
+        if duck { &mut music } else { &mut voice }.push(format!("[m{n}]"));
+        n += 1;
+    }
+    let mix = |l: &[String], extra: &str| format!("{}{extra}amix=inputs={}:normalize=0:duration=longest", l.concat(), l.len() + usize::from(!extra.is_empty()));
+    fc += &format!("anullsrc=r=48000:cl=stereo,atrim=0:{total:.4}[sil];");
+    if music.is_empty() || voice.is_empty() {
+        voice.append(&mut music);
+        fc += &mix(&voice, "[sil]");
+    } else {
+        // Musik dipelankan mengikuti suara utama.
+        fc += &format!("{},asplit[vo1][vo2];{}[mu];", mix(&voice, "[sil]"), mix(&music, ""));
+        fc += "[mu][vo2]sidechaincompress=threshold=0.03:ratio=9:attack=60:release=500[mud];[vo1][mud]amix=inputs=2:normalize=0:duration=first";
+    }
+    fc += &if n > 0 { format!(",loudnorm=I=-14:TP=-1.5,aresample=48000,atrim=0:{total:.4}[ao]") } else { format!(",atrim=0:{total:.4}[ao]") };
+    std::fs::write(work.join("suara.txt"), &fc)?;
+    let flag = proc::filter_file(&settings.ffmpeg_path).await;
+    c.args([flag, "suara.txt", "-map", "[ao]", "-c:a", "pcm_s16le", "suara.wav"]);
+    proc::run(c, Duration::from_secs(3600), "FFmpeg suara").await?;
+    Ok(())
 }
 
 async fn render_ffmpeg(settings: &Settings, doc: &Doc, watermark: Option<&Path>, output: &Path, work: &Path) -> Result<()> {
@@ -948,8 +865,6 @@ async fn render_ffmpeg(settings: &Settings, doc: &Doc, watermark: Option<&Path>,
     let size = (doc.w, doc.h);
     let mut n_in = 0;
     let (mut fc, mut cat) = (String::new(), String::new());
-    let (mut voice, mut music) = (vec![], vec![]);
-    let mut n_mix = 0;
     let total = doc.duration();
     for (i, v) in doc.video.iter().enumerate() {
         cat += &format!("[v{i}]");
@@ -957,21 +872,9 @@ async fn render_ffmpeg(settings: &Settings, doc: &Doc, watermark: Option<&Path>,
             fc += &format!("color=black:s={}x{}:r={FPS}:d={:.4},setsar=1,format=yuv420p[v{i}];", doc.w, doc.h, v.dur);
             continue;
         }
-        c.args(["-ss", &format!("{:.4}", v.inp), "-t", &format!("{:.4}", v.dur), "-i"]).arg(std::path::absolute(&v.src)?);
+        c.args(["-threads", "1", "-an", "-ss", &format!("{:.4}", v.inp), "-t", &format!("{:.4}", v.dur), "-i"]).arg(std::path::absolute(&v.src)?);
         fc += &compose_chain(settings, v, n_in, v.dur, size, &format!("v{i}")).await?;
-        if v.has_audio && !v.muted {
-            fc += &audio_chain(n_in, v.dur, v.gain_db, v.start, n_mix);
-            voice.push(format!("[m{n_mix}]"));
-            n_mix += 1;
-        }
         n_in += 1;
-    }
-    for a in &doc.audio {
-        c.args(["-ss", &format!("{:.4}", a.inp), "-t", &format!("{:.4}", a.dur), "-i"]).arg(std::path::absolute(&a.src)?);
-        fc += &audio_chain(n_in, a.dur, a.gain_db, a.start, n_mix);
-        if a.duck { &mut music } else { &mut voice }.push(format!("[m{n_mix}]"));
-        n_in += 1;
-        n_mix += 1;
     }
     let tail = (total - doc.video_end()).max(0.0);
     fc += &format!("{cat}concat=n={}:v=1:a=0,tpad=stop_mode=add:stop_duration={tail:.4}{}[c0];", doc.video.len(), if doc.tracks.video.hide { ",drawbox=t=fill:color=black" } else { "" });
@@ -980,7 +883,7 @@ async fn render_ffmpeg(settings: &Settings, doc: &Doc, watermark: Option<&Path>,
         if o.gif {
             c.args(["-ignore_loop", "0", "-t", &format!("{:.4}", o.dur), "-i"]);
         } else if o.video {
-            c.args(["-ss", &format!("{:.4}", o.inp), "-t", &format!("{:.4}", o.dur), "-i"]);
+            c.args(["-threads", "1", "-an", "-ss", &format!("{:.4}", o.inp), "-t", &format!("{:.4}", o.dur), "-i"]);
         } else {
             c.args(["-loop", "1", "-framerate", "30", "-t", &format!("{:.4}", o.dur), "-i"]);
         }
@@ -1006,34 +909,20 @@ async fn render_ffmpeg(settings: &Settings, doc: &Doc, watermark: Option<&Path>,
 [{cur}]format=gbrp,split[bp{n}][bq{n}];[bp{n}][bn{n}]blend=all_mode={}[br{n}];[bq{n}][br{n}][bo{n}]maskedmerge,format=yuv420p[c{}];", o.blend, n + 1);
         }
         cur = format!("c{}", n + 1);
-        if o.video && o.has_audio && !o.muted {
-            fc += &audio_chain(input, o.dur, o.gain_db, o.start, n_mix);
-            voice.push(format!("[m{n_mix}]"));
-            n_mix += 1;
-        }
     }
-    let mix = |l: &[String], extra: &str| format!("{}{extra}amix=inputs={}:normalize=0:duration=longest", l.concat(), l.len() + usize::from(!extra.is_empty()));
-    fc += &format!("anullsrc=r=48000:cl=stereo,atrim=0:{total:.4}[sil];");
-    if music.is_empty() || voice.is_empty() {
-        voice.append(&mut music);
-        fc += &mix(&voice, "[sil]");
-    } else {
-        // Musik dipelankan mengikuti suara utama.
-        fc += &format!("{},asplit[vo1][vo2];{}[mu];", mix(&voice, "[sil]"), mix(&music, ""));
-        fc += "[mu][vo2]sidechaincompress=threshold=0.03:ratio=9:attack=60:release=500[mud];[vo1][mud]amix=inputs=2:normalize=0:duration=first";
-    }
-    fc += &if n_mix > 0 { format!(",loudnorm=I=-14:TP=-1.5,aresample=48000,atrim=0:{total:.4}[ao];") } else { format!(",atrim=0:{total:.4}[ao];") };
     if let Some(img) = watermark {
         c.arg("-i").arg(std::path::absolute(img)?);
         fc += &format!("[{n_in}:v]format=rgba,colorchannelmixer=aa=0.45[wm];[{cur}][wm]overlay=(W-w)/2:H/10[vw];");
         cur = "vw".into();
     }
+    let sound = n_in + usize::from(watermark.is_some());
+    c.args(["-i", "suara.wav"]);
     fc += &format!("[{cur}]ass=klip.ass:fontsdir=font,format=yuv420p[vf]");
     // Banyak lapisan bisa melewati batas panjang perintah Windows, jadi filter ditulis ke berkas.
     std::fs::write(work.join("filter.txt"), &fc)?;
     let flag = proc::filter_file(&settings.ffmpeg_path).await;
-    c.args([flag, "filter.txt", "-map", "[vf]", "-map", "[ao]", "-r", &FPS.to_string(), "-t", &format!("{total:.4}")])
-        .args(["-c:v", "libx264", "-preset", "medium", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
+    c.args([flag, "filter.txt", "-map", "[vf]", "-map", &format!("{sound}:a"), "-r", &FPS.to_string(), "-t", &format!("{total:.4}")])
+        .args(["-c:v", "libx264", "-preset", "medium", "-crf", "20", "-threads", ENC, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
         .arg(std::path::absolute(output)?);
     proc::run(c, Duration::from_secs(3600), "FFmpeg render").await?;
     Ok(())
@@ -1078,7 +967,7 @@ mod tests {
         let mut d = Doc::default();
         d.push_text(TextItem { color: "#ffd60a".into(), pop: true, ..TextItem::new("Tes {hook}", 1.0, 2.0, 90.0, 0.5) });
         let a = build_ass(&d);
-        assert!(a.contains("0:00:01.00,0:00:03.00,T") && a.contains("Tes (hook)") && a.contains("&H0ad6ff&"), "{a}");
+        assert!(a.contains("0:00:01.00,0:00:03.00,T") && a.contains("}(hook)") && a.contains("&H0ad6ff&"), "{a}");
     }
 
     #[test]
@@ -1087,7 +976,7 @@ mod tests {
         let mut d = Doc::default();
         d.push_text(TextItem { style, ..TextItem::new("KUCING HITAM\nJANGAN", 0.0, 1.0, 100.0, 0.5) });
         let a = build_ass(&d);
-        assert!(a.matches("\\pos(").count() == 2 && a.contains("\\pos(540,912)") && a.contains("\\pos(540,1008)"), "{a}");
+        assert!(a.matches("\\pos(").count() == 3 && a.contains(",912.5)") && a.contains("\\pos(540.0,1007.5)"), "{a}");
     }
 
     #[test]
@@ -1098,8 +987,8 @@ mod tests {
         let a = build_ass(&d);
         let l: Vec<&str> = a.lines().filter(|l| l.starts_with("Dialogue")).collect();
         assert_eq!(l.len(), 2, "{a}");
-        assert!(l[0].contains("0:00:01.00,0:00:01.40") && l[0].contains("{\\alpha&HFF&}HITAM"), "{a}");
-        assert!(l[1].contains("0:00:01.40,0:00:02.00") && !l[1].contains("alpha&HFF"), "{a}");
+        assert!(l[0].contains("0:00:01.00,0:00:02.00") && l[0].contains("\\t(400,401,\\1c&Hffffff&)"), "{a}");
+        assert!(l[1].contains("0:00:01.40,0:00:02.00") && l[1].ends_with("}HITAM"), "{a}");
         assert_eq!(accents("KUCING HITAM INI JANGAN SAMPAI SALAH LANGKAH"), [0, 6]);
     }
 

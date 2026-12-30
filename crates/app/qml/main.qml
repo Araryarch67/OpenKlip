@@ -17,7 +17,11 @@ ApplicationWindow {
         if (!Store.settings.tray_told) { tray.showMessage("OpenKlip masih bekerja", "Klik ikonnya untuk membuka lagi. Untuk berhenti, pilih Keluar."); Store.simpan({tray_told: true}) }
     }
     function tampil() { show(); raise(); requestActivate() }
-    Connections { target: Store; property int awal: Store.raise; function onRaiseChanged() { win.tampil() } }
+    Connections { target: Store; property int awal: Store.raise; function onRaiseChanged() { win.tampil() }
+        function onAdaKabar(k) {
+            Store.toast = {kind: k.good ? "puji" : "awas", text: k.title + " " + k.body}
+            if (tray.visible && !(win.visible && win.active)) tray.showMessage(k.title, k.body + (k.tip ? "\n" + k.tip : ""))
+        } }
     SystemTrayIcon {
         id: tray
         visible: available && Store.settings.tray !== false && !win.uji
@@ -46,11 +50,16 @@ ApplicationWindow {
     FontLoader { source: Theme.url(Store.catalog.fonts + "/Bangers-Regular.ttf") }
 
     readonly property bool penuh: ["Editor", "Foto"].includes(Store.page)
+    // Lima tujuan saja di samping; laman lain jadi tab di dalamnya. Nama laman tetap, supaya semua pintasan lama jalan.
     readonly property var menu: [
-        {n: "Ringkasan", i: "rumah"}, {n: "Alur", t: "Alur kerja", i: "ulang"}, {n: "Kandidat", i: "daftar"}, {n: "Klip", i: "klip"}, {n: "Publikasi", i: "kirim"},
-        {h: "Buat"}, {n: "Editor", t: "Editor video", i: "gunting"}, {n: "Foto", t: "Editor foto", i: "gambar"}, {n: "Animasi", i: "kilau"},
-        {h: "Medsos"}, {n: "Tulis", t: "Tulis post", i: "pena"}, {n: "Kalender", i: "kalender"}, {n: "Inbox", i: "kotak"}, {n: "Analitik", i: "grafik"}, {n: "Ide", i: "lampu"}, {n: "Pustaka", i: "gambar"},
+        {n: "Ringkasan", t: "Beranda", i: "rumah"},
+        {n: "Klip", i: "klip"},
+        {n: "Buat", i: "gunting", anak: ["Buat", "Editor", "Foto", "Animasi"]},
+        {n: "Unggah", t: "Posting", i: "kirim", tab: [["Unggah", "Unggah video"], ["Tulis", "Tulis post"], ["Kalender", "Kalender"], ["Publikasi", "Terkirim"], ["Analitik", "Analitik"], ["Inbox", "Inbox"], ["Ide", "Ide"], ["Pustaka", "Pustaka"]]},
+        {n: "Alur", t: "Automation", i: "ulang", tab: [["Alur", "Langkah"], ["Kandidat", "Kandidat"]]},
     ]
+    function milik(m, p) { return m.n === p || (m.anak || []).includes(p) || (m.tab || []).some(t => t[0] === p) }
+    readonly property var tab: { const m = menu.find(m => milik(m, Store.page)); return m && m.tab || [] }
     // `--uji berkas.qml` menjalankan skrip uji tampilan dari luar aplikasi.
     readonly property string uji: { const a = Qt.application.arguments, i = a.indexOf("--uji"); return i > 0 && a[i + 1] || "" }
     Loader { source: win.uji ? Theme.url(win.uji) : ""; onLoaded: item.jendela = win }
@@ -77,14 +86,7 @@ ApplicationWindow {
                 }
                 Repeater {
                     model: win.menu
-                    delegate: Loader {
-                        id: ml
-                        required property var modelData
-                        Layout.fillWidth: true
-                        sourceComponent: modelData.h ? kepala : tombol
-                        Component { id: kepala; Txt { text: ml.modelData.h; dim: true; font.pixelSize: 12; topPadding: 12; bottomPadding: 4; leftPadding: 10 } }
-                        Component { id: tombol; NavBtn { text: ml.modelData.t || ml.modelData.n; ikon: ml.modelData.i; halaman: ml.modelData.n } }
-                    }
+                    delegate: NavBtn { required property var modelData; Layout.fillWidth: true; text: modelData.t || modelData.n; ikon: modelData.i; halaman: modelData.n; aktif: win.milik(modelData, Store.page) }
                 }
                 Item { Layout.fillHeight: true }
                 NavBtn { Layout.fillWidth: true; text: "Pengaturan"; ikon: "gir"; halaman: "Pengaturan" }
@@ -97,30 +99,48 @@ ApplicationWindow {
                 }
             }
         }
-        Item {
+        ColumnLayout {
             Layout.fillWidth: true; Layout.fillHeight: true
-            clip: true
-            Repeater {
-                model: ["Ringkasan", "Alur", "Kandidat", "Klip", "Publikasi", "Editor", "Foto", "Animasi", "Tulis", "Kalender", "Inbox", "Analitik", "Ide", "Pustaka", "Pengaturan"]
-                delegate: Loader {
-                    required property string modelData
-                    anchors.fill: parent
-                    visible: Store.page === modelData
-                    active: false
-                    focus: visible
-                    onVisibleChanged: if (visible) active = true
-                    Component.onCompleted: if (visible) active = true
-                    source: modelData + ".qml"
-                    asynchronous: false
+            spacing: 0
+            Item {
+                visible: win.tab.length > 0
+                Layout.fillWidth: true; implicitHeight: 54
+                Row { x: 28; y: 14; spacing: 6
+                    Repeater { model: win.tab; delegate: Btn { required property var modelData; text: modelData[1]; on: Store.page === modelData[0]; flat2: !on; onClicked: Store.page = modelData[0] } } }
+                Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.line }
+            }
+            Item {
+                Layout.fillWidth: true; Layout.fillHeight: true
+                clip: true
+                Repeater {
+                    model: ["Ringkasan", "Buat", "Alur", "Kandidat", "Klip", "Publikasi", "Editor", "Foto", "Animasi", "Unggah", "Tulis", "Kalender", "Inbox", "Analitik", "Ide", "Pustaka", "Pengaturan"]
+                    delegate: Loader {
+                        id: lm
+                        required property string modelData
+                        // Laman bervideo dilepas saat ditinggalkan: pemutarnya memakan ratusan MB. Isinya tersimpan di mesin.
+                        readonly property bool berat: ["Editor", "Klip"].includes(modelData)
+                        anchors.fill: parent
+                        visible: Store.page === modelData
+                        active: false
+                        focus: visible
+                        onVisibleChanged: if (visible) active = true
+                        Component.onCompleted: if (visible) active = true
+                        source: modelData + ".qml"
+                        asynchronous: false
+                        Timer { running: lm.berat && lm.active && (!lm.visible || !win.visible); interval: 15000; onTriggered: { lm.active = false; gc() } }
+                        Connections { target: win; function onVisibleChanged() { if (win.visible && lm.visible) lm.active = true } }
+                    }
                 }
             }
         }
     }
-    Loader { anchors.fill: parent; active: !Store.settings.setup_done && Store.settings.setup_done !== undefined && !win.uji; source: "Panduan.qml" }
+    Loader { anchors.fill: parent; active: !!Store.panduan || !Store.settings.setup_done && Store.settings.setup_done !== undefined && !win.uji; source: "Panduan.qml" }
 
     Rectangle {
         id: toast
         property var isi: Store.toast
+        readonly property bool jelek: !!isi && isi.kind === "error"
+        readonly property bool awas: !!isi && isi.kind === "awas"
         visible: opacity > 0
         opacity: isi ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: 120 } }
@@ -130,12 +150,12 @@ ApplicationWindow {
         radius: 10
         color: Theme.raised
         border.color: isi && isi.kind === "error" ? Theme.bad : Theme.line
-        Ikon { x: 14; y: 13; name: toast.isi && toast.isi.kind === "error" ? "tutup" : "cek"; color: toast.isi && toast.isi.kind === "error" ? Theme.bad : Theme.ok; size: 16 }
+        Ikon { x: 14; y: 13; name: toast.jelek ? "tutup" : toast.awas ? "kurang" : "cek"; color: toast.jelek ? Theme.bad : toast.awas ? Theme.warn : Theme.ok; size: 16 }
         Txt { id: tt; x: 40; y: 12; width: Math.min(implicitWidth, 560); text: toast.isi ? toast.isi.text : ""; font.pixelSize: 13 }
         TapHandler { onTapped: Store.toast = null }
         Accessible.role: Accessible.AlertMessage
         Accessible.name: tt.text
-        Timer { running: !!toast.isi; interval: toast.isi && toast.isi.kind === "error" ? 9000 : 4500; onTriggered: Store.toast = null }
+        Timer { running: !!toast.isi; interval: toast.isi && ["error", "awas", "puji"].includes(toast.isi.kind) ? 9000 : 4500; onTriggered: Store.toast = null }
         onIsiChanged: if (isi) timerUlang.restart()
         Timer { id: timerUlang; interval: 1 }
     }

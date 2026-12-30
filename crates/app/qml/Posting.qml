@@ -5,39 +5,19 @@ import openklip
 ColumnLayout {
     id: root
     spacing: 16
-    PilihBerkas { id: klien; jenis: "data"; onDipilih: p => { if (Store.call("accounts.google_app", {path: p}) !== undefined) { yt.ulangi = false; yt.sambung() } } }
     AkunLangsung {
-        id: yt
         visible: Store.sendiri
         aplikasi: "google"; platform: ["youtube"]
         judul: "YouTube"
-        info: "Gratis. Video dikirim langsung dari komputer ini ke kanalmu, tanpa server perantara."
-        siapkan: "Google meminta tiap pengunggah memakai aplikasi terdaftar. Buat sekali saja, gratis, sekitar sepuluh menit."
-        langkah: [
-            {t: "Buat proyek baru di Google Cloud. Namanya bebas.", url: "https://console.cloud.google.com/projectcreate"},
-            {t: "Nyalakan YouTube Data API v3 di proyek itu.", url: "https://console.cloud.google.com/apis/library/youtube.googleapis.com"},
-            {t: "Isi nama aplikasi dan email, pilih External, lalu tekan Publish app. Tanpa Publish app, sambungannya putus tiap 7 hari.", url: "https://console.cloud.google.com/auth/audience"},
-            {t: "Buat klien dengan jenis Desktop app, lalu unduh berkas JSON-nya.", url: "https://console.cloud.google.com/auth/clients"},
-            {t: "Pilih berkas JSON tadi di bawah. Saat masuk, Google memberi tahu aplikasinya belum diverifikasi. Itu aplikasi buatanmu sendiri, jadi tekan Advanced lalu lanjutkan."}
-        ]
-        Btn { text: "Pilih berkas JSON"; ikon: "unggah"; primary: true; onClicked: klien.open() }
+        info: "Gratis. Video dikirim langsung dari komputer ini ke channelmu, tanpa server perantara."
+        siapkan: "Sekali saja, sekitar lima menit. Kupandu sampai tersambung."
     }
     AkunLangsung {
-        id: fb
         visible: Store.sendiri
         aplikasi: "meta"; platform: ["facebook", "instagram"]
         judul: "Facebook dan Instagram"
         info: "Untuk Halaman Facebook, dan akun Instagram profesional yang terhubung ke Halaman itu."
-        siapkan: "Meta juga meminta aplikasi terdaftar. Gratis, dan cukup dibuat sekali."
-        langkah: [
-            {t: "Buat aplikasi di Meta for Developers, lalu tambahkan Facebook Login dan izin untuk Halaman serta Instagram.", url: "https://developers.facebook.com/apps/"},
-            {t: "Ubah aplikasinya ke mode Live. Selama masih mode Development, postingannya hanya terlihat olehmu."},
-            {t: "Salin App ID dan App secret dari App settings, bagian Basic, ke sini."}
-        ]
-        Isian { id: mid; label: "App ID" }
-        Isian { id: mse; label: "App secret"; rahasia: true; bantu: "Disimpan di penyimpanan kredensial sistem, tidak di berkas aplikasi" }
-        Btn { text: "Simpan dan sambungkan"; primary: true; enabled: mid.text.trim() && mse.text.trim()
-            onClicked: if (Store.call("accounts.meta_app", {app_id: mid.text, secret: mse.text}) !== undefined) { mid.text = ""; mse.text = ""; fb.ulangi = false; fb.sambung() } }
+        siapkan: "Lebih panjang dari YouTube, tapi cukup sekali. Kupandu satu per satu."
     }
     Kartu {
         judul: "Posting otomatis"

@@ -8,17 +8,21 @@ Laman {
     property var pilihan: null
     property bool manual: false
     property bool panjang: false
+    property bool rinci: false
+    function terima() { const d = Store.draft; if (!visible || !d) return; if (d.panjang) panjang = true; else if (d.klip) pilihan = d.klip; else return; Store.draft = null }
+    onVisibleChanged: terima()
+    Component.onCompleted: terima()
     property var dipilih: []
     readonly property var bahan: Store.clips.filter(c => c.output_path && c.kind !== "long" && c.status !== "failed")
     readonly property bool landscape: !!k && k.kind === "long"
     function pilih(id) { dipilih = dipilih.includes(id) ? dipilih.filter(x => x !== id) : dipilih.concat([id]) }
     readonly property var k: Store.clips.find(c => c.id === pilihan) || Store.clips[0] || null
     readonly property bool terkunci: !!k && k.publications.length > 0
-    aksi: [ Btn { text: root.panjang ? "Tutup formulir" : "Video panjang"; ikon: root.panjang ? "tutup" : "klip"; onClicked: { root.panjang = !root.panjang; root.manual = false } }, Btn { text: root.manual ? "Tutup formulir" : "Klip manual"; ikon: root.manual ? "tutup" : "tambah"; onClicked: { root.manual = !root.manual; root.panjang = false } } ]
+    aksi: [ Btn { text: root.panjang ? "Tutup formulir" : "Video panjang"; ikon: root.panjang ? "tutup" : "klip"; onClicked: { root.panjang = !root.panjang; root.manual = false } }, Btn { text: root.manual ? "Tutup formulir" : "Dari video di komputer"; ikon: root.manual ? "tutup" : "tambah"; onClicked: { root.manual = !root.manual; root.panjang = false } } ]
 
     Kartu {
         visible: root.manual
-        judul: "Klip manual"
+        judul: "Klip dari video di komputer"
         info: "Hasilnya hanya disimpan di komputer, tidak pernah diposting otomatis."
         Isian { id: mVideo; label: "Berkas live"; placeholder: "Pilih video"; pilihan: Btn { text: "Pilih"; onClicked: { fd.jenis = "video"; fd.target = mVideo; fd.open() } } }
         RowLayout {
@@ -80,9 +84,10 @@ Laman {
                         x: 10; y: 8; width: parent.width - 20
                         spacing: 5
                         Txt { text: modelData.title || "Tanpa judul"; font.pixelSize: 13; Layout.fillWidth: true; maximumLineCount: 2; elide: Text.ElideRight }
-                        RowLayout {
+                        Flow {
+                            Layout.fillWidth: true; spacing: 5
                             Pill { text: modelData.label; kind: dari(modelData.status) }
-                            Pill { visible: modelData.kind === "long"; text: "Panjang" }
+                            Pill { text: modelData.regular ? "Video YouTube" : "Shorts dan Reels" }
                             Txt { text: Theme.waktu(modelData.created_at); dim: true; font.pixelSize: 12 }
                         }
                     }
@@ -95,6 +100,31 @@ Laman {
             spacing: 16
             Player { visible: root.landscape; Layout.fillWidth: true; Layout.preferredHeight: width * 9 / 16; path: root.landscape ? root.k.output_path || "" : "" }
             Kartu {
+                id: lanjut
+                property bool yakin: false
+                property bool lain: false
+                Connections { target: root; function onKChanged() { lanjut.yakin = false } }
+                readonly property bool bisa: !!root.k && root.k.kind !== "manual" && root.k.status === "ready"
+                judul: !root.k ? "" : root.terkunci ? "Sudah dikirim" : bisa ? "Sudah ditonton? Sekarang pilih" : root.k.label
+                RowLayout {
+                    Layout.fillWidth: true; spacing: 12
+                    Denyut { visible: lanjut.bisa && !lanjut.yakin; tunjuk: false; ikon: "kirim"; text: Store.adaAkun ? "Posting" : "Sambungkan akun dulu"; onClicked: { if (Store.adaAkun) lanjut.yakin = true; else if (Store.sendiri) Store.panduan = "youtube"; else Store.buka("Pengaturan", "Posting") } }
+                    Denyut { visible: lanjut.yakin; ikon: "cek"; text: "Ya, posting sekarang"; onClicked: { lanjut.yakin = false; Store.call("clip.post", {id: root.k.id}) } }
+                    Btn { visible: lanjut.yakin; text: "Batal"; font.pixelSize: 15; padding: 12; onClicked: lanjut.yakin = false }
+                    Btn { visible: !lanjut.yakin && !!root.k && !!root.k.editable; text: "Ubah videonya"; ikon: "gunting"; font.pixelSize: 15; padding: 12; onClicked: if (Store.call("editor.open", {id: root.k.id}) !== undefined) Store.page = "Editor" }
+                    Btn { visible: root.terkunci; text: "Lihat statusnya"; ikon: "kirim"; font.pixelSize: 15; padding: 12; onClicked: Store.page = "Publikasi" }
+                }
+                Txt { visible: lanjut.yakin; font.pixelSize: 14; Layout.fillWidth: true; text: { const peta = (Store.sendiri ? Store.settings.accounts : Store.settings.openpost_accounts) || {}
+                    const l = Store.settings.platforms.filter(p => peta[p] && (!root.landscape || p === "youtube")).map(p => { const a = Store.akunMedsos.find(a => a.id === peta[p]); return Theme.nama(p) + (a ? " (" + a.account_username + ")" : "") })
+                    return l.length ? "Klip ini dikirim ke " + l.join(", ") + "." : "Belum ada akun tujuan. Pilih dulu di Pengaturan." } }
+                Btn { flat2: true; leftPadding: 0; text: lanjut.lain ? "Tutup lainnya" : "Lainnya…"; onClicked: lanjut.lain = !lanjut.lain }
+                Row { visible: lanjut.lain; spacing: 8
+                    Btn { text: "Atur akun dan waktunya"; ikon: "pena"; visible: !!root.k && !!root.k.output_path && root.k.kind !== "manual"; onClicked: Store.tulis({text: [root.k.title, root.k.description, root.k.hashtags].filter(x => x).join("\n\n"), title: root.k.title, files: [root.k.output_path]}) }
+                    Btn { text: "Buka folder"; visible: !!root.k && !!root.k.output_path; onClicked: Qt.openUrlExternally(Theme.url(root.k.output_path.replace(/[\/\\][^\/\\]*$/, ""))) }
+                }
+            }
+            Kartu {
+                visible: lanjut.lain
                 judul: "Judul dan teks"
                 info: root.terkunci ? "Sudah masuk antrean, jadi teksnya dikunci." : ""
                 enabled: !root.terkunci
@@ -103,17 +133,11 @@ Laman {
                 Isian { id: eTag; label: "Hashtag"; text: root.k && root.k.hashtags || "" }
                 Btn { visible: !root.terkunci; text: "Simpan teks"; onClicked: Store.call("clip.copy", {id: root.k.id, title: eJudul.text, description: eDesk.text, hashtags: eTag.text}) }
             }
-            RowLayout {
-                spacing: 8
-                Btn { text: "Posting"; primary: true; ikon: "kirim"; visible: !!root.k && root.k.kind !== "manual" && root.k.status === "ready"; onClicked: Store.call("clip.post", {id: root.k.id}) }
-                Btn { text: "Buka di editor"; ikon: "gunting"; visible: !!root.k && !!root.k.editable; onClicked: if (Store.call("editor.open", {id: root.k.id}) !== undefined) Store.page = "Editor" }
-                Btn { text: "Tulis post"; ikon: "pena"; visible: !!root.k && !!root.k.output_path && root.k.kind !== "manual"; tip: "Pilih akun, waktu, dan teks sendiri"; onClicked: Store.tulis({text: [root.k.title, root.k.description, root.k.hashtags].filter(x => x).join("\n\n"), title: root.k.title, files: [root.k.output_path]}) }
-                Btn { text: "Buka folder"; visible: !!root.k && !!root.k.output_path; onClicked: Qt.openUrlExternally(Theme.url(root.k.output_path.replace(/[\/\\][^\/\\]*$/, ""))) }
-            }
+            Btn { flat2: true; visible: lanjut.lain && !!root.k && (!!root.k.seo || !!root.k.segments); text: root.rinci ? "Sembunyikan rincian" : "Lihat skor SEO dan urutan momen" + (root.k && root.k.seo ? " (" + root.k.seo.score + "/100)" : ""); onClicked: root.rinci = !root.rinci }
             Kartu {
                 judul: "Saran supaya mudah ditemukan" + (root.k && root.k.seo ? " (" + root.k.seo.score + "/100)" : "")
                 info: "Perkiraan dari judul, hook, dan durasi. Bukan jaminan ramai."
-                visible: !!root.k && !!root.k.seo
+                visible: lanjut.lain && root.rinci && !!root.k && !!root.k.seo
                 Repeater {
                     model: root.k && root.k.seo ? (root.k.seo.checks || []) : []
                     delegate: RowLayout {
@@ -126,7 +150,7 @@ Laman {
             }
             Kartu {
                 judul: "Urutan momen"
-                visible: !!root.k && !!root.k.segments && root.k.segments.length > 0
+                visible: lanjut.lain && root.rinci && !!root.k && !!root.k.segments && root.k.segments.length > 0
                 Repeater {
                     model: root.k && root.k.segments || []
                     delegate: RowLayout {

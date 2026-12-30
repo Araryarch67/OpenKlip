@@ -21,6 +21,7 @@ pub struct MetricSample {
 
 #[derive(Debug, Clone)]
 pub struct MetricRow {
+    pub publication_id: String,
     pub platform: String,
     pub channel_id: String,
     pub published_at: DateTime<Utc>,
@@ -123,7 +124,7 @@ pub fn summarize(rows: &[MetricRow], min_sample: usize) -> (Vec<Summary>, Vec<Pa
         let Some(med) = med.filter(|m| enough && *m > 0.0) else { continue };
         for (kind, key) in [
             ("jam", (|r: &MetricRow| day_part(r.published_at).to_string()) as fn(&MetricRow) -> String),
-            ("kanal", |r: &MetricRow| r.channel_id.clone()),
+            ("kanal", |r: &MetricRow| r.channel_id.trim_start_matches(crate::discovery::URL_CHANNEL).to_string()),
         ] {
             let mut sub: BTreeMap<String, Vec<&MetricRow>> = BTreeMap::new();
             for r in &rs {
@@ -151,7 +152,7 @@ mod tests {
     fn row(ch: &str, views: i64, age: i64) -> MetricRow {
         let p: DateTime<Utc> = "2026-12-01T12:00:00Z".parse().unwrap();
         MetricRow {
-            platform: "youtube".into(), channel_id: ch.into(), published_at: p,
+            publication_id: String::new(), platform: "youtube".into(), channel_id: ch.into(), published_at: p,
             sample: MetricSample { captured_at: p + Duration::hours(age), views: Some(views), likes: Some(views / 10), ..Default::default() },
         }
     }

@@ -31,7 +31,20 @@ pub async fn call(db: &SharedDb, s: &Settings, hub: &Hub, name: &str, a: &Value)
     let lock = || db.lock().unwrap_or_else(|e| e.into_inner());
     Ok(match name {
         "posts.list" => posts(&lock(), a)?,
-        "posts.create" => create(&lock(), a)?,
+        "posts.create" => {
+            // Diperiksa sebelum database dikunci, karena membaca video butuh waktu.
+            let files: Vec<PathBuf> = a["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(PathBuf::from)
+                .chain(a["media"].as_array().into_iter().flatten().filter_map(|m| lock().conn.query_row("SELECT path FROM library WHERE id=?1", [m["id"].as_i64()?], |r| r.get::<_, String>(0)).ok()).map(PathBuf::from)).collect();
+            let info = match files.iter().find(|f| f.is_file() && mime(f).starts_with("video/")) {
+                Some(f) => crate::render::probe(s, f).await.ok(),
+                None => None,
+            };
+            let mut a = a.clone();
+            if let Some(t) = a["thumbnail"].as_str().filter(|t| !t.is_empty()) {
+                a["thumbnail"] = json!(crate::upload::thumbnail(Path::new(t))?);
+            }
+            create(&lock(), &a, info)?
+        }
         "posts.publish" => {
             let (db, i) = (lock(), id(a)?);
             let plan = plan(&db, i)?;
@@ -148,7 +161,7 @@ pub async fn call(db: &SharedDb, s: &Settings, hub: &Hub, name: &str, a: &Value)
         "inbox.comments" => comments(db, hub, t(a, "search")).await?,
         "inbox.summary" | "inbox.messages" | "inbox.thread" | "inbox.send" | "inbox.action" | "inbox.state" | "inbox.refresh" => bail!("pesan dan balasan belum tersedia di mesin posting bawaan. Balas langsung di aplikasi medsosnya."),
         "links.list" | "links.create" => bail!("link pendek butuh server, jadi hanya ada lewat OpenPost"),
-        "notifications.list" | "notifications.read" => bail!("pemberitahuan ada di halaman Alur kerja"),
+        "notifications.list" | "notifications.read" => bail!("pemberitahuan ada di halaman Automation"),
         _ => bail!("perintah tidak dikenal: {name}; mesin posting: {}", s.posting_engine),
     })
 }
@@ -187,7 +200,7 @@ fn queue(db: &Db, clip: i64, plan: &Value, at: Option<DateTime<Utc>>) -> Result<
     set_plan(db, clip, plan, "queued")
 }
 
-fn create(db: &Db, a: &Value) -> Result<Value> {
+fn create(db: &Db, a: &Value, info: Option<crate::render::MediaInfo>) -> Result<Value> {
     let (mode, key) = (t(a, "mode"), t(a, "key"));
     if key.is_empty() {
         bail!("kunci aksi kosong");
@@ -227,6 +240,9 @@ fn create(db: &Db, a: &Value) -> Result<Value> {
             if video == 0 && ["youtube", "instagram"].contains(&t(x, "platform")) {
                 bail!("{} butuh video. Lepas pilihannya atau tambahkan video.", crate::publish::platform_label(t(x, "platform")));
             }
+            if let Some(m) = info.as_ref().and_then(|m| crate::upload::problem(t(x, "platform"), m)) {
+                bail!("{m}. Lepas akun itu atau pendekkan videonya di editor.");
+            }
         }
     }
     let at = match mode {
@@ -236,12 +252,13 @@ fn create(db: &Db, a: &Value) -> Result<Value> {
     let title = Some(t(a, "title")).filter(|x| !x.is_empty()).unwrap_or_else(|| text.lines().next().unwrap_or("Post"));
     let title: String = title.chars().take(100).collect();
     let privacy = Some(t(a, "privacy")).filter(|p| ["public", "unlisted", "private"].contains(p)).unwrap_or("");
-    let plan = json!({"key":key,"files":files,"accounts":accounts,"privacy":privacy,"kind":t(a, "kind")});
+    let plan = json!({"key":key,"files":files,"accounts":accounts,"privacy":privacy,"kids":a["kids"].as_bool().unwrap_or(false),"thumbnail":a["thumbnail"].as_str().filter(|x| !x.is_empty()),
+        "kind":if t(a, "kind").is_empty() && info.as_ref().is_some_and(crate::upload::regular) { "video" } else { t(a, "kind") }});
     let tx = db.conn.unchecked_transaction()?;
     let now = Utc::now();
     db.conn.execute(
-        "INSERT INTO clips(kind,status,plan_json,output_path,title,description,created_at,updated_at) VALUES('post',?1,?2,?3,?4,?5,?6,?6)",
-        params![ClipStatus::Queued.code(), plan.to_string(), files.first().map(|f| f.to_string_lossy()), title, text, now],
+        "INSERT INTO clips(kind,status,plan_json,output_path,title,description,created_at,updated_at,duration_s) VALUES('post',?1,?2,?3,?4,?5,?6,?6,?7)",
+        params![ClipStatus::Queued.code(), plan.to_string(), files.first().map(|f| f.to_string_lossy()), title, text, now, info.map(|m| m.duration)],
     )?;
     let i = db.conn.last_insert_rowid();
     if mode == "draft" {

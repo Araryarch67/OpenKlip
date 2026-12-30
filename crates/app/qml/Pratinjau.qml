@@ -180,14 +180,19 @@ Item {
         }
         Repeater {
             model: root.doc.text.length
-            delegate: TeksKlip {
+            delegate: Loader {
+                id: muat
+                required property int index
+                readonly property var modelData: root.doc.text[index] || root.hampa
+                // Hanya teks yang sedang tampil yang dibuat, supaya subtitle panjang tetap ringan.
+                active: root.ed.t >= modelData.start && root.ed.t < modelData.start + modelData.dur && !root.ed.trek.text.hide
+                sourceComponent: TeksKlip {
                 id: tk
-                required property int index; readonly property var modelData: root.doc.text[index] || root.hampa
-                d: modelData; t: root.ed.t; cw: root.doc.w
-                visible: t >= d.start && t < d.start + d.dur && !root.ed.trek.text.hide
+                d: muat.modelData; tata: root.ed.huruf[d.id] || null; t: root.ed.t
                 x: st.x * root.doc.w - width / 2 + gt.dx; y: d.y * root.doc.h - height / 2 + gt.dy
                 Bingkai { ed: root.ed; m: tk.d; k: root.k; onUkuran: f => root.ed.set(tk.d.id, {size: Math.max(20, tk.d.size * f)}); onPutar: a => root.ed.set(tk.d.id, {style: {rotation: a > 180 ? a - 360 : a}}) }
                 GeserItem { id: gt; ed: root.ed; m: tk.d; k: root.k; onSelesai: (dx, dy) => root.ed.set(tk.d.id, Object.assign({y: tk.d.y + dy / root.doc.h}, Math.abs(dx) > 4 ? {style: {x: tk.st.x + dx / root.doc.w}} : {})) }
+                }
             }
         }
         JalurGerak { anchors.fill: parent; ed: root.ed; k: root.k }

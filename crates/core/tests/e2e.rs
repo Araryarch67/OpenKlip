@@ -121,6 +121,27 @@ async fn own_transcript_replaces_missing_youtube_subtitles() {
 }
 
 #[tokio::test]
+async fn pasted_link_becomes_a_clip_but_never_posts_itself() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = ctx(d.path());
+    c.settings.publishing_enabled = true;
+    make_media(&c.settings.media_library_dir, "bebas", 90);
+    let id = pipeline::from_url(&c, "bebas", None).await.unwrap();
+    let near = pipeline::from_url(&c, "bebas", Some(60.0)).await.unwrap();
+    let db = c.db.lock().unwrap();
+    let k = db.clip(id).unwrap().unwrap();
+    assert_eq!((k.kind.as_str(), k.status.as_str()), ("url", ClipStatus::Ready.code()));
+    assert!(Path::new(k.output_path.as_deref().unwrap()).is_file());
+    assert!(db.publications_for_clip(id).unwrap().is_empty());
+    let p: timeline::Plan = serde_json::from_str(db.clip(near).unwrap().unwrap().plan_json.as_deref().unwrap()).unwrap();
+    let (a, b) = p.span().unwrap();
+    assert!(a <= 60.0 && b >= 60.0, "{a} {b}");
+    // Pencarian otomatis tidak memakai video yang sama lagi, dan setelah diminta klipnya bisa diantrekan.
+    assert!(db.usage_records().unwrap().iter().any(|u| u.source_id == "bebas"));
+    assert!(!enqueue(&db, &c.settings, id).unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn manual_clip_is_export_only() {
     let d = tempfile::tempdir().unwrap();
     let mut c = ctx(d.path());

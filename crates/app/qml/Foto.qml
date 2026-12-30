@@ -104,7 +104,7 @@ FocusScope {
     Laman {
         anchors.fill: parent; visible: !root.doc
         judul: "Editor foto"; info: "Thumbnail, carousel, poster, dan sunting foto"
-        aksi: [ Btn { text: "Kembali"; ikon: "kiri"; onClicked: Store.page = "Klip" }, Btn { text: "Buka foto"; primary: true; ikon: "unggah"; onClicked: { fd.guna = "baru"; fd.open() } } ]
+        aksi: [ Btn { text: "Kembali"; ikon: "kiri"; onClicked: Store.page = Store.asal }, Btn { text: "Buka foto"; primary: true; ikon: "unggah"; onClicked: { fd.guna = "baru"; fd.open() } } ]
         Txt { text: "Canvas kosong"; bold: true }
         Flow { Layout.fillWidth: true; spacing: 8; Repeater { model: root.ukuran; delegate: Btn { required property var modelData; text: modelData.name + "  " + modelData.id.replace("x", "×"); onClicked: { const [w, h] = modelData.id.split("x"); root.mulai(+w, +h) } } } }
         Txt { text: "Templat"; bold: true; Layout.topMargin: 10 }

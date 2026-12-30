@@ -26,6 +26,10 @@ Item {
     readonly property var akunMedsos: sendiri ? accounts.map(a => ({id: a.id, platform: a.platform, account_username: a.name, is_active: a.active, messaging_only: false})) : openpost.accounts.map(a => Object.assign({}, a, {account_username: "@" + a.account_username}))
     readonly property bool adaAkun: sendiri ? accounts.length > 0 : openpost.connected
     property int imported: 0
+    property var uploads: ({})
+    property var news: []
+    property int kabarAkhir: -1
+    signal adaKabar(var k)
     property bool paused: false
     property var next_run: null
     property var job: null
@@ -39,7 +43,12 @@ Item {
     property var outro_preview: null
 
     property string page: "Ringkasan"
-    property string settingTab: "Alat"
+    // Laman terakhir di luar editor, untuk tombol Kembali.
+    property string asal: "Klip"
+    onPageChanged: if (!["Editor", "Foto"].includes(page)) asal = page
+    property string settingTab: "Kanal"
+    property string panduan: ""
+    property bool gantiKunci: false
     property var draft: null
     property var toast: null
     property int lastNotice: -1
@@ -60,6 +69,10 @@ Item {
             cache[k] = j
             if (k in root) root[k] = v[k]
         }
+        // Kabar yang masuk saat aplikasi terbuka diberitahukan sekali; yang lama cukup tampil di Beranda.
+        const kb = news.length ? news[0].id : 0
+        if (kabarAkhir >= 0 && kb > kabarAkhir) adaKabar(news[0])
+        kabarAkhir = Math.max(kabarAkhir, kb)
         const n = notices.length ? notices[notices.length - 1] : null
         if (n && n.id > lastNotice) {
             if (lastNotice >= 0 || n.kind === "error") toast = {kind: n.kind, text: n.text}
@@ -83,6 +96,16 @@ Item {
         waiting[i] = {ok: ok, fail: fail}
         backend.request(i, name, JSON.stringify(args || {}))
     }
+    // Tambah kanal cukup dari alamatnya; nama diambil dari alamat itu.
+    function kanalSah(a) { return /youtube\.com\/(@|channel\/|c\/)[^\/\s]+/.test(a) }
+    function tambahKanal(a) {
+        const u = a.trim().split(/[?#]/)[0].replace(/\/+$/, "").replace(/\/(streams|videos|featured|live|shorts)$/, "")
+        const nama = decodeURIComponent(u.split("/").pop()).replace(/^@/, ""), id = nama.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "channel-" + Date.now()
+        if (settings.channels.some(c => c.id === id)) { gagal("Channel itu sudah ada"); return false }
+        return simpan({channels: settings.channels.concat([{id: id, name: nama, url: (/^https?:/.test(u) ? u : "https://" + u) + "/streams", rule: "general", media_policy: "local_only", enabled: true, hashtags: []}])})
+    }
+    TextEdit { id: papanKlip; visible: false }
+    function papan() { papanKlip.text = ""; papanKlip.paste(); const t = papanKlip.text.trim(); if (!t) gagal("Belum ada yang disalin. Salin dulu alamat videonya di YouTube."); return t }
     function kunci() { return "ok-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10) }
     function simpan(patch) { return call("settings.save", patch) !== undefined }
     function buka(p, tab) { if (tab) settingTab = tab; page = p }

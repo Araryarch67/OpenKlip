@@ -7,7 +7,7 @@ Item {
     property var jendela
     property int n: 0
     property var e
-    readonly property var laman: ["Ringkasan", "Alur", "Kandidat", "Klip", "Publikasi", "Foto", "Animasi", "Tulis", "Kalender", "Inbox", "Analitik", "Ide", "Pustaka", "Pengaturan", "Editor"]
+    readonly property var laman: ["Ringkasan", "Buat", "Alur", "Kandidat", "Klip", "Publikasi", "Foto", "Animasi", "Unggah", "Tulis", "Kalender", "Inbox", "Analitik", "Ide", "Pustaka", "Pengaturan", "Editor"]
     function cari(o, nama) { if (o[nama] !== undefined) return o; for (const c of o.children || []) { const r = cari(c, nama); if (r) return r } return null }
     Timer {
         interval: 900; running: true; repeat: true

@@ -8,12 +8,10 @@ Kartu {
     property string aplikasi   // google | meta
     property var platform: []
     property string siapkan    // penjelasan sebelum aplikasi diatur
-    property var langkah: []   // [{t, url, tombol}]
-    default property alias formulir: form.data
+    readonly property string panduan: aplikasi === "google" ? "youtube" : "meta"
     readonly property bool siap: !!Store.apps[aplikasi]
     readonly property bool menunggu: !!Store.linking && Store.linking.app === aplikasi
     readonly property var akun: Store.accounts.filter(a => platform.includes(a.platform))
-    property bool ulangi: false
     function sambung() { const r = Store.call("accounts.connect", {platform: aplikasi}); if (r) Qt.openUrlExternally(r.url) }
     aksi: [
         Btn { text: root.akun.length ? "Tambah akun" : "Sambungkan"; ikon: "tambah"; primary: !root.akun.length; visible: root.siap && !root.menunggu; onClicked: root.sambung() }
@@ -45,21 +43,10 @@ Kartu {
             Btn { text: "Buka lagi halamannya"; ikon: "tautan"; onClicked: Qt.openUrlExternally(Store.linking.url) }
             Btn { text: "Batal"; onClicked: Store.call("accounts.cancel") } }
     }
-    ColumnLayout {
-        visible: !root.siap || root.ulangi; spacing: 12; Layout.fillWidth: true
+    RowLayout {
+        visible: !root.siap; spacing: 14; Layout.fillWidth: true
         Txt { Layout.fillWidth: true; dim: true; font.pixelSize: 13; text: root.siapkan }
-        Repeater {
-            model: root.langkah
-            delegate: RowLayout {
-                required property var modelData
-                required property int index
-                Layout.fillWidth: true; spacing: 12
-                Txt { text: (index + 1) + "."; dim: true; font.pixelSize: 13; Layout.preferredWidth: 18 }
-                Txt { text: modelData.t; font.pixelSize: 13; Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter }
-                Btn { visible: !!modelData.url; text: "Buka"; ikon: "tautan"; onClicked: Qt.openUrlExternally(modelData.url) }
-            }
-        }
-        ColumnLayout { id: form; Layout.fillWidth: true; spacing: 10 }
+        Denyut { text: "Pandu aku"; tunjuk: false; onClicked: Store.panduan = root.panduan }
     }
-    Btn { visible: root.siap && !root.menunggu; flat2: true; text: root.ulangi ? "Tutup" : "Ganti aplikasi " + (root.aplikasi === "google" ? "Google" : "Meta"); onClicked: root.ulangi = !root.ulangi }
+    Btn { visible: root.siap && !root.menunggu; flat2: true; text: "Ganti aplikasi " + (root.aplikasi === "google" ? "Google" : "Meta"); onClicked: { Store.gantiKunci = true; Store.panduan = root.panduan } }
 }

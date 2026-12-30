@@ -367,6 +367,24 @@ impl<'a> MediaAccess<'a> {
         self.fetch_once(url, start, end, out).await
     }
 
+    /// Suara saja, untuk ditulis jadi teks. Jauh lebih kecil daripada videonya.
+    pub async fn fetch_audio(&self, url: &str, start: f64, end: f64, out: &Path) -> Result<()> {
+        let mut c = proc::cmd(&self.settings.ytdlp_path);
+        c.args(["-f", "ba[ext=m4a]/ba/b", "--no-playlist", "--no-warnings", "--force-overwrites", "-o"]).arg(out);
+        if start > 0.0 || end.is_finite() {
+            c.arg("--download-sections").arg(format!("*{start:.2}-{}", if end.is_finite() { format!("{end:.2}") } else { "inf".into() }));
+        }
+        if Path::new(&self.settings.ffmpeg_path).components().count() > 1 {
+            c.args(["--ffmpeg-location", &self.settings.ffmpeg_path]);
+        }
+        c.arg(url);
+        proc::run(c, Duration::from_secs(1800), "yt-dlp suara").await?;
+        if !out.exists() {
+            bail!("suara video tidak ditemukan setelah unduh");
+        }
+        Ok(())
+    }
+
     async fn fetch_once(&self, url: &str, start: f64, end: f64, out: &Path) -> Result<PathBuf> {
         let mut c = proc::cmd(&self.settings.ytdlp_path);
         c.args(["-f", "bv*[height<=1080]+ba/b[height<=1080]/b", "--merge-output-format", "mp4", "--no-warnings", "--force-keyframes-at-cuts", "--download-sections"])

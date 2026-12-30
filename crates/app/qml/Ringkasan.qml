@@ -2,95 +2,151 @@ import QtQuick
 import QtQuick.Layouts
 import openklip
 
+// Beranda: pilih satu cara, lalu ikuti langkah 1-2-3. Selalu ada satu tombol menyala.
 Laman {
     id: root
-    judul: "Ringkasan"
-    readonly property var run: Store.runs[0] || null
-    readonly property var pilih: Store.candidates.find(c => c.decision === "selected") || null
+    judul: Store.job ? "Sedang dikerjakan" : cara === "url" ? "Klip dari satu video" : cara === "kanal" ? "Cari klip dari channel" : "Mau apa hari ini?"
+    lebar: 860
+    property string cara: ""
+    property bool lain: false
     readonly property var siap: Store.clips.filter(c => c.status === "ready")
-    readonly property var kurang: {
-        const k = []
-        if (Store.tools.some(t => t.required && !t.ok)) k.push({t: "Alat wajib belum lengkap", tab: "Alat"})
-        if (!Store.adaAkun) k.push({t: "Akun medsos belum dihubungkan", tab: "Posting"})
-        else if (!Store.settings.publishing_enabled) k.push({t: "Posting otomatis masih dimatikan. Klip hanya disimpan di komputer.", tab: "Posting"})
-        if (!Store.settings.channels.some(c => c.enabled)) k.push({t: "Belum ada kanal yang aktif", tab: "Kanal"})
-        return k
+    readonly property bool alat: !Store.tools.some(t => t.required && !t.ok)
+    readonly property bool izin: Store.settings.channels.some(c => c.enabled && c.media_policy === "yt_dlp_allowed")
+    readonly property bool adaKanal: Store.settings.channels.some(c => c.enabled)
+    readonly property bool alamat: /(youtu\.be\/|youtube\.com\/(watch\?|live\/|shorts\/))\S+/.test(url.text)
+    readonly property var catatan: Store.flow.rows.length ? Store.flow.rows[Store.flow.rows.length - 1] : null
+    readonly property var berikut: {
+        if (!Store.tools.length || Store.job) return null
+        if (!alat) return {t: "Pasang alatnya dulu", k: "Tanpa alat ini OpenKlip belum bisa membuat klip. Pencet tombol oranye.", b: "Pasang alatnya", f: () => Store.buka("Pengaturan", "Alat")}
+        if (Store.clips.length && !Store.adaAkun && !cara) return {t: "Mau klipnya tayang di YouTube?", k: "Kupandu satu per satu sampai tersambung.", b: "Pandu aku", f: () => { if (Store.sendiri) Store.panduan = "youtube"; else Store.buka("Pengaturan", "Posting") }}
+        return null
     }
-    aksi: [
-        Btn { text: Store.paused ? "Lanjutkan jadwal" : "Jeda"; ikon: Store.paused ? "main" : "jeda"; visible: Store.settings.schedule_enabled || Store.paused; onClicked: Store.call("run.pause", {paused: !Store.paused}) },
-        Btn { text: "Hentikan"; danger: true; visible: !!Store.job && Store.job.kind === "run"; onClicked: Store.call("run.stop") },
-        Btn { text: "Jalankan sekarang"; primary: true; ikon: "main"; enabled: !Store.job; onClicked: Store.call("run.now") }
-    ]
-    Repeater {
-        model: root.kurang
-        delegate: Rectangle {
-            required property var modelData
-            Layout.fillWidth: true
-            implicitHeight: 48; radius: 10; color: Theme.accentSoft
-            RowLayout {
-                anchors { fill: parent; leftMargin: 16; rightMargin: 10 }
-                Txt { text: modelData.t; Layout.fillWidth: true }
-                Btn { text: "Atur"; onClicked: Store.buka("Pengaturan", modelData.tab) }
-            }
+    function ubahKanal(i, p) { const l = JSON.parse(JSON.stringify(Store.settings.channels)); Object.assign(l[i], p); Store.simpan({channels: l}) }
+    function buat() {
+        if (Store.call("clip.url", {url: url.text, at: menit.text, allowed: boleh.checked}) === undefined) return
+        url.text = ""; menit.text = ""; boleh.checked = false; cara = ""; lain = false
+    }
+    aksi: Btn { visible: !!root.cara && !Store.job; text: "Kembali"; ikon: "kiri"; font.pixelSize: 15; padding: 11; onClicked: { root.cara = ""; root.lain = false } }
+
+    Rectangle {
+        visible: !!root.berikut
+        Layout.fillWidth: true
+        implicitHeight: 104; radius: 14; color: Theme.accentSoft; border { width: 2; color: Theme.accent }
+        RowLayout {
+            anchors { fill: parent; leftMargin: 22; rightMargin: 30 }
+            spacing: 16
+            ColumnLayout { spacing: 4; Layout.fillWidth: true
+                Txt { text: root.berikut ? root.berikut.t : ""; bold: true; font.pixelSize: 18; Layout.fillWidth: true }
+                Txt { text: root.berikut ? root.berikut.k : ""; dim: true; font.pixelSize: 14; Layout.fillWidth: true } }
+            Denyut { text: root.berikut ? root.berikut.b : ""; tunjuk: !root.alat; onClicked: root.berikut.f() }
         }
     }
+
+    // ---------- sedang bekerja ----------
+    Kartu {
+        visible: !!Store.job
+        ColumnLayout {
+            Layout.fillWidth: true; Layout.margins: 14; spacing: 16
+            RowLayout { spacing: 16
+                Rectangle { implicitWidth: 56; implicitHeight: 56; radius: 28; color: Theme.accentSoft
+                    Ikon { anchors.centerIn: parent; name: "ulang"; size: 28; color: Theme.accent
+                        RotationAnimation on rotation { running: !!Store.job && root.visible; loops: Animation.Infinite; from: 0; to: 360; duration: 2400 } } }
+                ColumnLayout { spacing: 4; Layout.fillWidth: true
+                    Txt { text: Store.job ? Store.job.label : ""; bold: true; font.pixelSize: 20; Layout.fillWidth: true }
+                    Txt { text: root.catatan ? root.catatan.message : ""; dim: true; font.pixelSize: 14; Layout.fillWidth: true; maximumLineCount: 2; elide: Text.ElideRight } } }
+            Txt { text: "Kamu tidak perlu pencet apa-apa. Tunggu saja, nanti klipnya muncul di sini."; font.pixelSize: 15; Layout.fillWidth: true }
+            Row { spacing: 8
+                Btn { text: "Lihat langkahnya"; ikon: "ulang"; onClicked: Store.page = "Alur" }
+                Btn { text: "Hentikan"; ikon: "tutup"; danger: true; onClicked: Store.call("run.stop") } }
+        }
+    }
+
+    // ---------- pilih cara ----------
     GridLayout {
-        columns: root.width > 900 ? 3 : 1
+        visible: !root.cara && !Store.job
+        columns: root.width > 760 ? 3 : 1
         columnSpacing: 16; rowSpacing: 16
         Layout.fillWidth: true
-        Kartu {
-            judul: "Jadwal"
-            Layout.alignment: Qt.AlignTop; Layout.fillHeight: true
-            Txt { font.pixelSize: 22; bold: true; Layout.fillWidth: true
-                text: Store.job ? "Sedang berjalan" : Store.paused ? "Dijeda" : !Store.settings.schedule_enabled ? "Manual" : Store.next_run ? Theme.waktu(Store.next_run) : "Sebentar lagi" }
-            Txt { dim: true; font.pixelSize: 13; Layout.fillWidth: true
-                text: Store.job ? Store.job.label : Store.settings.schedule_enabled ? "Dijalankan tiap " + Store.settings.schedule_minutes + " menit" : "Klip dibuat hanya saat kamu menekan Jalankan sekarang" }
-        }
-        Kartu {
-            judul: "Klip siap"
-            Layout.alignment: Qt.AlignTop; Layout.fillHeight: true
-            Txt { text: root.siap.length; font.pixelSize: 22; bold: true }
-            Txt { text: root.siap.length ? "Terbaru: " + (root.siap[0].title || "tanpa judul") : "Hasil jalan berikutnya muncul di sini"; dim: true; font.pixelSize: 13; Layout.fillWidth: true; maximumLineCount: 2; elide: Text.ElideRight }
-        }
-        Kartu {
-            judul: "Terbit"
-            Layout.alignment: Qt.AlignTop; Layout.fillHeight: true
-            readonly property var semua: Store.clips.reduce((a, c) => a.concat(c.publications), [])
-            Txt { text: parent.parent.semua.filter(p => p.status === "published").length; font.pixelSize: 22; bold: true }
-            Txt { dim: true; font.pixelSize: 13; Layout.fillWidth: true
-                readonly property int q: parent.parent.semua.filter(p => p.status === "waiting_quota").length
-                text: q ? q + " menunggu kuota, dicoba lagi otomatis" : "Tidak ada yang tertahan" }
-        }
+        PilihBesar { besar: true; judul: "Aku punya videonya"; ket: "Tempel alamat YouTube, sisanya dikerjakan OpenKlip"; ikon: "tautan"; Layout.preferredWidth: 10; onDipilih: root.cara = "url" }
+        PilihBesar { besar: true; judul: "Carikan untukku"; ket: "OpenKlip memeriksa live terbaru dari channel pilihanmu"; ikon: "kilau"; Layout.preferredWidth: 10; onDipilih: root.cara = "kanal" }
+        PilihBesar { besar: true; judul: "Unggah video"; ket: "Kirim videomu sendiri ke YouTube, Facebook, dan Instagram"; ikon: "unggah"; Layout.preferredWidth: 10; onDipilih: Store.page = "Unggah" }
     }
+
+    // ---------- dari satu video ----------
+    ColumnLayout {
+        visible: root.cara === "url" && !Store.job
+        Layout.fillWidth: true; spacing: 14
+        Langkah { no: 1; judul: "Tempel alamat videonya"; bantu: "Di YouTube, pencet Bagikan lalu Salin link. Kembali ke sini dan pencet Tempel."; sudah: root.alamat; giliran: root.alat && !root.alamat
+            Isian { id: url; placeholder: "https://www.youtube.com/watch?v=…"
+                pilihan: Btn { text: url.text ? "Hapus" : "Tempel"; ikon: url.text ? "tutup" : "salin"; primary: !url.text; font.pixelSize: 15; onClicked: url.text = url.text ? "" : Store.papan() } }
+            Txt { visible: !!url.text.trim() && !root.alamat; color: Theme.warn; font.pixelSize: 14; Layout.fillWidth: true; text: "Itu belum alamat video YouTube. Contohnya https://youtu.be/abc123" } }
+        Langkah { no: 2; judul: "Videonya boleh dipakai?"; bantu: "Nyalakan kalau ini videomu sendiri, atau pemiliknya mengizinkan."; sudah: boleh.checked; giliran: root.alat && root.alamat && !boleh.checked
+            Saklar { id: boleh; Layout.fillWidth: true; font.pixelSize: 16; text: "Ya, aku boleh memakainya" } }
+        Langkah { no: 3; judul: "Buat klipnya"; bantu: "Momen serunya dicari dan diedit sendiri. Biasanya beberapa menit."; giliran: root.alat && root.alamat && boleh.checked
+            Btn { flat2: true; leftPadding: 0; visible: !root.lain; text: "Aku mau pilih menitnya sendiri"; onClicked: root.lain = true }
+            Isian { id: menit; visible: root.lain; label: "Momennya di menit"; placeholder: "12:30" }
+            Utama { Layout.fillWidth: true; text: "Buat klip"; ikon: "kilau"; kurang: !root.alat ? "Pasang alatnya dulu, tombolnya di atas" : !root.alamat ? "Isi langkah 1 dulu: tempel alamat videonya" : !boleh.checked ? "Isi langkah 2 dulu: nyalakan izinnya" : ""; onClicked: root.buat() } }
+    }
+
+    // ---------- dari kanal ----------
+    ColumnLayout {
+        visible: root.cara === "kanal" && !Store.job
+        Layout.fillWidth: true; spacing: 14
+        Langkah { no: 1; judul: "Pilih channelnya"; bantu: "Pencet namanya. Yang menyala oranye yang dipakai."; sudah: root.adaKanal; giliran: root.alat && !root.adaKanal
+            Flow { Layout.fillWidth: true; spacing: 10
+                Repeater { model: Store.settings.channels
+                    delegate: Btn { required property var modelData; required property int index; font.pixelSize: 15; topPadding: 11; bottomPadding: 11; text: modelData.name; ikon: modelData.enabled ? "cek" : "tambah"; on: modelData.enabled; onClicked: root.ubahKanal(index, {enabled: !modelData.enabled}) } }
+                Btn { font.pixelSize: 15; topPadding: 11; bottomPadding: 11; flat2: true; text: "Channel lain…"; onClicked: Store.buka("Pengaturan", "Kanal") } } }
+        Langkah { no: 2; judul: "Channel mana yang membolehkan?"; bantu: "Nyalakan hanya channel yang memang mengizinkan videonya dijadikan klip."; sudah: root.izin; giliran: root.alat && root.adaKanal && !root.izin
+            Repeater { model: Store.settings.channels.length
+                delegate: Saklar { required property int index; readonly property var c: Store.settings.channels[index] || ({}); visible: !!c.enabled; Layout.fillWidth: true; font.pixelSize: 16; text: c.name || ""; checked: c.media_policy === "yt_dlp_allowed"; onDiubah: on => root.ubahKanal(index, {media_policy: on ? "yt_dlp_allowed" : "local_only"}) } } }
+        Langkah { no: 3; judul: "Cari klipnya"; bantu: "Satu momen terbaik dari live terbaru dijadikan klip."; giliran: root.alat && root.izin
+            Saklar { Layout.fillWidth: true; text: "Ulangi sendiri tiap " + Store.settings.schedule_minutes + " menit"; checked: !!Store.settings.schedule_enabled; onDiubah: on => { if (!Store.simpan({schedule_enabled: on})) checked = !on } }
+            Utama { Layout.fillWidth: true; text: "Cari klip sekarang"; ikon: "kilau"; kurang: !root.alat ? "Pasang alatnya dulu, tombolnya di atas" : !root.adaKanal ? "Isi langkah 1 dulu: pilih channel" : !root.izin ? "Isi langkah 2 dulu: nyalakan izin satu channel" : ""; onClicked: { if (Store.call("run.now") !== undefined) root.cara = "" } } }
+    }
+
     Kartu {
-        judul: "Jalan terakhir"
-        aksi: [ Btn { text: "Lihat alur kerja"; ikon: "ulang"; onClicked: Store.page = "Alur" }, Pill { visible: !!root.run; text: root.run ? root.run.label : ""; kind: root.run ? dari(root.run.status) : "" } ]
-        Kosong { visible: !root.run; ikon: "main"; judul: "Belum pernah dijalankan"; isi: "OpenKlip mencari satu momen utuh dari live yang sudah selesai, lalu membuat klipnya." }
-        Txt { visible: !!root.run; Layout.fillWidth: true; bold: true; text: root.run ? root.run.source_title || "Belum ada sumber terpilih" : "" }
-        Txt { visible: !!root.run && !!text; Layout.fillWidth: true; dim: true; text: root.run ? root.run.selected_reason || root.run.reason || "" : "" }
+        visible: Store.news.length > 0 && !root.cara
+        judul: "Kabar klipmu"
+        aksi: Btn { text: "Tandai sudah dibaca"; flat2: true; onClicked: Store.call("news.seen") }
         Repeater {
-            model: Store.events
+            model: Store.news.slice(0, 4)
             delegate: RowLayout {
+                id: kb
                 required property var modelData
-                Layout.fillWidth: true
-                spacing: 12
-                Txt { text: Theme.waktu(modelData.at); dim: true; font.pixelSize: 12; Layout.preferredWidth: 110; Layout.alignment: Qt.AlignTop }
-                Txt { text: modelData.message; font.pixelSize: 13; Layout.fillWidth: true }
+                Layout.fillWidth: true; spacing: 12
+                Ikon { name: kb.modelData.good ? "cek" : "kurang"; color: kb.modelData.good ? Theme.ok : Theme.warn; size: 18; Layout.alignment: Qt.AlignTop; Layout.topMargin: 2 }
+                ColumnLayout { spacing: 2; Layout.fillWidth: true
+                    Txt { text: kb.modelData.title; bold: true; font.pixelSize: 14; Layout.fillWidth: true }
+                    Txt { text: kb.modelData.body; dim: true; font.pixelSize: 13; Layout.fillWidth: true }
+                    Txt { visible: !!kb.modelData.tip; text: "Saran: " + kb.modelData.tip; font.pixelSize: 13; Layout.fillWidth: true } }
+                Btn { text: "Lihat"; visible: !!kb.modelData.clip_id; onClicked: { Store.draft = {klip: kb.modelData.clip_id}; Store.page = "Klip" } }
             }
         }
     }
     Kartu {
-        judul: "Riwayat"
-        visible: Store.runs.length > 1
+        visible: Store.clips.length > 0 && !root.cara
+        judul: root.siap.length ? root.siap.length + " klip siap. Pencet untuk menonton" : "Klip terakhir"
+        aksi: Btn { text: "Semua klip"; flat2: true; onClicked: Store.page = "Klip" }
+        jarak: 2
         Repeater {
-            model: Store.runs.slice(1, 9)
-            delegate: RowLayout {
+            model: Store.clips.slice(0, 5)
+            delegate: Rectangle {
+                id: kl
                 required property var modelData
-                Layout.fillWidth: true
-                spacing: 12
-                Txt { text: Theme.waktu(modelData.started_at); dim: true; font.pixelSize: 13; Layout.preferredWidth: 110 }
-                Txt { text: modelData.source_title || modelData.reason || ""; font.pixelSize: 13; Layout.fillWidth: true; elide: Text.ElideRight; wrapMode: Text.NoWrap }
-                Pill { text: modelData.label; kind: dari(modelData.status) }
+                Layout.fillWidth: true; implicitHeight: 56; radius: 10
+                color: hl.hovered || activeFocus ? Theme.hover : "transparent"
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Button; Accessible.name: judulnya.text
+                function buka() { Store.draft = {klip: modelData.id}; Store.page = "Klip" }
+                Keys.onReturnPressed: buka()
+                HoverHandler { id: hl; cursorShape: Qt.PointingHandCursor }
+                TapHandler { onTapped: kl.buka() }
+                RowLayout { anchors { fill: parent; leftMargin: 8; rightMargin: 8 } spacing: 12
+                    Rectangle { implicitWidth: 34; implicitHeight: 34; radius: 17; color: Theme.accentSoft; Ikon { anchors.centerIn: parent; name: "main"; size: 16; color: Theme.accent } }
+                    Txt { id: judulnya; text: kl.modelData.title || "Tanpa judul"; font.pixelSize: 14; Layout.fillWidth: true; elide: Text.ElideRight; wrapMode: Text.NoWrap }
+                    Txt { text: Theme.waktu(kl.modelData.created_at); dim: true; font.pixelSize: 12 }
+                    Pill { text: kl.modelData.label; kind: dari(kl.modelData.status) } }
             }
         }
     }

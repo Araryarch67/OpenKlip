@@ -18,7 +18,8 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration as Span;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
@@ -109,6 +110,23 @@ struct App {
     id: String,
     #[serde(default)]
     secret: String,
+    /// Proyek Google Cloud pemilik klien, supaya halaman Google terbuka di proyek yang benar.
+    #[serde(default)]
+    project: String,
+}
+
+/// Berkas klien yang baru diunduh dari Google, dicari di `dir`. Yang terbaru didahulukan.
+pub fn find_google_file(dir: &Path) -> Option<std::path::PathBuf> {
+    let day = Span::from_secs(24 * 3600);
+    let mut found: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().filter_map(|e| {
+        let (p, m) = (e.path(), e.metadata().ok()?);
+        let at = m.modified().ok()?;
+        let fresh = at.elapsed().map_or(true, |x| x < day);
+        let ok = m.is_file() && m.len() < 20_000 && fresh && p.extension().is_some_and(|x| x == "json") && google_client(&std::fs::read_to_string(&p).ok()?).is_ok();
+        ok.then_some((at, p))
+    }).collect();
+    found.sort();
+    found.pop().map(|x| x.1)
 }
 
 /// Baca berkas klien OAuth yang diunduh dari Google Cloud.
@@ -122,7 +140,7 @@ fn google_client(raw: &str) -> Result<App> {
     if !id.ends_with(".apps.googleusercontent.com") {
         bail!("berkas ini bukan klien OAuth Aplikasi desktop dari Google Cloud");
     }
-    Ok(App { id: id.into(), secret: c["client_secret"].as_str().unwrap_or("").into() })
+    Ok(App { id: id.into(), secret: c["client_secret"].as_str().unwrap_or("").into(), project: c["project_id"].as_str().unwrap_or("").into() })
 }
 
 #[derive(Default)]
@@ -135,6 +153,19 @@ pub struct Hub {
     http: Client,
     hosts: Hosts,
     cache: Mutex<Cache>,
+    /// Yang sedang diunggah: ID publikasi → byte terkirim dan ukuran penuhnya.
+    sending: Mutex<HashMap<String, (Arc<AtomicU64>, u64)>>,
+    /// Satu video dirapikan dalam satu waktu, supaya komputer tetap ringan dan hasilnya tidak ditulis dua kali.
+    tidying: tokio::sync::Mutex<()>,
+}
+
+/// Menghapus catatan kemajuan saat unggahan selesai, gagal, atau dibatalkan.
+struct Sending<'a>(&'a Hub, String);
+
+impl Drop for Sending<'_> {
+    fn drop(&mut self) {
+        self.0.sending.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.1);
+    }
 }
 
 /// Proses masuk yang menunggu persetujuan pengguna di browser.
@@ -186,7 +217,24 @@ impl Hub {
             .connect_timeout(Span::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
-        Ok(Hub { http, hosts, cache: Default::default() })
+        Ok(Hub { http, hosts, cache: Default::default(), sending: Default::default(), tidying: Default::default() })
+    }
+
+    /// Persen unggahan yang sedang berjalan, per ID publikasi.
+    pub fn uploads(&self) -> Value {
+        let m = self.sending.lock().unwrap_or_else(|e| e.into_inner());
+        Value::Object(m.iter().map(|(k, (n, all))| (k.clone(), json!((n.load(Ordering::Relaxed) * 100 / (*all).max(1)).min(100)))).collect())
+    }
+
+    /// Isi berkas mulai dari `offset`, sambil mencatat berapa yang sudah terkirim.
+    async fn stream(&self, publication: &str, p: &Path, offset: u64) -> R<(Body, Sending<'_>)> {
+        let n = Arc::new(AtomicU64::new(offset));
+        self.sending.lock().unwrap_or_else(|e| e.into_inner()).insert(publication.into(), (n.clone(), file_size(p)?));
+        let guard = Sending(self, publication.into());
+        let mut f = tokio::fs::File::open(p).await.map_err(reject)?;
+        f.seek(SeekFrom::Start(offset)).await.map_err(reject)?;
+        let f = tokio_util::io::InspectReader::new(f, move |b| { n.fetch_add(b.len() as u64, Ordering::Relaxed); });
+        Ok((Body::wrap_stream(tokio_util::io::ReaderStream::with_capacity(f, 256 * 1024)), guard))
     }
 
     async fn secret(&self, name: &str) -> Result<Option<String>> {
@@ -214,12 +262,13 @@ impl Hub {
         }
         // Pembuat rilis bisa menyertakan klien Google miliknya, supaya pengguna tinggal masuk.
         let built_in = google.then_some(()).and(option_env!("OPENKLIP_GOOGLE_CLIENT_ID")).filter(|x| !x.is_empty());
-        Ok(built_in.map(|id| App { id: id.into(), secret: option_env!("OPENKLIP_GOOGLE_CLIENT_SECRET").unwrap_or("").into() }))
+        Ok(built_in.map(|id| App { id: id.into(), secret: option_env!("OPENKLIP_GOOGLE_CLIENT_SECRET").unwrap_or("").into(), project: String::new() }))
     }
 
-    /// (Google siap, Meta siap)
-    pub async fn ready(&self) -> Result<(bool, bool)> {
-        Ok((self.app(true).await?.is_some(), self.app(false).await?.is_some()))
+    /// (Google siap, Meta siap, proyek Google Cloud)
+    pub async fn ready(&self) -> Result<(bool, bool, String)> {
+        let g = self.app(true).await?;
+        Ok((g.is_some(), self.app(false).await?.is_some(), g.map(|a| a.project).unwrap_or_default()))
     }
 
     pub async fn set_google_app(&self, file: &Path) -> Result<()> {
@@ -238,7 +287,7 @@ impl Hub {
         if secret.len() < 16 || !secret.chars().all(|c| c.is_ascii_alphanumeric()) {
             bail!("kunci rahasia aplikasi Meta belum lengkap");
         }
-        self.keep(META_APP, &serde_json::to_string(&App { id: id.into(), secret: secret.into() })?).await
+        self.keep(META_APP, &serde_json::to_string(&App { id: id.into(), secret: secret.into(), project: String::new() })?).await
     }
 
     // ---------- masuk ----------
@@ -301,7 +350,7 @@ impl Hub {
             id: format!("yt:{}", text(&c["id"])), platform: "youtube", name: text(&c["snippet"]["title"]), followers: count(&c["statistics"]["subscriberCount"]), token: token.clone(),
         }).collect();
         if list.is_empty() {
-            bail!("akun Google ini belum punya kanal YouTube. Buat kanalnya dulu di YouTube.");
+            bail!("akun Google ini belum punya channel YouTube. Buat channelnya dulu di YouTube.");
         }
         Ok(list)
     }
@@ -387,12 +436,13 @@ impl Hub {
     }
 
     /// Kirim isi berkas ke server unggah Meta.
-    async fn rupload(&self, account: &str, path: &str, file: &Path, offset: u64) -> R<()> {
+    async fn rupload(&self, publication: &str, account: &str, path: &str, file: &Path, offset: u64) -> R<()> {
         let size = file_size(file)?;
         let t = self.token(account).await?;
+        let (body, _sending) = self.stream(publication, file, offset).await?;
         let r = self.http.post(format!("{}/{path}", self.hosts.rupload)).timeout(Span::from_secs(3600))
             .header("Authorization", format!("OAuth {t}")).header("offset", offset).header("file_size", size)
-            .header(header::CONTENT_LENGTH, size - offset).body(body(file, offset).await?)
+            .header(header::CONTENT_LENGTH, size - offset).body(body)
             .send().await?;
         let v = meta(r).await?;
         if v["success"].as_bool() == Some(false) {
@@ -462,12 +512,6 @@ fn file_size(p: &Path) -> R<u64> {
     std::fs::metadata(p).map(|m| m.len()).map_err(|_| Fail::Reject(format!("Berkas tidak ditemukan: {}", p.display())))
 }
 
-async fn body(p: &Path, offset: u64) -> R<Body> {
-    let mut f = tokio::fs::File::open(p).await.map_err(reject)?;
-    f.seek(SeekFrom::Start(offset)).await.map_err(reject)?;
-    Ok(Body::wrap_stream(tokio_util::io::ReaderStream::with_capacity(f, 256 * 1024)))
-}
-
 async fn json_of(r: Response) -> R<Value> {
     let t = r.text().await?;
     Ok(serde_json::from_str(&t).unwrap_or(Value::Null))
@@ -485,12 +529,12 @@ pub fn google_fail(st: u16, v: &Value) -> Fail {
     let msg = v["error"]["message"].as_str().or(v["error_description"].as_str()).unwrap_or("").to_string();
     match why.as_str() {
         "quotaExceeded" | "dailyLimitExceeded" => return Fail::Quota("Jatah harian aplikasi Google habis. Terisi lagi tengah malam waktu Pasifik.".into()),
-        "uploadLimitExceeded" => return Fail::Quota("YouTube membatasi jumlah unggahan kanal ini untuk sementara".into()),
+        "uploadLimitExceeded" => return Fail::Quota("YouTube membatasi jumlah unggahan channel ini untuk sementara".into()),
         "rateLimitExceeded" | "userRateLimitExceeded" => return Fail::Quota("YouTube meminta jeda sebentar".into()),
         "invalid_grant" => return Fail::Auth(format!("Izin YouTube sudah berakhir. {RECONNECT}.")),
         "invalid_client" => return Fail::Auth("Google menolak berkas klien. Pilih lagi berkas kliennya di Pengaturan, bagian Posting.".into()),
-        "youtubeSignupRequired" => return Fail::Reject("Akun Google ini belum punya kanal YouTube".into()),
-        "accessNotConfigured" => return Fail::Reject("YouTube Data API v3 belum dinyalakan di proyek Google Cloud-mu".into()),
+        "youtubeSignupRequired" => return Fail::Reject("Akun Google ini belum punya channel YouTube".into()),
+        "accessNotConfigured" => return Fail::Reject("YouTube Data API v3 belum menyala. Pencet Enable di halaman Google, tunggu satu menit, lalu coba lagi".into()),
         "invalidTitle" => return Fail::Reject("YouTube menolak judulnya. Ubah judul klip lalu coba lagi.".into()),
         _ => {}
     }
@@ -533,6 +577,10 @@ struct Item {
     privacy: String,
     duration: Option<f64>,
     long: bool,
+    /// Ditulis sendiri oleh pengguna: teksnya dipakai apa adanya.
+    own: bool,
+    kids: bool,
+    thumb: Option<PathBuf>,
 }
 
 fn cut(s: &str, chars: usize, bytes: usize) -> String {
@@ -561,11 +609,18 @@ fn item(c: &ClipRow, s: &Settings) -> Item {
     Item {
         title: c.title.clone().unwrap_or_else(|| "Klip".into()),
         text: c.description.clone().unwrap_or_default(),
-        tags: c.hashtags.as_deref().unwrap_or("").split_whitespace().map(String::from).collect(),
+        tags: if post {
+            c.description.as_deref().unwrap_or("").split_whitespace().filter(|w| w.len() > 1 && w.starts_with('#')).map(String::from).collect()
+        } else {
+            c.hashtags.as_deref().unwrap_or("").split_whitespace().map(String::from).collect()
+        },
         files,
         privacy: plan["privacy"].as_str().filter(|p| !p.is_empty()).unwrap_or(&s.youtube_privacy).into(),
         duration: c.duration_s,
         long: plan["kind"].as_str() == Some("video"),
+        own: post,
+        kids: plan["kids"].as_bool().unwrap_or(false),
+        thumb: plan["thumbnail"].as_str().map(PathBuf::from),
     }
 }
 
@@ -619,7 +674,18 @@ impl Poster<'_> {
             let db = self.db.lock().unwrap();
             (db.clip(p.clip_id)?.context("klip tidak ditemukan")?, db.account(&p.account)?)
         };
-        let it = item(&clip, self.settings);
+        let mut it = item(&clip, self.settings);
+        if p.platform == "youtube" && !it.long {
+            // YouTube menentukannya dari berkasnya sendiri: tegak atau kotak dan paling lama 3 menit = Shorts.
+            if let Some(f) = it.files.iter().find(|f| f.is_file())
+                && let Ok(m) = crate::render::probe(self.settings, f).await
+            {
+                it.long = crate::upload::regular(&m);
+            }
+        }
+        if it.long {
+            it.tags.retain(|t| !t.eq_ignore_ascii_case("#shorts"));
+        }
         let r = match account {
             None => Err(Fail::Reject("Akunnya sudah diputus dari OpenKlip".into())),
             Some(a) if !a.active => Err(Fail::Auth(a.error.unwrap_or_else(|| RECONNECT.into()))),
@@ -629,7 +695,14 @@ impl Poster<'_> {
                 _ => self.instagram(p, &it, clip.kind == "post").await,
             },
         };
-        let Err(e) = r else { return Ok(()) };
+        let Err(e) = r else {
+            // Salinan rapi dibuang setelah semua tujuan terbit.
+            let db = self.db.lock().unwrap();
+            if db.publications_for_clip(p.clip_id)?.iter().all(|x| x.status == S::Published.code()) {
+                std::fs::remove_file(crate::upload::tidy_path(self.settings, p.clip_id)).ok();
+            }
+            return Ok(());
+        };
         if let Fail::Auth(m) = &e {
             self.db.lock().unwrap().account_error(&p.account, m)?;
             self.hub.cache.lock().unwrap().access.remove(&p.account);
@@ -706,7 +779,9 @@ impl Poster<'_> {
         if offset > 0 {
             r = r.header(header::CONTENT_RANGE, format!("bytes {offset}-{}/{size}", size - 1));
         }
-        let r = r.body(body(file, offset).await?).send().await?;
+        let (body, sending) = self.hub.stream(&p.id, file, offset).await?;
+        let r = r.body(body).send().await?;
+        drop(sending);
         match r.status().as_u16() {
             200..300 => self.youtube_sent(p, it, &json_of(r).await?),
             308 => Err(Fail::Net("unggahan belum lengkap".into())),
@@ -718,7 +793,7 @@ impl Poster<'_> {
 
     async fn youtube_session(&self, account: &str, it: &Item, file: &Path, size: u64) -> R<String> {
         let clean = |s: &str| s.replace(['<', '>'], "");
-        let desc = format!("{}\n\n{}", it.text, it.tags.join(" "));
+        let desc = if it.own { it.text.clone() } else { format!("{}\n\n{}", it.text, it.tags.join(" ")) };
         let mut tags: Vec<String> = vec![];
         let mut len = 0;
         for t in it.tags.iter().map(|t| clean(t.trim_start_matches('#'))).filter(|t| !t.is_empty()) {
@@ -730,7 +805,7 @@ impl Poster<'_> {
         }
         let meta = json!({
             "snippet":{"title":cut(clean(&it.title).trim(), 100, 400),"description":cut(clean(&desc).trim(), 5000, 5000),"tags":tags,"categoryId":self.settings.youtube_category_id},
-            "status":{"privacyStatus":it.privacy,"selfDeclaredMadeForKids":false}
+            "status":{"privacyStatus":it.privacy,"selfDeclaredMadeForKids":it.kids}
         });
         let t = self.hub.token(account).await?;
         let r = self.hub.http.post(format!("{}/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status", self.hub.hosts.youtube))
@@ -791,20 +866,45 @@ impl Poster<'_> {
         match s["uploadStatus"].as_str().unwrap_or("") {
             "processed" => {
                 let now = text(&s["privacyStatus"]);
+                let extra = self.youtube_thumbnail(p, it, id).await;
                 let msg = if now == it.privacy || now.is_empty() { format!("Terbit ({})", privacy(&it.privacy)) } else { format!("Sudah masuk YouTube, tetapi YouTube menjadikannya {}", privacy(&now)) };
-                self.published(p, Some(youtube_url(id, it.long)), Some(id.into()), msg)
+                self.published(p, Some(youtube_url(id, it.long)), Some(id.into()), msg + extra)
             }
             "failed" => Err(Fail::Reject(format!("YouTube gagal memproses video: {}", text(&s["failureReason"])))),
             "rejected" => Err(Fail::Reject(format!("YouTube menolak video: {}", match s["rejectionReason"].as_str().unwrap_or("") {
                 "duplicate" => "video yang sama sudah pernah diunggah".into(),
                 "copyright" | "claim" => "klaim hak cipta".into(),
-                "length" => "terlalu panjang untuk kanal ini".into(),
+                "length" => "terlalu panjang untuk channel ini".into(),
                 x => x.to_string(),
             }))),
             "deleted" => Err(Fail::Unsure("Videonya sudah dihapus di YouTube".into())),
             "" if p.submitted_at.is_some_and(|t| Utc::now() - t > Duration::hours(1)) => Err(Fail::Unsure("Videonya tidak ditemukan di YouTube. Periksa di YouTube Studio.".into())),
             _ => self.wait(p),
         }
+    }
+
+    /// Pasang thumbnail; kegagalannya tidak membatalkan video yang sudah terbit.
+    async fn youtube_thumbnail(&self, p: &PublicationRow, it: &Item, id: &str) -> &'static str {
+        let Some(f) = &it.thumb else { return "" };
+        let r = async {
+            let bytes = tokio::fs::read(f).await.map_err(reject)?;
+            let t = self.hub.token(&p.account).await?;
+            google(self.hub.http.post(format!("{}/upload/youtube/v3/thumbnails/set?uploadType=media&videoId={}", self.hub.hosts.youtube, enc(id)))
+                .bearer_auth(t).header(header::CONTENT_TYPE, mime(f)).body(bytes).timeout(Span::from_secs(120)).send().await?).await
+        };
+        match r.await {
+            Ok(_) => ". Thumbnail terpasang",
+            Err(e) => {
+                tracing::warn!("thumbnail {id}: {e}");
+                ". Thumbnail belum terpasang; YouTube hanya mengizinkannya untuk channel yang nomor HP-nya sudah diverifikasi"
+            }
+        }
+    }
+
+    /// Berkas yang diterima Facebook dan Instagram.
+    async fn tidy(&self, p: &PublicationRow, file: &Path) -> R<PathBuf> {
+        let _one = self.hub.tidying.lock().await;
+        crate::upload::tidy(self.settings, &p.platform, file, p.clip_id).await.map_err(|e| Fail::Reject(format!("Videonya tidak bisa dirapikan: {e:#}")))
     }
 
     // ---------- Facebook ----------
@@ -817,7 +917,8 @@ impl Poster<'_> {
         if it.duration.is_some_and(|d| d > 90.5) {
             return Err(Fail::Reject("Facebook Reels paling panjang 90 detik. Pendekkan klipnya di editor.".into()));
         }
-        let size = file_size(file)?;
+        let file = if p.submitted_at.is_none() { self.tidy(p, file).await? } else { file.clone() };
+        let size = file_size(&file)?;
         let id = match p.request_id.clone().filter(|x| !x.is_empty()) {
             Some(x) => x,
             None => {
@@ -843,7 +944,7 @@ impl Poster<'_> {
         if phase("uploading_phase") != "complete" {
             let at = count(&st["uploading_phase"]["bytes_transfered"]).or_else(|| count(&st["uploading_phase"]["bytes_transferred"])).unwrap_or(0) as u64;
             if at < size {
-                self.hub.rupload(&p.account, &format!("video-upload/{GRAPH}/{id}"), file, at).await?;
+                self.hub.rupload(&p.id, &p.account, &format!("video-upload/{GRAPH}/{id}"), &file, at).await?;
             }
         }
         let text = it.caption(post);
@@ -909,11 +1010,12 @@ impl Poster<'_> {
                 _ => self.wait(p),
             };
         }
+        let file = self.tidy(p, file).await?;
         // Wadah yang belum selesai diunggah belum pernah terbit, jadi aman dibuat baru.
         let v = self.hub.graph_post(&p.account, &format!("{ig}/media"), &[("media_type", "REELS"), ("upload_type", "resumable"), ("caption", &caption), ("share_to_feed", "true")]).await?;
         let id = v["id"].as_str().ok_or_else(|| Fail::Busy("Instagram tidak memberi ID unggahan".into()))?.to_string();
-        self.save(&p.id, upd(S::Submitting, format!("Mengunggah {:.0} MB", file_size(file)? as f64 / 1e6)))?;
-        self.hub.rupload(&p.account, &format!("ig-api-upload/{GRAPH}/{id}"), file, 0).await?;
+        self.save(&p.id, upd(S::Submitting, format!("Mengunggah {:.0} MB", file_size(&file)? as f64 / 1e6)))?;
+        self.hub.rupload(&p.id, &p.account, &format!("ig-api-upload/{GRAPH}/{id}"), &file, 0).await?;
         self.save(&p.id, PubUpdate { request_id: Some(format!("siap:{id}")), retry_at: soon(20), mark_submitted: true, attempt: true, ..upd(S::Submitted, "Unggahan selesai, Instagram sedang memprosesnya") })
     }
 
@@ -973,6 +1075,13 @@ mod tests {
         assert_eq!(google_client(ok).unwrap().id, "1-a.apps.googleusercontent.com");
         assert!(google_client(&ok.replace("installed", "web")).err().unwrap().to_string().contains("desktop"));
         assert!(google_client("{}").is_err());
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join("lain.json"), "{}").unwrap();
+        assert!(find_google_file(t.path()).is_none());
+        let f = t.path().join("client_secret_1.json");
+        std::fs::write(&f, ok.replace("{\"client_id", "{\"project_id\":\"personal-mode-app-1\",\"client_id")).unwrap();
+        assert_eq!(find_google_file(t.path()), Some(f.clone()));
+        assert_eq!(google_client(&std::fs::read_to_string(f).unwrap()).unwrap().project, "personal-mode-app-1");
     }
 
     #[test]

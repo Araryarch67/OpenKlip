@@ -46,7 +46,7 @@ Item {
                 Btn { ikon: "segar"; tip: "Ambil yang terbaru"; onClicked: if (Store.sendiri) root.muat(); else Store.ask("inbox.refresh", {}, () => { Store.toast = {kind: "ok", text: "Sedang mengambil komentar dan pesan terbaru"}; tm.start() }) }
                 Timer { id: tm; interval: 6000; onTriggered: root.muat() }
             }
-            Txt { visible: Store.sendiri; Layout.fillWidth: true; dim: true; font.pixelSize: 13; text: "Komentar terbaru di kanal YouTube-mu. Membalasnya di YouTube." }
+            Txt { visible: Store.sendiri; Layout.fillWidth: true; dim: true; font.pixelSize: 13; text: "Komentar terbaru di channel YouTube-mu. Membalasnya di YouTube." }
             Row {
                 visible: !Store.sendiri
                 spacing: 6

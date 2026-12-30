@@ -5,7 +5,7 @@ use crate::{anim, openpost, paths, proc};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize)]
@@ -30,6 +30,135 @@ async fn version(program: &str, arg: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&t).lines().next().unwrap_or("").chars().take(60).collect())
 }
 
+/// PATH terbaru. Di Windows dibaca dari registry, karena aplikasi yang dibuka sebelum alat dipasang masih membawa PATH lama.
+fn path_dirs() -> Vec<PathBuf> {
+    #[allow(unused_mut)]
+    let mut out: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    #[cfg(windows)]
+    {
+        use winreg::{RegKey, enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}};
+        for (root, key) in [(HKEY_CURRENT_USER, "Environment"), (HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")] {
+            if let Ok(p) = RegKey::predef(root).open_subkey(key).and_then(|k| k.get_value::<String, _>("Path")) {
+                out.extend(std::env::split_paths(&expand(&p, |n| std::env::var(n).ok())));
+            }
+        }
+    }
+    out
+}
+
+/// `%NAMA%` di PATH Windows diganti isinya.
+#[cfg(any(windows, test))]
+fn expand(p: &str, var: impl Fn(&str) -> Option<String>) -> String {
+    p.split(';').map(|d| {
+        let parts: Vec<&str> = d.split('%').collect();
+        parts.iter().enumerate().map(|(i, x)| match i {
+            _ if i % 2 == 0 => x.to_string(),
+            _ if i + 1 < parts.len() => var(x).unwrap_or_default(),
+            _ => format!("%{x}"),
+        }).collect::<String>()
+    }).collect::<Vec<_>>().join(";")
+}
+
+/// Folder tempat orang biasa memasang alat sendiri, di luar PATH.
+fn usual_dirs() -> Vec<PathBuf> {
+    let home = dirs::home_dir().unwrap_or_default();
+    let mut out = vec![paths::data_dir().join("bin")];
+    if !cfg!(windows) {
+        out.extend(["/usr/local/bin", "/usr/bin", "/snap/bin", "/opt/ffmpeg/bin", "/opt/ffmpeg", "/home/linuxbrew/.linuxbrew/bin", "/opt/homebrew/bin"].map(PathBuf::from));
+        out.extend([".local/bin", "bin"].map(|d| home.join(d)));
+        return out;
+    }
+    let var = |n: &str| std::env::var_os(n).map(PathBuf::from);
+    let local = dirs::data_local_dir().unwrap_or_default();
+    let packages = local.join("Microsoft/WinGet/Packages");
+    out.push(local.join("Microsoft/WinGet/Links"));
+    out.push(home.join("scoop/shims"));
+    out.push(var("ChocolateyInstall").unwrap_or_else(|| r"C:\ProgramData\chocolatey".into()).join("bin"));
+    let mut roots = vec![packages, home, local.join("Programs"), r"C:\".into(), r"D:\".into(), r"C:\Tools".into()];
+    roots.extend(["ProgramFiles", "ProgramFiles(x86)"].iter().filter_map(|n| var(n)));
+    for r in roots {
+        out.extend(unpacked(&r));
+    }
+    out
+}
+
+/// Folder `ffmpeg…` di dalam `root` beserta `bin`-nya. Zip FFmpeg sering terekstrak dua lapis.
+fn unpacked(root: &Path) -> Vec<PathBuf> {
+    let named = |d: &Path| -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path())
+            .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("ffmpeg")) && p.is_dir()).collect();
+        v.sort();
+        v.reverse();
+        v
+    };
+    named(root).into_iter().flat_map(|d| std::iter::once(d.clone()).chain(named(&d))).flat_map(|d| [d.join("bin"), d]).collect()
+}
+
+fn exe(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// Cari program yang benar-benar bisa dijalankan: dari pengaturan dulu, lalu PATH, lalu folder yang lazim.
+async fn seek(set: &str, name: &str, arg: &str, dirs: &[PathBuf]) -> Option<String> {
+    let set = set.trim().trim_matches('"');
+    if !set.is_empty() && version(set, arg).await.is_some() {
+        return Some(set.into());
+    }
+    let p = Path::new(set);
+    let mut near = vec![];
+    if p.is_dir() {
+        near = vec![p.join("bin"), p.to_path_buf()];
+        near.extend(unpacked(p));
+    }
+    for f in near.iter().chain(dirs).map(|d| d.join(exe(name))).filter(|f| f.is_file()) {
+        let f = f.to_string_lossy().into_owned();
+        if version(&f, arg).await.is_some() {
+            return Some(f);
+        }
+    }
+    None
+}
+
+/// Pakai alat yang sudah ada di komputer. Benar bila ada lokasi yang berubah.
+pub async fn detect(s: &mut Settings) -> bool {
+    let before = (s.ffmpeg_path.clone(), s.ffprobe_path.clone(), s.ytdlp_path.clone(), s.whisper_path.clone());
+    let mut dirs = path_dirs();
+    dirs.extend(usual_dirs());
+    if let Some(f) = seek(&s.ffmpeg_path, "ffmpeg", "-version", &dirs).await {
+        s.ffmpeg_path = f;
+    }
+    // ffprobe biasanya di sebelah ffmpeg.
+    if let Some(d) = Path::new(&s.ffmpeg_path).parent().filter(|d| !d.as_os_str().is_empty()) {
+        dirs.insert(0, d.to_path_buf());
+    }
+    if let Some(f) = seek(&s.ffprobe_path, "ffprobe", "-version", &dirs).await {
+        s.ffprobe_path = f;
+    }
+    if let Some(f) = seek(&s.ytdlp_path, "yt-dlp", "--version", &dirs).await {
+        s.ytdlp_path = f;
+    }
+    if let Some(f) = seek(&s.whisper_path, "whisper-cli", "--help", &dirs).await {
+        s.whisper_path = f;
+    }
+    before != (s.ffmpeg_path.clone(), s.ffprobe_path.clone(), s.ytdlp_path.clone(), s.whisper_path.clone())
+}
+
+/// Pakai alat dari lokasi yang ditunjuk pengguna: berkas programnya atau foldernya.
+pub async fn locate(s: &mut Settings, id: &str, path: &Path) -> Result<()> {
+    let dir = if path.is_dir() { path } else { path.parent().context("lokasi tidak dikenal")? };
+    let dir = dir.to_string_lossy();
+    match id {
+        "ffmpeg" => {
+            s.ffmpeg_path = seek(&dir, "ffmpeg", "-version", &[]).await.context("FFmpeg yang bisa dijalankan tidak ada di situ")?;
+            let near = Path::new(&s.ffmpeg_path).parent().unwrap_or(Path::new("")).to_path_buf();
+            s.ffprobe_path = seek("", "ffprobe", "-version", &[near]).await.context("ffprobe tidak ada di sebelah FFmpeg. Unduh paket FFmpeg yang lengkap")?;
+        }
+        "ytdlp" => s.ytdlp_path = seek(&dir, "yt-dlp", "--version", &[]).await.context("yt-dlp yang bisa dijalankan tidak ada di situ")?,
+        _ => bail!("lokasi alat ini tidak bisa dipilih"),
+    }
+    Ok(())
+}
+
 pub async fn check(s: &Settings) -> Vec<Tool> {
     let win = cfg!(windows);
     let py = if win { "python" } else { "python3" };
@@ -52,6 +181,7 @@ pub async fn check(s: &Settings) -> Vec<Tool> {
     let model = crate::fx::whisper_model().exists();
     let speech = whisper_engine(s).await;
     let skills = anim::skills_ready(&s.skills_dir).then(|| format!("{} gaya siap", anim::STYLES.len()));
+    let half = ff.is_some() && fp.is_none();
     let mut out = vec![
         t("ffmpeg", "FFmpeg", "Memotong dan memeriksa video", true, ff.filter(|_| fp.is_some()), win, "https://ffmpeg.org/download.html"),
         t("ytdlp", "yt-dlp", "Membaca daftar live, transkrip, dan riset kata kunci", true, yt, true, "https://github.com/yt-dlp/yt-dlp"),
@@ -62,6 +192,9 @@ pub async fn check(s: &Settings) -> Vec<Tool> {
         t("ai", "Claude Code atau Codex", "Menulis naskah animasi. Memakai kuota akunmu sendiri", false, ai.map(|a| a.0.to_string()), false, "https://claude.com/claude-code"),
         t("skills", "Gaya animasi", "Mesin gambar untuk mode Animasi", false, skills, missing.is_empty(), anim::SKILLS_REPO),
     ];
+    if half && let Some(x) = out.iter_mut().find(|x| x.id == "ffmpeg") {
+        x.detail = "FFmpeg ada, tapi ffprobe tidak ketemu. Keduanya ada di paket FFmpeg yang lengkap".into();
+    }
     if let Some(x) = out.iter_mut().find(|x| x.id == "skills" && !x.ok && !missing.is_empty()) {
         x.detail = format!("Pasang dulu {}", missing.join(", "));
     }
@@ -172,11 +305,12 @@ pub async fn install(s: &mut Settings, id: &str) -> Result<()> {
     match id {
         "ytdlp" => s.ytdlp_path = install_ytdlp().await?.to_string_lossy().into_owned(),
         "ffmpeg" => {
-            winget("Gyan.FFmpeg").await?;
-            // PATH proses ini belum berubah setelah pemasangan, jadi pakai pintasan winget langsung.
-            if let Some(links) = dirs::data_local_dir().map(|d| d.join("Microsoft/WinGet/Links")).filter(|d| d.join("ffmpeg.exe").exists()) {
-                s.ffmpeg_path = links.join("ffmpeg.exe").to_string_lossy().into_owned();
-                s.ffprobe_path = links.join("ffprobe.exe").to_string_lossy().into_owned();
+            // Winget melapor gagal kalau FFmpeg sudah terpasang, jadi yang menentukan adalah FFmpeg-nya ketemu atau tidak.
+            let r = winget("Gyan.FFmpeg").await;
+            detect(s).await;
+            if version(&s.ffmpeg_path, "-version").await.is_none() || version(&s.ffprobe_path, "-version").await.is_none() {
+                r?;
+                bail!("FFmpeg terpasang, tapi belum ketemu. Tekan Pilih lokasi");
             }
         }
         "whisper" => install_whisper(s).await?,
@@ -233,4 +367,41 @@ pub async fn start_local_openpost() -> Result<()> {
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
     bail!("OpenPost belum siap setelah tiga menit. Coba klik lagi sebentar lagi.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expands_windows_variables() {
+        let v = |n: &str| (n == "SystemRoot").then(|| r"C:\Windows".to_string());
+        assert_eq!(expand(r"%SystemRoot%\system32;C:\100%;%TIDAK%\x", v), r"C:\Windows\system32;C:\100%;\x");
+    }
+
+    /// FFmpeg yang diekstrak sendiri, dua lapis dan di luar PATH, harus tetap ketemu.
+    #[tokio::test]
+    async fn finds_ffmpeg_unpacked_by_hand() {
+        // Milik Chocolatey di PATH cuma perantara yang tidak bisa disalin; berkas aslinya ada di `lib`.
+        let real = |n: &str| std::iter::once(PathBuf::from(r"C:\ProgramData\chocolatey\lib\ffmpeg\tools\ffmpeg\bin")).chain(path_dirs()).map(|d| d.join(exe(n))).find(|f| f.is_file()).unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("FFmpeg-8/ffmpeg-8-full_build/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for n in ["ffmpeg", "ffprobe"] {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(real(n), bin.join(n)).unwrap();
+            #[cfg(windows)]
+            std::fs::copy(real(n), bin.join(exe(n))).unwrap();
+        }
+        assert!(unpacked(t.path()).contains(&bin));
+        let mut s = Settings { ffmpeg_path: "tidak-ada".into(), ..Default::default() };
+        locate(&mut s, "ffmpeg", t.path()).await.unwrap();
+        assert_eq!(s.ffmpeg_path, bin.join(exe("ffmpeg")).to_string_lossy());
+        assert_eq!(s.ffprobe_path, bin.join(exe("ffprobe")).to_string_lossy());
+        let empty = tempfile::tempdir().unwrap();
+        assert!(locate(&mut s, "ffmpeg", empty.path()).await.is_err());
+        // Lokasi lama yang sudah hilang diganti dengan yang ada di PATH.
+        s.ffmpeg_path = empty.path().join("ffmpeg").to_string_lossy().into_owned();
+        assert!(detect(&mut s).await && version(&s.ffmpeg_path, "-version").await.is_some());
+    }
 }

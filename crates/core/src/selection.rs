@@ -175,7 +175,7 @@ impl SelectionContext<'_> {
                         entry: e.clone(),
                         pool: Pool::Archive,
                         reason: format!(
-                            "Arsip terpopuler {} (giliran kanal #{}, {} tayangan)",
+                            "Arsip terpopuler {} (giliran channel #{}, {} tayangan)",
                             ch.name,
                             turn_rank + 1,
                             e.views.map(|v| v.to_string()).unwrap_or_else(|| "?".into())

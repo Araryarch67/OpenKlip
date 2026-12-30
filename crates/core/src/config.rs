@@ -118,6 +118,10 @@ pub struct Settings {
     /// Menutup jendela hanya menyembunyikannya ke area ikon sistem.
     pub tray: bool,
     pub tray_told: bool,
+    /// Ucapan selamat dan peringatan soal views dan SEO.
+    pub news: bool,
+    /// Gaya teks buatan pengguna: `{id, name, text, props}` seperti template bawaan.
+    pub text_styles: Vec<serde_json::Value>,
     /// Panduan awal sudah selesai.
     pub setup_done: bool,
 }
@@ -177,6 +181,8 @@ impl Default for Settings {
             seo_research_enabled: true,
             tray: true,
             tray_told: false,
+            news: true,
+            text_styles: vec![],
             setup_done: false,
         }
     }
@@ -216,7 +222,7 @@ impl Settings {
         use anyhow::ensure;
         ensure!((5..=1440).contains(&self.schedule_minutes), "jadwal harus 5–1440 menit");
         ensure!((1..=50).contains(&self.max_attempts_per_run), "percobaan per putaran harus 1–50");
-        ensure!((1..=100).contains(&self.entries_per_channel), "entri per kanal harus 1–100");
+        ensure!((1..=100).contains(&self.entries_per_channel), "entri per channel harus 1–100");
         ensure!(
             self.min_content_seconds >= 10.0
                 && self.min_content_seconds < self.max_content_seconds
@@ -229,8 +235,8 @@ impl Settings {
         crate::openpost::parse_base(&self.openpost_url)?;
         let mut ids = std::collections::HashSet::new();
         for c in &self.channels {
-            ensure!(!c.id.is_empty() && ids.insert(&c.id), "ID kanal harus unik");
-            ensure!(c.url.starts_with("https://www.youtube.com/"), "alamat kanal {} harus https://www.youtube.com/…", c.name);
+            ensure!(!c.id.is_empty() && ids.insert(&c.id), "ID channel harus unik");
+            ensure!(c.url.starts_with("https://www.youtube.com/"), "alamat channel {} harus https://www.youtube.com/…", c.name);
         }
         Ok(())
     }

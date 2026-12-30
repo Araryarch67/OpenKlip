@@ -42,23 +42,25 @@ Rectangle {
 
             ColumnLayout {
                 visible: root.ed.panel === "Teks"; spacing: 8; Layout.fillWidth: true
-                Repeater {
-                    model: [
-                        {n: "Judul", p: {text: "Judul di sini", size: 120, y: 0.3, pop: true}, c: "#ffffff", s: 22}, {n: "Teks kuning", p: {text: "Kata penting", size: 100, color: "#ffd60a", pop: true}, c: "#ffd60a", s: 20},
-                        {n: "Label merah", p: {text: "BREAKING", size: 74, style: {boxed: "#d62828", anim: "slide"}}, c: "#ffffff", s: 16, b: "#d62828"}, {n: "Label putih", p: {text: "Tahukah kamu", size: 70, color: "#14100d", style: {boxed: "#ffffff", anim: "fade"}}, c: "#14100d", s: 16, b: "#ffffff"},
-                        {n: "Typewriter", p: {text: "Muncul satu per satu", size: 80, style: {anim: "type"}}, c: "#ffffff", s: 16}, {n: "Karaoke", p: {text: "kata demi kata menyala", size: 84, style: {anim: "karaoke"}}, c: "#ffd60a", s: 16},
-                        {n: "Countdown", p: {text: "", size: 130, style: {timer: "down"}}, c: "#ffffff", s: 20}, {n: "Stopwatch", p: {text: "", size: 100, style: {timer: "up"}}, c: "#ffffff", s: 18}]
-                    delegate: AbstractButton {
-                        id: tb
-                        required property var modelData
-                        Layout.fillWidth: true; implicitHeight: 52; hoverEnabled: true
-                        Accessible.name: modelData.n
-                        onClicked: root.ed.teksBaru(modelData.p)
-                        background: Rectangle { radius: 8; color: tb.hovered ? Theme.hover : Theme.bg; border.color: tb.visualFocus ? Theme.accent : Theme.line }
-                        Rectangle { anchors { fill: tt; margins: -6 } visible: !!tb.modelData.b; color: tb.modelData.b || "transparent" }
-                        Text { id: tt; anchors.centerIn: parent; text: tb.modelData.n; color: tb.modelData.c; font { pixelSize: tb.modelData.s; weight: Font.Bold } }
-                    }
+                component Contoh: AbstractButton {
+                    id: tb
+                    required property var modelData
+                    readonly property var p: modelData.props
+                    readonly property var g: p.style || ({})
+                    Layout.fillWidth: true; implicitHeight: 52; hoverEnabled: true
+                    Accessible.name: modelData.name
+                    onClicked: root.ed.teksTemplate(modelData.id)
+                    background: Rectangle { radius: 8; color: tb.hovered ? Theme.hover : Theme.bg; border.color: tb.visualFocus ? Theme.accent : Theme.line }
+                    Rectangle { anchors { fill: tt; margins: -6 } visible: !!tb.g.boxed; color: tb.g.boxed || "transparent"; radius: (tb.g.round || 0) / 100 * height / 2 }
+                    Text { id: tt; anchors.centerIn: parent; width: Math.min(implicitWidth, parent.width - 24); elide: Text.ElideRight; text: tb.modelData.name; color: tb.p.color; style: tb.g.glow ? Text.Outline : Text.Normal; styleColor: tb.g.glow_color || "transparent"; font { family: tb.g.font || "Inter"; pixelSize: 19; weight: tb.g.font === "Bangers" ? Font.Normal : Font.Bold } }
                 }
+                Txt { visible: punya.count > 0; text: "Template kamu"; dim: true; font.pixelSize: 13 }
+                Repeater { id: punya; model: Store.settings.text_styles || []
+                    delegate: RowLayout { id: pn; required property var modelData; Layout.fillWidth: true; spacing: 6
+                        Contoh { modelData: pn.modelData }
+                        Btn { flat2: true; ikon: "hapus"; tip: "Hapus template"; onClicked: Store.call("editor.delete_text_style", {template: pn.modelData.id}) } } }
+                Txt { visible: punya.count > 0; text: "Bawaan"; dim: true; font.pixelSize: 13 }
+                Repeater { model: Store.catalog.text_templates; delegate: Contoh {} }
             }
 
             ColumnLayout {
@@ -71,21 +73,43 @@ Rectangle {
                     visible: root.takarir.length > 0; Layout.fillWidth: true; spacing: 8
                     Txt { text: "Gaya semua subtitle"; dim: true; font.pixelSize: 13; Layout.topMargin: 6 }
                     Flow { Layout.fillWidth: true; spacing: 6
-                        Btn { text: "Polos"; onClicked: root.gayaTakarir({color: "#ffffff", outline: true, pop: false, style: {anim: "", boxed: ""}}) }
-                        Btn { text: "Kuning"; onClicked: root.gayaTakarir({color: "#ffd60a", outline: true, pop: true, style: {anim: "", boxed: ""}}) }
+                        Btn { text: "Polos"; onClicked: root.gayaTakarir({color: "#ffffff", outline: true, pop: false, style: {anim: "", boxed: "", font: ""}}) }
                         Btn { text: "Kinetik"; onClicked: root.gayaTakarir({color: "#ffffff", outline: true, pop: false, style: {anim: "kinetik", font: "Bangers", boxed: ""}}) }
                         Btn { text: "Karaoke"; onClicked: root.gayaTakarir({color: "#ffffff", outline: true, pop: false, style: {anim: "karaoke", boxed: ""}}) }
-                        Btn { text: "Kotak"; onClicked: root.gayaTakarir({color: "#ffffff", outline: false, pop: false, style: {anim: "", boxed: "#14100d"}}) } }
+                        Btn { text: "Kotak"; onClicked: root.gayaTakarir({color: "#ffffff", outline: false, pop: false, style: {anim: "", boxed: "#14100d"}}) }
+                        Btn { readonly property bool ada: root.takarir.some(t => t.style.accent && t.style.accent.length); text: "Sorot kata penting"; on: ada; onClicked: root.ed.aksi("editor.keywords", {on: !ada}) } }
+                    Pilih { Layout.fillWidth: true; value: "-"; opsi: [{id: "-", name: "Pakai template teks"}].concat(Store.catalog.text_templates.filter(x => !x.props.style || !x.props.style.timer), Store.settings.text_styles || []); onDipilih: i => { if (i !== "-") root.ed.aksi("editor.text_style", {template: i}); Qt.callLater(sync) } }
                     Geser { label: "Ukuran"; from: 30; to: 160; value: root.takarir[0] ? root.takarir[0].size : 78; onDipasang: v => root.gayaTakarir({size: v}) }
                     Geser { label: "Posisi"; from: 5; to: 95; value: root.takarir[0] ? Math.round(root.takarir[0].y * 100) : 78; satuan: "%"; onDipasang: v => root.gayaTakarir({y: v / 100}) }
-                    Txt { text: "Transkrip"; dim: true; font.pixelSize: 13; Layout.topMargin: 6 }
+                    Txt { text: "Dua bahasa"; dim: true; font.pixelSize: 13; Layout.topMargin: 6 }
+                    Flow { Layout.fillWidth: true; spacing: 6
+                        Btn { text: "Terjemahkan"; ikon: "kilau"; enabled: !Store.preparing; tip: "Memakai akun Claude atau Codex kamu"; onClicked: root.ed.aksi("editor.translate", {lang: bhs.text || "Inggris"}) }
+                        Btn { text: "Impor terjemahan"; onClicked: { root.berkas.jenis = "teks"; root.berkas.guna = "srt2"; root.berkas.open() } } }
+                    Isian { id: bhs; placeholder: "Bahasa tujuan, misalnya Inggris" }
+                    Txt { text: "Edit lewat transkrip"; dim: true; font.pixelSize: 13; Layout.topMargin: 6 }
+                    Txt { text: "Buang satu baris di sini, dan bagian videonya ikut terpotong. Klik jam untuk membuang kata tertentu."; dim: true; font.pixelSize: 12; Layout.fillWidth: true }
+                    Flow { Layout.fillWidth: true; spacing: 6
+                        Btn { text: "Buang ehm dan hmm"; ikon: "gunting"; enabled: !Store.preparing; onClicked: root.ed.aksi("editor.fillers") } }
                     Repeater {
-                        model: root.takarir
-                        delegate: RowLayout {
-                            required property var modelData
-                            Layout.fillWidth: true; spacing: 6
-                            Btn { flat2: true; text: Theme.jam(modelData.start); onClicked: { root.ed.sel = modelData.id; root.ed.lompat(modelData.start + 0.02) } }
-                            Isian { text: modelData.text; onSelesai: t => { if (t !== modelData.text) root.ed.set(modelData.id, {text: t}) } }
+                        model: root.takarir.length
+                        delegate: ColumnLayout {
+                            id: br
+                            required property int index
+                            readonly property var m: root.takarir[index] || ({id: 0, start: 0, text: "", style: {}})
+                            readonly property bool pilih: root.ed.sel === m.id
+                            property var kata: []
+                            onPilihChanged: kata = []
+                            onMChanged: kata = []
+                            Layout.fillWidth: true; spacing: 4
+                            RowLayout { Layout.fillWidth: true; spacing: 6
+                                Btn { flat2: true; on: br.pilih; text: Theme.jam(br.m.start); onClicked: { root.ed.sel = br.m.id; root.ed.lompat(br.m.start + 0.02) } }
+                                Isian { text: br.m.text; onSelesai: t => { if (t !== br.m.text) root.ed.set(br.m.id, {text: t}) } }
+                                Btn { flat2: true; ikon: "hapus"; tip: "Buang baris ini dan videonya"; onClicked: root.ed.aksi("editor.cut_text", {ids: [br.m.id]}) } }
+                            Isian { visible: !!br.m.style.second; text: br.m.style.second || ""; onSelesai: t => { if (t !== br.m.style.second) root.ed.set(br.m.id, {style: {second: t}}) } }
+                            Flow { visible: br.pilih; Layout.fillWidth: true; spacing: 4
+                                Repeater { model: br.pilih ? br.m.text.split(/\s+/).filter(x => x) : []
+                                    delegate: Btn { required property string modelData; required property int index; text: modelData; on: br.kata.includes(index); onClicked: br.kata = on ? br.kata.filter(i => i !== index) : br.kata.concat([index]) } }
+                                Btn { visible: br.kata.length > 0; primary: true; ikon: "gunting"; text: "Buang " + br.kata.length + " kata"; onClicked: root.ed.aksi("editor.cut_words", {id: br.m.id, words: br.kata}) } }
                         }
                     }
                 }

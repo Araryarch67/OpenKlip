@@ -26,10 +26,16 @@ Button {
         border.width: root.visualFocus ? 2 : root.primary || root.flat2 ? 0 : 1
         border.color: root.visualFocus ? Theme.accent : root.on ? Theme.accent : Theme.line
     }
-    contentItem: Row {
+    contentItem: Item {
+      implicitWidth: baris.implicitWidth; implicitHeight: baris.implicitHeight
+      Row {
+        id: baris
+        // Tombol yang dilebarkan menaruh tulisannya di tengah; yang datar dipakai sebagai daftar, jadi tetap rata kiri.
+        x: root.flat2 ? 0 : Math.max(0, (parent.width - width) / 2); y: (parent.height - height) / 2
         spacing: 7
         Ikon { visible: root.ikon; name: root.ikon; color: root.fg; size: 17; anchors.verticalCenter: parent.verticalCenter }
         Text { visible: root.text; text: root.text; color: root.fg; font: root.font; anchors.verticalCenter: parent.verticalCenter }
+      }
     }
     HoverHandler { cursorShape: Qt.PointingHandCursor }
     Accessible.name: text || tip

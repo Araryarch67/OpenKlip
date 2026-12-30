@@ -166,13 +166,38 @@ pub struct TextStyle {
     pub timer: String,
     /// Bagian dari takarir, supaya gayanya bisa diubah sekaligus.
     pub caption: bool,
+    /// Tebal garis tepi, persen dari ukuran teks; dipakai saat `outline` menyala.
+    pub stroke: f64,
+    pub stroke_color: String,
+    /// Jarak bayangan, persen dari ukuran teks; 0 = tanpa bayangan.
+    pub shadow: f64,
+    pub shadow_blur: f64,
+    pub shadow_color: String,
+    pub glow: f64,
+    pub glow_color: String,
+    /// Warna ujung kanan gradasi; kosong = satu warna.
+    pub color2: String,
+    /// Jarak antarhuruf, persen dari ukuran teks.
+    pub spacing: f64,
+    /// Pengali jarak antarbaris.
+    pub line: f64,
+    /// Lengkungan, -100 sampai 100; positif = melengkung ke atas.
+    pub curve: f64,
+    /// Kebulatan sudut kotak latar, 0-100.
+    pub round: f64,
+    pub accent_color: String,
+    /// Baris bahasa kedua di bawah teks utama.
+    pub second: String,
+    pub second_color: String,
 }
 
 impl Default for TextStyle {
     fn default() -> Self {
         TextStyle {
             x: 0.5, font: String::new(), italic: false, boxed: String::new(), rotation: 0.0, anim: String::new(), times: vec![], accent: vec![], fade_out: false,
-            timer: String::new(), caption: false,
+            timer: String::new(), caption: false, stroke: 7.0, stroke_color: String::new(), shadow: 0.0, shadow_blur: 30.0, shadow_color: "#000000".into(),
+            glow: 0.0, glow_color: "#ff8745".into(), color2: String::new(), spacing: 0.0, line: 1.0, curve: 0.0, round: 0.0, accent_color: "#ff1f1f".into(),
+            second: String::new(), second_color: String::new(),
         }
     }
 }
@@ -862,9 +887,22 @@ impl Doc {
                 n.x = n.x.clamp(0.0, 1.0);
                 n.rotation = n.rotation.clamp(-180.0, 180.0);
                 n.font.retain(|c| c.is_alphanumeric() || c == ' ' || c == '-');
-                if !n.boxed.is_empty() {
-                    n.boxed = color(&n.boxed)?;
+                for c in [&mut n.boxed, &mut n.stroke_color, &mut n.color2, &mut n.second_color] {
+                    if !c.is_empty() {
+                        *c = color(c)?;
+                    }
                 }
+                for c in [&mut n.shadow_color, &mut n.glow_color, &mut n.accent_color] {
+                    *c = color(c)?;
+                }
+                if !n.anim.is_empty() && !crate::letters::ANIMS.iter().any(|a| a.0 == n.anim) {
+                    bail!("animasi teks '{}' tidak dikenal", n.anim);
+                }
+                n.stroke = n.stroke.clamp(0.0, 30.0);
+                (n.shadow, n.shadow_blur) = (n.shadow.clamp(0.0, 40.0), n.shadow_blur.clamp(0.0, 100.0));
+                (n.glow, n.round) = (n.glow.clamp(0.0, 100.0), n.round.clamp(0.0, 100.0));
+                (n.spacing, n.line, n.curve) = (n.spacing.clamp(-10.0, 100.0), n.line.clamp(0.5, 3.0), n.curve.clamp(-100.0, 100.0));
+                n.second = n.second.chars().take(300).collect();
                 t.style = n;
             }
         }

@@ -171,7 +171,7 @@ CREATE TABLE designs (
     updated_at TEXT NOT NULL
 );
 "#,
-    // Catatan rinci alur kerja. `cycle`: r<putaran> atau k<klip> untuk klip tanpa putaran.
+    // Catatan rinci automation. `cycle`: r<putaran> atau k<klip> untuk klip tanpa putaran.
     r#"
 CREATE TABLE flow (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -199,6 +199,20 @@ CREATE TABLE ideas (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, up
 CREATE TABLE library (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, created_at TEXT NOT NULL);
 -- Diminta langsung oleh pengguna, jadi tetap dikirim walau posting otomatis mati.
 ALTER TABLE publications ADD COLUMN by_user INTEGER NOT NULL DEFAULT 0;
+"#,
+    // Kabar views dan SEO. `key` menjaga satu kejadian hanya dikabarkan sekali.
+    r#"
+CREATE TABLE news (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key TEXT NOT NULL UNIQUE,
+    at TEXT NOT NULL,
+    good INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    tip TEXT NOT NULL DEFAULT '',
+    clip_id INTEGER REFERENCES clips(id),
+    seen INTEGER NOT NULL DEFAULT 0
+);
 "#,
 ];
 
@@ -471,7 +485,7 @@ impl Db {
         self.run_event(run_id, status, reason)
     }
 
-    /// Catat satu baris alur kerja. `level`: mulai, info, ok, salah.
+    /// Catat satu baris automation. `level`: mulai, info, ok, salah.
     pub fn flow(&self, cycle: &str, step: &str, level: &str, message: &str) -> Result<()> {
         self.conn.execute("INSERT INTO flow(cycle,at,step,level,message) VALUES(?1,?2,?3,?4,?5)", params![cycle, now(), step, level, message])?;
         // Cukup untuk ratusan putaran terakhir.
@@ -751,6 +765,7 @@ impl Db {
     }
 
     pub fn set_clip_seo(&self, id: i64, report: &crate::seo::Report) -> Result<()> {
+        crate::news::seo(self, id, report)?;
         self.conn.execute("UPDATE clips SET seo_json=?2 WHERE id=?1", params![id, serde_json::to_string(report)?])?;
         Ok(())
     }
@@ -849,12 +864,12 @@ impl Db {
 
     pub fn metric_rows(&self) -> Result<Vec<crate::analytics::MetricRow>> {
         let mut st = self.conn.prepare(
-            "SELECT p.platform, COALESCE(c.channel_id,''), p.confirmed_at, m.captured_at, m.views, m.likes, m.comments, m.shares, m.watch_time_s
+            "SELECT p.platform, COALESCE(c.channel_id,''), p.confirmed_at, m.captured_at, m.views, m.likes, m.comments, m.shares, m.watch_time_s, p.id
              FROM metrics m JOIN publications p ON p.id=m.publication_id JOIN clips c ON c.id=p.clip_id WHERE p.confirmed_at IS NOT NULL",
         )?;
         let rows = st.query_map([], |r| {
             Ok(crate::analytics::MetricRow {
-                platform: r.get(0)?, channel_id: r.get(1)?, published_at: r.get(2)?,
+                publication_id: r.get(9)?, platform: r.get(0)?, channel_id: r.get(1)?, published_at: r.get(2)?,
                 sample: crate::analytics::MetricSample {
                     captured_at: r.get(3)?, views: r.get(4)?, likes: r.get(5)?, comments: r.get(6)?, shares: r.get(7)?, watch_time_s: r.get(8)?,
                 },
@@ -874,7 +889,7 @@ impl Db {
             "INSERT INTO metrics(publication_id,captured_at,views,likes,comments,shares,watch_time_s) VALUES(?1,?2,?3,?4,?5,?6,?7)",
             params![pub_id, m.captured_at, m.views, m.likes, m.comments, m.shares, m.watch_time_s],
         )?;
-        Ok(())
+        crate::news::views(self, pub_id)
     }
 }
 

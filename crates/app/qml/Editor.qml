@@ -38,7 +38,7 @@ FocusScope {
     readonly property var klipVideo: item && item.jenis === "video" ? item.m : klipDiJarum
     focus: visible
 
-    function terima(r) { if (!r || !r.doc) return; doc = r.doc; durasi = r.duration; bisaUrung = r.undo; bisaUlang = r.redo; if (!judul.activeFocus) judul.text = r.title || judul.text; salinan = r.clipboard || 0; rev++; if (t > durasi) t = durasi
+    function terima(r) { if (!r || !r.doc) return; huruf = r.letters || ({}); doc = r.doc; durasi = r.duration; bisaUrung = r.undo; bisaUlang = r.redo; if (!judul.activeFocus) judul.text = r.title || judul.text; salinan = r.clipboard || 0; rev++; if (t > durasi) t = durasi
         const ada = semua(), p = pilih.filter(i => ada.includes(i)); if (p.length !== pilih.length) pilih = p; if (sel && !ada.includes(sel)) sel = p[0] || 0 }
     function semua() { const o = []; for (const l of [doc.video, doc.overlay, doc.audio, doc.text]) for (const x of l) o.push(x.id); return o }
     function jenisDari(id) { for (const j of ["video", "overlay", "audio", "text"]) if (doc[j].some(x => x.id === id)) return j; return "" }
@@ -99,6 +99,8 @@ FocusScope {
     function tambah(p) { if (!media.includes(p)) media = [p].concat(media); aksi("editor.add", {path: p, t: t}) }
     function tambahDi(p, w) { if (!media.includes(p)) media = [p].concat(media); aksi("editor.add", {path: p, t: w}) }
     function pilihMedia() { fd.jenis = "media"; fd.guna = "media"; fd.open() }
+    property var huruf: ({})
+    function teksTemplate(id) { const lama = doc.text.map(x => x.id); aksi("editor.text", {t: t, template: id}); const b = doc.text.find(x => !lama.includes(x.id)); if (b) sel = b.id }
     function teksBaru(p) { const lama = doc.text.map(x => x.id); aksi("editor.text", {t: t}); const b = doc.text.find(x => !lama.includes(x.id)); if (b) { sel = b.id; if (p) set(b.id, p) } }
     function hapus(rapat) { if (pilih.length) aksi("editor.delete", rapat === undefined ? {ids: pilih} : {ids: pilih, ripple: rapat}) }
     function salin() { if (pilih.length) { const r = aksi("editor.copy", {ids: pilih}); if (r) Store.toast = {kind: "ok", text: salinan + " klip disalin"} } }
@@ -161,7 +163,7 @@ FocusScope {
     DropArea { anchors.fill: parent; keys: ["text/uri-list"]; onDropped: d => { for (const u of d.urls) root.tambah(Store.call("file.path", {path: u.toString()})) } }
     PilihBerkas {
         id: fd; property string guna; fileMode: guna === "media" ? FileDialog.OpenFiles : FileDialog.OpenFile
-        onDipilih: p => { if (guna === "lapis") root.aksi("editor.overlay", {path: p, t: root.t}); else if (guna === "srt") root.aksi("editor.captions", {path: p}); else if (guna === "ganti") root.aksi("editor.replace", {id: root.sel, path: p}); else if (guna === "lut") root.setFx(root.klipVideo.id, {lut: p}); else root.tambah(p) }
+        onDipilih: p => { if (guna === "lapis") root.aksi("editor.overlay", {path: p, t: root.t}); else if (guna === "srt") root.aksi("editor.captions", {path: p}); else if (guna === "srt2") root.aksi("editor.captions", {path: p, second: true}); else if (guna === "ganti") root.aksi("editor.replace", {id: root.sel, path: p}); else if (guna === "lut") root.setFx(root.klipVideo.id, {lut: p}); else root.tambah(p) }
     }
 
     component Menu2: Menu {
@@ -187,7 +189,7 @@ FocusScope {
             RowLayout {
                 anchors { fill: parent; leftMargin: 8; rightMargin: 10 }
                 spacing: 4
-                Btn { flat2: true; ikon: "kiri"; tip: "Kembali"; onClicked: Store.page = "Klip" }
+                Btn { flat2: true; ikon: "kiri"; tip: "Kembali"; onClicked: Store.page = Store.asal }
                 TextField {
                     id: judul
                     Layout.preferredWidth: 210; placeholderText: "Judul video"; placeholderTextColor: Theme.faint; color: Theme.text; font.pixelSize: 15; font.weight: Font.DemiBold; selectByMouse: true
@@ -247,6 +249,24 @@ FocusScope {
                         Action { text: "Video MP4 ke halaman Klip"; onTriggered: root.keluar("") }
                         Action { text: "GIF"; onTriggered: root.keluar("gif") }
                         Action { text: "Audio saja MP3"; onTriggered: root.keluar("mp3") } } }
+            }
+        }
+        // Yang paling sering dipakai, dengan nama. Petunjuknya mengikuti keadaan.
+        Rectangle {
+            Layout.fillWidth: true; Layout.preferredHeight: 56; color: Theme.panel
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.line }
+            RowLayout {
+                anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
+                spacing: 8
+                Rectangle { implicitWidth: 28; implicitHeight: 28; radius: 14; color: Theme.accent; Text { anchors.centerIn: parent; text: root.durasi <= 0 ? "1" : !root.sel ? "2" : "3"; color: "#1a0d05"; font.pixelSize: 15; font.weight: Font.Bold } }
+                Txt { font.pixelSize: 15; Layout.fillWidth: true; wrapMode: Text.NoWrap; elide: Text.ElideRight
+                    text: root.durasi <= 0 ? "Tambahkan videomu dulu" : !root.sel ? "Klik potongan video di timeline bawah" : "Potong, hapus, atau beri teks. Kalau sudah, pencet Ekspor" }
+                Btn { visible: root.durasi <= 0; text: "Tambah video"; ikon: "unggah"; primary: true; font.pixelSize: 15; padding: 10; onClicked: root.pilihMedia() }
+                Btn { visible: root.durasi > 0; text: "Potong di sini"; ikon: "gunting"; font.pixelSize: 14; tip: "Membelah video di posisi garis (S)"; onClicked: root.belah() }
+                Btn { visible: root.durasi > 0; text: "Hapus"; ikon: "hapus"; font.pixelSize: 14; enabled: root.sel > 0; tip: "Menghapus potongan yang dipilih (Delete)"; onClicked: root.hapus() }
+                Btn { visible: root.durasi > 0; text: "Tambah teks"; ikon: "teks"; font.pixelSize: 14; onClicked: root.panel = "Teks" }
+                Btn { visible: root.durasi > 0; text: "Buang bagian hening"; ikon: "suara"; font.pixelSize: 14; enabled: !!root.klipVideo; onClicked: root.aksi("editor.silence", {id: root.klipVideo.id}) }
+                Btn { visible: root.durasi > 0; text: "Batalkan"; ikon: "urung"; font.pixelSize: 14; enabled: root.bisaUrung; onClicked: root.aksi("editor.undo") }
             }
         }
         SplitView {
