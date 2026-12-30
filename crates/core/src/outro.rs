@@ -259,9 +259,13 @@ async fn background(settings: &Settings, st: &Style, o: &Outro<'_>, chip: bool, 
             format!("{dark}[d];{arc},rotate=a='-1.2+4.2*t+2*(1-exp(-4*t))':c=black@0[ar];{input},{},{},format=rgba[ca];{}[cm];[ca][cm]alphamerge,fade=t=in:st=0:d=0.2:alpha=1[c];\
 [d][ar]overlay=x='(W-w)/2':y='{CARD_Y}-h/2'[b];[b][c]overlay=x='(W-w)/2':y='{rise}':eval=frame", crop(f, f), push(f, f, 0.1), mask(f, f, f / 2))
         }
-        "aurora" => format!(
-            "gradients=s=270x480:r=30:n=4:c0=0x0b1b3a:c1=0x3a2a9e:c2=0x0f7f86:c3=0x1a1140:x0=20:y0=40:x1=250:y1=440:speed=0.045:type=linear,boxblur=18:2,scale=1080:1920:flags=bicubic,setsar=1[r];{};{place}",
-            card(&format!("{input},"), 56)),
+        "aurora" => {
+            // Dihitung sendiri di ukuran kecil: filter `gradients` belum lengkap di FFmpeg 4 dan macet di FFmpeg 6.
+            let at = "clip(0.5+((X/W-0.5)*cos(0.9+1.35*T)*0.56+(Y/H-0.5)*sin(0.9+1.35*T))/1.1,0,1)*3";
+            let mix = |c: [u32; 4]| (0..4).map(|i| format!("{}*max(1-abs({at}-{i}),0)", c[i])).collect::<Vec<_>>().join("+");
+            format!("nullsrc=s=54x96:r=30,format=gbrp,geq=r='{}':g='{}':b='{}',scale=1080:1920:flags=bicubic,setsar=1[r];{};{place}",
+                mix([11, 58, 15, 26]), mix([27, 42, 127, 17]), mix([58, 158, 134, 64]), card(&format!("{input},"), 56))
+        }
         _ => format!("{input},split[p0][p1];[p0]{},{soft},setsar=1[r];{};{place}", crop(540, 540), card("[p1]", 56)),
     };
     let chip = if chip {
