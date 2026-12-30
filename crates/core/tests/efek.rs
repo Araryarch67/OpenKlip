@@ -134,8 +134,13 @@ async fn finds_scenes_and_silence() {
 }
 
 fn pixel(p: &Path, t: f64, x: u32, y: u32) -> [u8; 3] {
+    pixel_as(p, t, x, y, "")
+}
+
+/// `matrix` memaksa cara membaca warnanya; FFmpeg 6 memakai bt601 walaupun videonya bertanda bt709.
+fn pixel_as(p: &Path, t: f64, x: u32, y: u32, matrix: &str) -> [u8; 3] {
     let o = Command::new("ffmpeg").args(["-v", "error", "-ss", &t.to_string(), "-i"]).arg(p)
-        .args(["-frames:v", "1", "-vf", &format!("crop=2:2:{x}:{y},scale=1:1"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap();
+        .args(["-frames:v", "1", "-vf", &format!("crop=2:2:{x}:{y},scale=1:1{matrix}"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap();
     o.stdout[..3].try_into().unwrap()
 }
 
@@ -505,6 +510,7 @@ async fn mix_follows_pan_pitch_volume_tracks_and_speed() {
 async fn grading_matches_the_preview_table_and_stays_in_place() {
     use openklip_core::grade::{Grade, Second};
     use openklip_core::motion::Cut;
+    let pixel = |p: &Path, t: f64, x: u32, y: u32| pixel_as(p, t, x, y, ":in_color_matrix=bt709");
     let dir = tempfile::tempdir().unwrap();
     let (s, _) = setup(dir.path());
     let src = dir.path().join("warna.mp4").to_string_lossy().into_owned();
