@@ -1,0 +1,42 @@
+# Push tag seperti `v0.1.0` untuk membangun, menguji, lalu menerbitkan rilisnya.
+name: Rilis
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  versi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag harus sama dengan versi aplikasi
+        run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+  windows:
+    needs: versi
+    uses: ./.github/workflows/windows.yml
+  linux:
+    needs: versi
+    uses: ./.github/workflows/linux.yml
+  terbit:
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: unduhan
+      - name: Terbitkan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir berkas
+          cp unduhan/OpenKlip-Setup/OpenKlip-Setup.exe unduhan/OpenKlip-Linux/OpenKlip-x86_64.AppImage unduhan/OpenKlip-Linux/OpenKlip-amd64.deb berkas/
+          mv unduhan/OpenKlip-Windows unduhan/OpenKlip
+          (cd unduhan && zip -qr ../berkas/OpenKlip-Windows-portable.zip OpenKlip)
+          (cd berkas && sha256sum * > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt .)
+          catatan="packaging/catatan/$GITHUB_REF_NAME.md"
+          if [ -f "$catatan" ]; then isi=(--notes-file "$catatan"); else isi=(--generate-notes); fi
+          gh release create "$GITHUB_REF_NAME" berkas/* --verify-tag --title "OpenKlip $GITHUB_REF_NAME" "${isi[@]}"
