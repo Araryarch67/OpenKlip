@@ -41,7 +41,7 @@ jobs:
           $log = Get-Content cek.log -Raw
           echo $log
           if ($log -notmatch "CEK SELESAI 1 1") { exit 1 }
-          if ($log -match "qrc:.*(Error|is not|Unable|unavailable|Cannot)|is not installed") { exit 1 }
+          if ($log -match "qrc:.*(Error|is not|Unable|unavailable|Cannot)|is not installed|Not available") { exit 1 }
       - uses: actions/upload-artifact@v4
         with:
           name: OpenKlip-Windows
