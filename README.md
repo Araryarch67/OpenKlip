@@ -9,7 +9,7 @@ Unduh dari [halaman rilis](https://github.com/Araryarch67/OpenKlip/releases):
 - **Windows 10 atau 11:** ekstrak `OpenKlip-Windows.zip`, lalu buka `openklip.exe`. Aplikasinya belum bertanda tangan, jadi Windows mungkin menampilkan peringatan SmartScreen.
 - **Linux:** izinkan `OpenKlip-x86_64.AppImage` dijalankan (klik kanan › Properti), lalu buka.
 
-FFmpeg, yt-dlp, dan alat lain bisa dipasang dari dalam aplikasi.
+Di Windows, FFmpeg, yt-dlp, dan alat lain bisa dipasang dari dalam aplikasi. Di Linux, pasang FFmpeg lewat pengelola paketmu dulu, misalnya `sudo apt install ffmpeg`; yt-dlp tetap bisa dipasang dari aplikasi.
 
 ## Mulai
 

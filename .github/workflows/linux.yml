@@ -6,6 +6,13 @@ on:
 permissions:
   contents: read
 jobs:
+  # Render sungguhan dengan FFmpeg bawaan Ubuntu, yang lebih tua daripada versi pengembangan.
+  render:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg libdbus-1-dev fonts-noto-color-emoji
+      - run: cargo test -p openklip-core --lib --test efek --test posting
   build:
     runs-on: ubuntu-22.04
     steps:

@@ -928,7 +928,8 @@ async fn condense(settings: &Settings, mut doc: Doc, work: &Path) -> Result<Doc>
         fc += &format!("anullsrc=r=48000:cl=stereo,atrim=0:{total:.4}[sil];{cat}concat=n={}:v=1:a=0[vo];{mix}amix=inputs={}:normalize=0:duration=first[ao]", group.len(), n_mix + 1);
         let name = format!("bagian{n}.mkv");
         std::fs::write(work.join("bagian.txt"), &fc)?;
-        c.current_dir(work).args(["-/filter_complex", "bagian.txt", "-map", "[vo]", "-map", "[ao]", "-r", &FPS.to_string(), "-t", &format!("{total:.4}")])
+        let flag = proc::filter_file(&settings.ffmpeg_path).await;
+        c.current_dir(work).args([flag, "bagian.txt", "-map", "[vo]", "-map", "[ao]", "-r", &FPS.to_string(), "-t", &format!("{total:.4}")])
             .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "15", "-c:a", "pcm_s16le"]).arg(&name);
         proc::run(c, Duration::from_secs(3600), "FFmpeg menyatukan potongan").await?;
         let src = std::path::absolute(work.join(name))?.to_string_lossy().into_owned();
@@ -1030,7 +1031,8 @@ async fn render_ffmpeg(settings: &Settings, doc: &Doc, watermark: Option<&Path>,
     fc += &format!("[{cur}]ass=klip.ass:fontsdir=font,format=yuv420p[vf]");
     // Banyak lapisan bisa melewati batas panjang perintah Windows, jadi filter ditulis ke berkas.
     std::fs::write(work.join("filter.txt"), &fc)?;
-    c.args(["-/filter_complex", "filter.txt", "-map", "[vf]", "-map", "[ao]", "-r", &FPS.to_string(), "-t", &format!("{total:.4}")])
+    let flag = proc::filter_file(&settings.ffmpeg_path).await;
+    c.args([flag, "filter.txt", "-map", "[vf]", "-map", "[ao]", "-r", &FPS.to_string(), "-t", &format!("{total:.4}")])
         .args(["-c:v", "libx264", "-preset", "medium", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
         .arg(std::path::absolute(output)?);
     proc::run(c, Duration::from_secs(3600), "FFmpeg render").await?;

@@ -442,7 +442,8 @@ pub async fn bake(settings: &Settings, v: &VideoItem, size: (u32, u32)) -> Resul
     // Kurva banyak titik bisa melewati batas panjang perintah Windows.
     let script = out.with_extension("filter.txt");
     std::fs::write(&script, &fc)?;
-    c.arg("-/filter_complex").arg(&script).args(["-map", "[v]"]);
+    let flag = proc::filter_file(&settings.ffmpeg_path).await;
+    c.arg(flag).arg(&script).args(["-map", "[v]"]);
     if v.has_audio {
         c.args(["-map", "0:a:0", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]);
     }

@@ -505,7 +505,8 @@ pub async fn bake(settings: &Settings, v: &VideoItem) -> Result<PathBuf> {
         fc += &format!(";[0:a]aresample=48000,{tempo},{},apad,atrim=0:{:.4}[a]", v.fx.audio().chain(v.dur), v.dur);
     }
     std::fs::write(tmp.0.join("filter.txt"), &fc)?;
-    c.args(["-/filter_complex", "filter.txt", "-map", "[v]"]);
+    let flag = proc::filter_file(&settings.ffmpeg_path).await;
+    c.args([flag, "filter.txt", "-map", "[v]"]);
     if v.has_audio {
         c.args(["-map", "[a]"]);
     }

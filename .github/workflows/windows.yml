@@ -16,7 +16,8 @@ jobs:
           arch: win64_msvc2022_64
           modules: qtmultimedia qtimageformats qtshadertools
           cache: true
-      - run: cargo test -p openklip-core --lib
+      - run: choco install ffmpeg -y --no-progress
+      - run: cargo test -p openklip-core --lib --test efek --test posting
       - run: cargo build --release
       - name: Kumpulkan berkas
         run: |

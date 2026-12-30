@@ -1,7 +1,9 @@
 //! Proses anak (FFmpeg, yt-dlp, VoxCPM2, perencana, renderer EtaKlip) dengan batas waktu.
 
 use anyhow::{Result, anyhow, bail};
+use std::collections::BTreeMap;
 use std::process::Output;
+use std::sync::Mutex;
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -16,6 +18,30 @@ pub fn cmd(program: &str) -> Command {
     c.kill_on_drop(true);
     c.stdin(std::process::Stdio::null());
     c
+}
+
+/// Opsi untuk membaca filter dari berkas. Namanya berganti di FFmpeg 7, dan banyak Linux masih memakai versi sebelumnya.
+pub async fn filter_file(ffmpeg: &str) -> &'static str {
+    static KNOWN: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+    let seen = KNOWN.lock().unwrap().get(ffmpeg).copied();
+    let old = match seen {
+        Some(x) => x,
+        None => {
+            let mut c = cmd(ffmpeg);
+            c.arg("-version");
+            let Ok(o) = run(c, Duration::from_secs(20), "ffmpeg").await else { return "-/filter_complex" };
+            let x = major(&String::from_utf8_lossy(&o.stdout)).is_some_and(|m| m < 7);
+            KNOWN.lock().unwrap().insert(ffmpeg.into(), x);
+            x
+        }
+    };
+    if old { "-filter_complex_script" } else { "-/filter_complex" }
+}
+
+/// Versi utama dari "ffmpeg version 6.1.1-3ubuntu5 …"; bangunan harian ("N-117…") dianggap terbaru.
+fn major(out: &str) -> Option<u32> {
+    let v = out.split_whitespace().nth(2)?.trim_start_matches('n');
+    v.split('.').next()?.parse().ok()
 }
 
 pub async fn run(mut c: Command, timeout: Duration, what: &str) -> Result<Output> {
@@ -115,6 +141,12 @@ pub fn template_command(template: &str, vars: &[(&str, &str)]) -> Result<Command
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reads_ffmpeg_versions() {
+        let v = |x: &str| major(&format!("ffmpeg version {x} Copyright (c)"));
+        assert_eq!([v("4.4.2-0ubuntu0.22.04.1"), v("6.1.1-3ubuntu5"), v("n9.1"), v("7.1-full_build-www.gyan.dev"), v("N-117-gabc")], [Some(4), Some(6), Some(9), Some(7), None]);
+    }
+
     #[test]
     fn errors_hide_long_links() {
         let l = format!("Error opening https://x.googlevideo.com/videoplayback?ip=1.2.3.4&{}\nHTTP 403", "a".repeat(90));
