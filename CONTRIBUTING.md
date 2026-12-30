@@ -30,6 +30,10 @@ cargo test --workspace
 
 Tes lengkap memakan beberapa menit karena merender video sungguhan dengan FFmpeg. Tidak ada tes yang memposting ke akun asli.
 
+## Merilis (untuk pengelola)
+
+Naikkan versi di `Cargo.toml`, tulis `packaging/catatan/vX.Y.Z.md`, lalu push ke `master`. GitHub menguji, membuat paket, memberi tag, dan menerbitkannya dalam satu putaran. Kalau ada tes yang gagal, tidak ada yang terbit.
+
 ## Aturan kode
 
 - Harus jalan di Windows dan Linux.

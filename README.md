@@ -7,8 +7,7 @@
 **Cari momen seru dari live, sunting jadi klip, lalu posting. Gratis, dan berjalan di komputermu sendiri.**
 
 [![Rilis](https://img.shields.io/github/v/release/Araryarch67/OpenKlip?label=rilis)](https://github.com/Araryarch67/OpenKlip/releases/latest)
-[![Windows](https://github.com/Araryarch67/OpenKlip/actions/workflows/windows.yml/badge.svg)](https://github.com/Araryarch67/OpenKlip/actions/workflows/windows.yml)
-[![Linux](https://github.com/Araryarch67/OpenKlip/actions/workflows/linux.yml/badge.svg)](https://github.com/Araryarch67/OpenKlip/actions/workflows/linux.yml)
+[![Tes](https://github.com/Araryarch67/OpenKlip/actions/workflows/rilis.yml/badge.svg?branch=master)](https://github.com/Araryarch67/OpenKlip/actions/workflows/rilis.yml)
 [![Lisensi GPL-3.0](https://img.shields.io/badge/lisensi-GPL--3.0-blue)](LICENSE)
 
 [Unduh](#pasang) · [Mulai](#mulai) · [Fitur](#fitur) · [Pertanyaan umum](#pertanyaan-umum) · [Ikut membangun](CONTRIBUTING.md)

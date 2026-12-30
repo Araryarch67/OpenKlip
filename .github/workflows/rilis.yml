@@ -1,17 +1,37 @@
-# Push tag seperti `v0.1.0` untuk membangun, menguji, lalu menerbitkan rilisnya.
-name: Rilis
+# Satu putaran untuk semuanya: tes dan paket dibuat bersamaan, lalu diterbitkan kalau versi di Cargo.toml belum pernah
+# dirilis. Untuk merilis, naikkan versinya, tulis packaging/catatan/vX.Y.Z.md, lalu push ke master.
+name: Tes dan rilis
 on:
   push:
-    tags: ["v*"]
+    branches: [master]
+    paths-ignore: ["**.md", "docs/**", ".github/ISSUE_TEMPLATE/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**", ".github/ISSUE_TEMPLATE/**"]
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
   versi:
     runs-on: ubuntu-latest
+    outputs:
+      versi: ${{ steps.v.outputs.versi }}
+      baru: ${{ steps.v.outputs.baru }}
     steps:
       - uses: actions/checkout@v4
-      - name: Tag harus sama dengan versi aplikasi
-        run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - id: v
+        run: |
+          versi=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          baru=false
+          if [ "$GITHUB_REF" = refs/heads/master ] && [ -z "$(git ls-remote --tags origin "refs/tags/v$versi")" ]; then
+            baru=true
+            # Catatan rilis wajib ada, supaya versi tidak terbit tanpa sengaja.
+            test -f "packaging/catatan/v$versi.md"
+          fi
+          echo "versi=$versi" >> "$GITHUB_OUTPUT"
+          echo "baru=$baru" >> "$GITHUB_OUTPUT"
   windows:
     needs: versi
     uses: ./.github/workflows/windows.yml
@@ -19,7 +39,8 @@ jobs:
     needs: versi
     uses: ./.github/workflows/linux.yml
   terbit:
-    needs: [windows, linux]
+    needs: [versi, windows, linux]
+    if: needs.versi.outputs.baru == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -31,12 +52,13 @@ jobs:
       - name: Terbitkan
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.versi.outputs.versi }}
         run: |
           mkdir berkas
           cp unduhan/OpenKlip-Setup/OpenKlip-Setup.exe unduhan/OpenKlip-Linux/OpenKlip-x86_64.AppImage unduhan/OpenKlip-Linux/OpenKlip-amd64.deb berkas/
           mv unduhan/OpenKlip-Windows unduhan/OpenKlip
           (cd unduhan && zip -qr ../berkas/OpenKlip-Windows-portable.zip OpenKlip)
           (cd berkas && sha256sum * > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt .)
-          catatan="packaging/catatan/$GITHUB_REF_NAME.md"
+          catatan="packaging/catatan/$TAG.md"
           if [ -f "$catatan" ]; then isi=(--notes-file "$catatan"); else isi=(--generate-notes); fi
-          gh release create "$GITHUB_REF_NAME" berkas/* --verify-tag --title "OpenKlip $GITHUB_REF_NAME" "${isi[@]}"
+          gh release create "$TAG" berkas/* --target "$GITHUB_SHA" --title "OpenKlip $TAG" "${isi[@]}"
