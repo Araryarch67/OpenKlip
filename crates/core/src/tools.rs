@@ -396,8 +396,8 @@ mod tests {
         assert!(unpacked(t.path()).contains(&bin));
         let mut s = Settings { ffmpeg_path: "tidak-ada".into(), ..Default::default() };
         locate(&mut s, "ffmpeg", t.path()).await.unwrap();
-        assert_eq!(s.ffmpeg_path, bin.join(exe("ffmpeg")).to_string_lossy());
-        assert_eq!(s.ffprobe_path, bin.join(exe("ffprobe")).to_string_lossy());
+        assert_eq!(Path::new(&s.ffmpeg_path), bin.join(exe("ffmpeg")));
+        assert_eq!(Path::new(&s.ffprobe_path), bin.join(exe("ffprobe")));
         let empty = tempfile::tempdir().unwrap();
         assert!(locate(&mut s, "ffmpeg", empty.path()).await.is_err());
         // Lokasi lama yang sudah hilang diganti dengan yang ada di PATH.
