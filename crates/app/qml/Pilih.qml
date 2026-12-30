@@ -17,7 +17,7 @@ ComboBox {
     readonly property real terlebar: root.opsi.reduce((m, o) => Math.max(m, ukur.advanceWidth(String(o.name))), 0)
     implicitWidth: Math.max(140, Math.min(320, Math.ceil(terlebar) + 84))
     hoverEnabled: true
-    function sync() { currentIndex = opsi.findIndex(o => o.id === value) }
+    function sync() { currentIndex = (opsi || []).findIndex(o => o.id === value) }
     onValueChanged: sync()
     onOpsiChanged: Qt.callLater(sync)
     Component.onCompleted: sync()

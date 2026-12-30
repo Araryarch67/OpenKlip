@@ -148,6 +148,7 @@ Rectangle {
                         onClicked: root.ed.aksi("editor.overlay", {emoji: modelData, t: root.ed.t})
                         background: Rectangle { radius: 6; color: em.hovered || em.visualFocus ? Theme.hover : "transparent" }
                         contentItem: Text { text: em.modelData; font.pixelSize: 21; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter } } } }
+                Btn { text: "Adjustment layer"; ikon: "lapis"; Layout.fillWidth: true; onClicked: root.ed.adjustmentBaru() }
                 Isian { id: emo; label: "Emoji lain"; placeholder: "Tempel satu emoji"; pilihan: Btn { text: "Tambah"; enabled: emo.text !== ""; onClicked: { root.ed.aksi("editor.overlay", {emoji: emo.text, t: root.ed.t}); emo.text = "" } } }
                 Txt { text: "Bentuk"; dim: true; font.pixelSize: 13 }
                 Flow { Layout.fillWidth: true; spacing: 6

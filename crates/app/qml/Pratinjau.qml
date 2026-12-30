@@ -73,8 +73,13 @@ Item {
                     readonly property real pas: Math.min(width / vs.width, height / vs.height)
                     readonly property real penuh: Math.max(width / vs.width, height / vs.height)
                     readonly property real zoom: Math.min(pas * vl.m.zoom, Math.max(penuh, pas * Math.max(vl.m.zoom - 0.6, 1)))
-                    ShaderEffectSource { id: tekstur; sourceItem: mk.keluaran; hideSource: true; live: true; visible: false
-                        sourceRect: mk.keluaran.contentRect.width > 0 ? mk.keluaran.contentRect : Qt.rect(0, 0, 0, 0) }
+                    readonly property rect isiGambar: mk.keluaran.contentRect.width > 0 ? mk.keluaran.contentRect : Qt.rect(0, 0, 0, 0)
+                    // Warna lanjutan dipasang langsung di sini, jadi tidak menunggu olahan.
+                    Berwarna { id: wr; item: vl.m; grade: vl.m.fx ? vl.m.fx.grade : null; width: vi.isiGambar.width; height: vi.isiGambar.height
+                        asal: aktif ? mk.keluaran : null; potongan: vi.isiGambar }
+                    readonly property Item sumberGambar: wr.aktif ? wr : mk.keluaran
+                    ShaderEffectSource { id: tekstur; sourceItem: vi.sumberGambar; hideSource: true; live: true; visible: false
+                        sourceRect: wr.aktif ? Qt.rect(0, 0, wr.width, wr.height) : vi.isiGambar }
                     MultiEffect {
                         visible: vl.m.look !== "cover"
                         source: tekstur
@@ -84,7 +89,7 @@ Item {
                     }
                     ShaderEffectSource {
                         visible: vl.m.look === "framed" || vl.m.look === "cover"
-                        sourceItem: mk.keluaran; live: true
+                        sourceItem: vi.sumberGambar; live: true
                         sourceRect: tekstur.sourceRect
                         width: vi.vs.width * (vl.m.look === "cover" ? vi.penuh : vi.zoom); height: vi.vs.height * (vl.m.look === "cover" ? vi.penuh : vi.zoom)
                         anchors.centerIn: parent
@@ -102,12 +107,12 @@ Item {
                         readonly property real pw: w0 * k
                         readonly property real ph: pw / rasio
                         visible: vl.m.look === "stacked" && sr.width > 0
-                        sourceItem: mk.keluaran; live: true; width: parent.width
+                        sourceItem: vi.sumberGambar; live: true; width: parent.width
                         sourceRect: Qt.rect(sr.x + Math.max(0, Math.min(sr.width - pw, tepi((kotak[0] + kotak[2] / 2) * sr.width - pw / 2))), sr.y + Math.max(0, Math.min(sr.height - ph, (kotak[1] + kotak[3] / 2) * sr.height - ph / 2)), pw, ph)
                     }
                     Petak { x: vi.datar ? parent.width - width : 0; y: vi.datar ? 0 : parent.height * 0.12; width: vi.datar ? parent.width * 0.34 : parent.width; height: parent.height * (vi.datar ? 1 : 0.34); kotak: vl.m.cam || [0, 0, 1, 1] }
                     Petak { y: vi.datar ? 0 : parent.height * 0.46; width: vi.datar ? parent.width * 0.66 - 8 : parent.width; height: parent.height * (vi.datar ? 1 : 0.54); hindar: vi.datar ? vl.m.cam : null; readonly property real dekat: 1 / Math.max(1, vl.m.zoom); kotak: [0.495, 0.5 - dekat / 2, 0.01, dekat] }
-                    Rectangle { visible: vl.m.fx !== undefined && !vi.pakai; width: ol.implicitWidth + 40; height: 60; radius: 30; color: "#b0000000"; anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: 40 }
+                    Rectangle { visible: vl.m.fx !== undefined && vi.olah === ""; width: ol.implicitWidth + 40; height: 60; radius: 30; color: "#b0000000"; anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: 40 }
                         Text { id: ol; anchors.centerIn: parent; text: "Menerapkan efek…"; color: "white"; font.pixelSize: 30 } }
                     }
                     Bingkai { ed: root.ed; m: vl.m; k: root.k * vp.scale; onUkuran: f => root.ed.set(vl.m.id, {pose: {s: Math.max(0.05, vp.q.s * f)}}); onPutar: a => root.ed.set(vl.m.id, {pose: {r: root.ed.sudutDekat(vl.m, a > 180 ? a - 360 : a)}}) }
@@ -127,7 +132,7 @@ Item {
                 id: ov
                 required property int index; readonly property var modelData: root.doc.overlay[index] || root.hampa
                 readonly property var m: modelData
-                readonly property int lapis: Math.min(6, root.doc.overlay.filter((o, i) => i <= index && o.blend).length)
+                readonly property int lapis: Math.min(6, root.doc.overlay.filter((o, i) => i <= index && (o.blend || o.adjust)).length)
                 Component.onCompleted: parent = Qt.binding(() => kanvas.tumpuk[lapis])
                 z: index + 1
                 readonly property real u: root.ed.t - m.start
@@ -153,6 +158,7 @@ Item {
                     layer.enabled: topeng.aktif
                     layer.effect: MultiEffect { maskEnabled: true; maskSource: topeng; maskThresholdMin: 0.5; maskSpreadAtMin: 1 }
                     clip: ov.cw < 1 || ov.ch < 1
+                    Berwarna { item: ov.m; grade: ov.m.adjust ? ov.m.grade : null; anchors.fill: parent; tekstur: latar }
                     Item {
                     width: ov.width / ov.cw; height: ov.height / ov.ch
                     x: -(ov.m.flip_h ? ov.cr[2] : ov.cr[0]) * width; y: -(ov.m.flip_v ? ov.cr[3] : ov.cr[1]) * height
@@ -165,7 +171,7 @@ Item {
                     }
                 }
                 ShaderEffectSource { id: atasnya; sourceItem: ov.m.blend ? sumber : null; hideSource: true; live: true; visible: false; anchors.fill: parent }
-                ShaderEffectSource { id: latar; sourceItem: ov.m.blend ? kanvas.tumpuk[Math.max(0, ov.lapis - 1)] : null; live: true; visible: false; width: kanvas.width; height: kanvas.height }
+                ShaderEffectSource { id: latar; sourceItem: ov.m.blend || ov.m.adjust ? kanvas.tumpuk[Math.max(0, ov.lapis - 1)] : null; live: true; visible: false; width: kanvas.width; height: kanvas.height }
                 ShaderEffect {
                     visible: !!ov.m.blend; anchors.fill: parent
                     readonly property var atas: atasnya
@@ -178,8 +184,8 @@ Item {
                     fragmentShader: ov.m.blend ? Theme.url(Store.catalog.blend_shader) : ""
                 }
                 Topeng { id: topeng; item: ov.m; aktif: !!ov.m.mask || !!ov.m.cut }
-                Bingkai { ed: root.ed; m: ov.m; k: root.k; ubahUkuran: !ov.ke; onUkuran: f => root.ed.set(ov.m.id, {w: Math.max(0.03, ov.q.s * f)}); onPutar: a => root.ed.set(ov.m.id, {rotation: root.ed.sudutDekat(ov.m, a)}) }
-                GeserItem { id: geser; ed: root.ed; m: ({id: ov.m.id, x: ov.q.x, y: ov.q.y}); k: root.k; aktif: !ov.ke; onSelesai: (dx, dy) => root.ed.set(ov.m.id, {x: ov.q.x + dx / root.doc.w, y: ov.q.y + dy / root.doc.h}) }
+                Bingkai { ed: root.ed; m: ov.m.adjust ? root.hampa : ov.m; k: root.k; ubahUkuran: !ov.ke; onUkuran: f => root.ed.set(ov.m.id, {w: Math.max(0.03, ov.q.s * f)}); onPutar: a => root.ed.set(ov.m.id, {rotation: root.ed.sudutDekat(ov.m, a)}) }
+                GeserItem { id: geser; visible: !ov.m.adjust; ed: root.ed; m: ({id: ov.m.id, x: ov.q.x, y: ov.q.y}); k: root.k; aktif: !ov.ke; onSelesai: (dx, dy) => root.ed.set(ov.m.id, {x: ov.q.x + dx / root.doc.w, y: ov.q.y + dy / root.doc.h}) }
             }
         }
         Repeater {

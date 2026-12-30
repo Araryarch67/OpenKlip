@@ -1154,6 +1154,41 @@ impl Engine {
                     Ok(Some(if n == 0 { "Beat tidak terdeteksi".into() } else { format!("{n} beat diberi marker. Klip otomatis nempel ke marker saat digeser.") }))
                 });
             }
+            "editor.match_color" => {
+                let from = a["from"].as_u64().context("isi from dengan klip acuan")? as u32;
+                let d = self.st().editor.doc.clone();
+                let find = |i: u32| d.video.iter().find(|v| v.id == i && !v.src.is_empty()).cloned().context("pilih klip video");
+                let model = find(from)?;
+                let ids: Vec<u32> = match a["ids"].as_array() {
+                    Some(l) => l.iter().filter_map(|x| x.as_u64()).map(|x| x as u32).collect(),
+                    None => d.video.iter().filter(|v| !v.src.is_empty()).map(|v| v.id).collect(),
+                };
+                let list = ids.into_iter().filter(|i| *i != from).map(find).collect::<Result<Vec<_>>>()?;
+                if list.is_empty() {
+                    bail!("belum ada klip lain untuk disamakan");
+                }
+                self.prepare("Warna tidak bisa disamakan", move |e| async move {
+                    let looks = async |v: &VideoItem| -> Result<Vec<crate::grade::Rgb>> {
+                        let plain = VideoItem { fx: fx::Fx { grade: Default::default(), ..v.fx.clone() }, ..v.clone() };
+                        let (src, inp, span) = if fx::baked_path(&s, &plain).is_some() { (fx::bake(&s, &plain).await?.to_string_lossy().into_owned(), 0.0, v.dur) } else { (v.src.clone(), v.inp, v.span()) };
+                        crate::grade::sample(&s, &src, &[0.1, 0.3, 0.5, 0.7, 0.9].map(|q| inp + span * q)).await
+                    };
+                    let goal: Vec<_> = looks(&model).await?.into_iter().map(|c| model.fx.grade.apply(c)).collect();
+                    let mut done = vec![];
+                    for v in &list {
+                        done.push((v.clone(), crate::grade::matching(&looks(v).await?, &goal)));
+                    }
+                    e.edit(|d| {
+                        for (v, m) in &done {
+                            d.guard(v.id)?;
+                            Self::unchanged(d, v)?;
+                            d.set(v.id, &json!({"fx":{"grade":{"matched":m}}}))?;
+                        }
+                        Ok(())
+                    })?;
+                    Ok(Some(format!("Warna {} klip disamakan", done.len())))
+                });
+            }
             "editor.beat_cut" => {
                 let i = a["id"].as_u64().context("pilih musik di timeline dulu")? as u32;
                 let au = self.st().editor.doc.audio.iter().find(|x| x.id == i).cloned().context("pilih musik di timeline dulu")?;
@@ -1340,7 +1375,9 @@ impl Engine {
 
     /// Berkas untuk pratinjau klip berefek. `null` selama masih diolah.
     fn baked(&self, i: u32) -> Result<Value> {
-        let v = self.st().editor.doc.video.iter().find(|v| v.id == i).cloned().context("klip tidak ditemukan")?;
+        let mut v = self.st().editor.doc.video.iter().find(|v| v.id == i).cloned().context("klip tidak ditemukan")?;
+        // Warna lanjutan dipasang shader pratinjau, jadi tidak perlu menunggu olahan.
+        v.fx.grade = Default::default();
         let s = self.settings();
         let Some(p) = fx::baked_path(&s, &v) else { return Ok(json!(v.src)) };
         if p.exists() {
@@ -1350,7 +1387,7 @@ impl Engine {
             self.spawn(|e| async move {
                 // Tunggu sebentar supaya geseran slider tidak memicu banyak olahan.
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                let still = e.st().editor.doc.video.iter().any(|x| x.id == v.id && x.src == v.src && x.inp == v.inp && x.dur == v.dur && x.fx == v.fx);
+                let still = e.st().editor.doc.video.iter().any(|x| x.id == v.id && x.src == v.src && x.inp == v.inp && x.dur == v.dur && fx::Fx { grade: Default::default(), ..x.fx.clone() } == v.fx);
                 let r = if still { fx::bake(&s, &v).await.map(|_| true) } else { Ok(false) };
                 let mut st = e.st();
                 st.baking.remove(&p);
@@ -1815,7 +1852,7 @@ impl Engine {
             async move {
                 let r = async {
                     // Olah foto berat, jadi tidak di utas antarmuka.
-                    if name == "photo.process" || name.starts_with("upload.") || name.starts_with("link.") || ["clip.storage", "learn.get"].contains(&name.as_str()) {
+                    if name == "photo.process" || name.starts_with("upload.") || name.starts_with("link.") || ["clip.storage", "learn.get", "editor.scopes"].contains(&name.as_str()) {
                         return tokio::task::spawn_blocking(move || e.call(&name, &a)).await?;
                     }
                     let s = e.settings();
@@ -2415,9 +2452,50 @@ impl Engine {
                 std::fs::write(&out, body)?;
                 return ok(&format!("Tersimpan: {}", out.display()));
             }
-            "editor.scenes" | "editor.silence" | "editor.beats" | "editor.beat_cut" | "editor.speak" | "editor.freeze" | "editor.save_frame" | "editor.transcribe" | "editor.fillers" | "editor.translate" => self.editor_task(name, a)?,
+            "editor.scenes" | "editor.silence" | "editor.beats" | "editor.beat_cut" | "editor.match_color" | "editor.speak" | "editor.freeze" | "editor.save_frame" | "editor.transcribe" | "editor.fillers" | "editor.translate" => self.editor_task(name, a)?,
             "editor.baked" => return self.baked(item()?),
             "editor.mix" => return self.mixed(),
+            "editor.grade_lut" => {
+                let (i, s) = (item()?, self.settings());
+                let d = self.st().editor.doc.clone();
+                let g = d.video.iter().find(|v| v.id == i).map(|v| &v.fx.grade).or_else(|| d.overlay.iter().find(|o| o.id == i).map(|o| &o.grade)).context("klip tidak ditemukan")?;
+                if g.is_default() {
+                    return Ok(Value::Null);
+                }
+                // Letak di dalam mask dihitung terhadap bentuk gambar yang diwarnai.
+                let aspect = a["aspect"].as_f64().filter(|x| (0.05..=20.0).contains(x)).unwrap_or(d.w as f64 / d.h as f64);
+                return Ok(json!({"lut":g.strip(&s)?,"mask":g.mask(&s, aspect)?,"areas":g.areas().len()}));
+            }
+            "editor.adjust" => {
+                let t = editor::snap(num("t"));
+                return self.edit(|d| {
+                    d.unlocked(Kind::Overlay)?;
+                    let dur = a["dur"].as_f64().unwrap_or((d.duration() - t).clamp(1.0, 10.0)).clamp(0.2, 36000.0);
+                    let id = d.id();
+                    let aspect = d.w as f64 / d.h as f64;
+                    d.overlay.push(Overlay { id, adjust: true, start: t, dur: editor::snap(dur), w: 1.0, aspect, ..Default::default() });
+                    Ok(())
+                });
+            }
+            "editor.scopes" => {
+                let s = self.settings();
+                let kind = if text(a, "kind").is_empty() { "histogram" } else { text(a, "kind") };
+                let v = self.video_at(a)?;
+                let t = a["t"].as_f64().unwrap_or(v.start).clamp(v.start, v.start + v.dur - 0.05);
+                let plain = VideoItem { fx: fx::Fx { grade: Default::default(), ..v.fx.clone() }, ..v.clone() };
+                let (src, at) = match fx::baked_path(&s, &plain) {
+                    None => (v.src.clone(), v.source_at(t - v.start)),
+                    // Jendela editor tidak menunggu; gambarnya menyusul setelah olahan selesai.
+                    Some(p) if a["quick"].as_bool() == Some(true) && !p.exists() => return Ok(Value::Null),
+                    Some(_) => (self.rt.block_on(fx::bake(&s, &plain))?.to_string_lossy().into_owned(), t - v.start),
+                };
+                let mut img = self.rt.block_on(crate::grade::still(&s, &src, at))?;
+                let layers: Vec<Overlay> = self.st().editor.doc.effective().overlay.iter().filter(|o| o.adjust && t >= o.start && t < o.start + o.dur).cloned().collect();
+                crate::grade::paint(&mut img, &v.fx.grade, None, 1.0);
+                layers.iter().for_each(|o| crate::grade::paint(&mut img, &o.grade, o.cut.as_ref(), o.opacity / 100.0));
+                let (p, info) = crate::grade::scope(&s, &img, kind)?;
+                return Ok(json!({"gambar":p,"info":info}));
+            }
             "editor.voices" => return Ok(json!(crate::voice::engines(&self.settings()).iter().map(|e| json!({"id":e.0,"name":e.1})).collect::<Vec<_>>())),
             "upload.shorts" => return Ok(json!(self.rt.block_on(crate::upload::shorts(&self.settings(), &local_path(text(a, "path"))))?)),
             "link.open" => crate::link::open(text(a, "target"))?,

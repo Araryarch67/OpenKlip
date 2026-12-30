@@ -17,6 +17,7 @@ pub mod emoji;
 pub mod engine;
 pub mod facecam;
 pub mod fx;
+pub mod grade;
 pub mod import;
 pub mod local;
 pub mod letters;

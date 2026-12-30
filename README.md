@@ -60,7 +60,8 @@ sudo apt install ffmpeg
 - Tulis maumu, misalnya "buang 5 detik awal", dan agent AI yang mengubah klipnya. Versi lama bisa dikembalikan.
 
 **Editor video**
-- Potong, trim, keyframe, speed ramp, mask, transisi, efek, LUT, green screen, dan 13 template teks.
+- Potong, trim, keyframe, speed ramp, mask, transisi, efek, green screen, dan 13 template teks.
+- Color grading: highlight, shadow, kurva RGB, HSL per warna, color wheels, LUT, koreksi per warna atau area, samakan warna antarklip, adjustment layer, dan scope.
 - Audio: mixer, equalizer, compressor, reverb, voice changer, normalisasi LUFS, potong mengikuti beat, dan text to speech.
 - Edit lewat transkrip, subtitle dua bahasa, impor SRT, serta ekspor MP4, GIF, MP3, dan SRT.
 

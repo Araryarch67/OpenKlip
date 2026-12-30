@@ -149,6 +149,8 @@ pub fn catalog() -> Value {
         "fonts": crate::paths::data_dir().join("fonts"), "icon": crate::paths::data_dir().join("openklip.png"),
         "looks": three(fx::LOOKS), "effects": three(fx::EFFECTS), "motions": two(fx::MOTIONS), "eqs": three(fx::EQS), "characters": three(crate::sound::CHARACTERS), "bands": crate::sound::BANDS,
         "louds": crate::sound::LOUDS.iter().map(|x| json!({"id":x.0,"name":x.1})).collect::<Vec<_>>(),
+        "grade": crate::grade::Grade::default(), "second": crate::grade::Second::default(), "scopes": two(crate::grade::SCOPES), "grade_shader": crate::paths::data_dir().join("fonts").join("warna.frag.qsb"),
+        "hsl_bands": crate::grade::BANDS.iter().map(|x| json!({"name":x.0,"hue":x.1,"color":x.2})).collect::<Vec<_>>(),
         "transitions": two(fx::TRANSITIONS), "photo_looks": two(photo::LOOKS),
         "shapes": fx::SHAPES.iter().map(|x| json!({"id":x.0,"name":x.1,"aspect":x.2})).collect::<Vec<_>>(),
         "fx": fx::Fx::default(), "audio_fx": fx::AudioFx::default(), "adjust": photo::Adjust::default(),

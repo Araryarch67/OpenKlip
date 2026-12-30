@@ -4,6 +4,7 @@
 use crate::config::Settings;
 use crate::editor::{Doc, Look, VideoItem, snap};
 use crate::render::{self, FPS};
+use crate::grade::Grade;
 use crate::sound::Sound;
 use crate::{media, proc};
 use anyhow::{Context, Result, bail};
@@ -54,6 +55,8 @@ pub struct Fx {
     pub eq: String,
     #[serde(flatten)]
     pub sound: Sound,
+    #[serde(skip_serializing_if = "Grade::is_default")]
+    pub grade: Grade,
 }
 
 impl Default for Fx {
@@ -62,7 +65,7 @@ impl Default for Fx {
             speed: 1.0, ramp: vec![], reverse: false, fade_in: 0.0, fade_out: 0.0, crop: [0.0; 4], flip_h: false, flip_v: false, rotate: 0, brightness: 0.0,
             contrast: 0.0, saturation: 0.0, temperature: 0.0, hue: 0.0, sharpen: 0.0, blur: 0.0, grain: 0.0, vignette: 0.0, auto_color: false,
             look: String::new(), lut: String::new(), effect: String::new(), effect_amount: 1.0, glow: 0.0, rgb: 0.0, shake: 0.0, zoom_blur: 0.0, motion_blur: 0.0, motion: String::new(), stabilize: false, denoise: false, voice: false,
-            eq: String::new(), sound: Sound::default(),
+            eq: String::new(), sound: Sound::default(), grade: Grade::default(),
         }
     }
 }
@@ -192,6 +195,14 @@ impl Fx {
         AudioFx { fade_in: self.fade_in, fade_out: self.fade_out, denoise: self.denoise, voice: self.voice, eq: self.eq.clone(), sound: self.sound.clone() }
     }
 
+    /// Ukuran gambar setelah dipotong dan diputar.
+    fn size(&self, w: u32, h: u32) -> (u32, u32) {
+        let c = self.crop;
+        let (w, h) = if c.iter().any(|x| *x > 0.0) { (even(w as f64 * (1.0 - c[0] - c[2])), even(h as f64 * (1.0 - c[1] - c[3]))) } else { (w, h) };
+        let (w, h) = if self.rotate % 180 == 90 { (h, w) } else { (w, h) };
+        (even(w as f64), even(h as f64))
+    }
+
     /// Bagian gambar saja. Suara dicampur terpisah, jadi mengubahnya tidak mengolah ulang gambar.
     pub fn picture(&self) -> Fx {
         Fx { denoise: false, voice: false, eq: String::new(), sound: Sound::default(), ..self.clone() }
@@ -230,6 +241,7 @@ impl Fx {
         known(&self.motion, MOTIONS.iter().map(|x| x.0), "gerakan")?;
         known(&self.eq, EQS.iter().map(|x| x.0), "equalizer")?;
         self.sound = self.sound.checked()?;
+        self.grade = self.grade.checked()?;
         Ok(self)
     }
 }
@@ -521,7 +533,13 @@ pub async fn bake(settings: &Settings, v: &VideoItem) -> Result<PathBuf> {
     }
     let mut c = proc::cmd(&settings.ffmpeg_path);
     c.current_dir(&tmp.0).args(["-v", "error", "-y", "-ss", &format!("{inp:.4}"), "-t", &format!("{span:.4}"), "-i"]).arg(std::path::absolute(&src)?);
-    let mut fc = format!("[0:v]{vf}[v]");
+    let mut fc = if v.fx.grade.is_default() {
+        format!("[0:v]{vf}[v]")
+    } else {
+        // Paling akhir, sama seperti shader pratinjau yang mewarnai hasil olahan.
+        let g = v.fx.grade.chain(settings, &tmp.0, "wr", v.fx.size(info.width, info.height), None, None, "polos", "v")?;
+        format!("[0:v]{vf}[polos];{}", g.trim_end_matches(';'))
+    };
     if v.has_audio {
         let tempo = tempo(v.fx.speed, &knots, "r");
         fc += &format!(";[0:a]aresample=48000,{tempo},{},apad,atrim=0:{:.4}[a]", v.fx.picture().audio().chain(v.dur), v.dur);

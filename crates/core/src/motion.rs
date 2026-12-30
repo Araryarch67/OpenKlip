@@ -333,7 +333,7 @@ impl Cut {
     }
 
     /// Kepekatan 0–1 di piksel (`px`,`py`) pada gambar `w`×`h`.
-    fn value(&self, px: f64, py: f64, w: f64, h: f64) -> f64 {
+    pub(crate) fn value(&self, px: f64, py: f64, w: f64, h: f64) -> f64 {
         let (dx, dy) = (px - self.x * w, py - self.y * h);
         let (s, c) = self.r.to_radians().sin_cos();
         let (x, y) = (dx * c + dy * s, dy * c - dx * s);

@@ -2,6 +2,7 @@
 //! editor timeline di aplikasi, dan kedua renderer. Semua operasi murni; waktu dalam detik.
 
 use crate::fx::{AudioFx, Fx, Transition};
+use crate::grade::Grade;
 use crate::motion::{self, Anims, Cut, Key, Pose};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -276,6 +277,11 @@ pub struct Overlay {
     /// Klip dengan nomor grup yang sama dipindah, dipotong, dan dihapus bersama; 0 = sendiri.
     #[serde(skip_serializing_if = "none")]
     pub group: u32,
+    /// Adjustment layer: tidak punya gambar sendiri, mewarnai semua yang ada di bawahnya.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub adjust: bool,
+    #[serde(skip_serializing_if = "Grade::is_default")]
+    pub grade: Grade,
 }
 
 impl Overlay {
@@ -292,7 +298,7 @@ impl Default for Overlay {
             id: 0, src: String::new(), video: false, shape: String::new(), color: "#ffd60a".into(), start: 0.0, dur: 3.0, inp: 0.0, src_dur: 1e6,
             aspect: 1.0, x: 0.5, y: 0.5, w: 0.4, rotation: 0.0, opacity: 100.0, mask: String::new(), key: String::new(), anim: String::new(),
             to: None, keys: vec![], cut: None, gain_db: 0.0, muted: false, has_audio: false,
-            crop: [0.0; 4], flip_h: false, flip_v: false, blend: String::new(), anims: Anims::default(), gif: false, group: 0,
+            crop: [0.0; 4], flip_h: false, flip_v: false, blend: String::new(), anims: Anims::default(), gif: false, group: 0, adjust: false, grade: Grade::default(),
         }
     }
 }
@@ -759,8 +765,8 @@ impl Doc {
             if transition {
                 x.transition = v.transition.clone();
             } else {
-                // Kecepatan, arah, dan potongan gambar tetap milik masing-masing klip.
-                x.fx = Fx { speed: x.fx.speed, ramp: x.fx.ramp.clone(), reverse: x.fx.reverse, crop: x.fx.crop, fade_in: x.fx.fade_in, fade_out: x.fx.fade_out, ..v.fx.clone() };
+                // Kecepatan, arah, potongan gambar, dan suara tetap milik masing-masing klip.
+                x.fx = Fx { denoise: x.fx.denoise, voice: x.fx.voice, eq: x.fx.eq.clone(), sound: x.fx.sound.clone(), speed: x.fx.speed, ramp: x.fx.ramp.clone(), reverse: x.fx.reverse, crop: x.fx.crop, fade_in: x.fx.fade_in, fade_out: x.fx.fade_out, ..v.fx.clone() };
             }
         }
         Ok(())
@@ -807,7 +813,10 @@ impl Doc {
                 v.cam = Some(crate::facecam::checked(serde_json::from_value(c.clone())?).context("letak wajah di luar gambar")?);
             }
             if let Some(x) = p.get("fx") {
-                let n: Fx = patch(&v.fx, x)?;
+                let mut n: Fx = patch(&v.fx, &without(x, "grade"))?;
+                if let Some(g) = x.get("grade") {
+                    n.grade = new_grade(&v.fx.grade, g)?;
+                }
                 let mut n = n.checked()?;
                 if n.speed != v.fx.speed {
                     n.sound.curve.iter_mut().for_each(|k| k[0] *= v.fx.speed / n.speed);
@@ -847,7 +856,7 @@ impl Doc {
             // Waktu, sumber, dan ID hanya berubah lewat operasi garis waktu.
             let mut safe = p.clone();
             if let Some(m) = safe.as_object_mut() {
-                for k in ["id", "src", "video", "start", "dur", "inp", "src_dur", "aspect", "has_audio", "keys", "cut", "at", "group", "gif"] {
+                for k in ["id", "src", "video", "start", "dur", "inp", "src_dur", "aspect", "has_audio", "keys", "cut", "at", "group", "gif", "adjust", "grade"] {
                     m.remove(k);
                 }
             }
@@ -869,6 +878,15 @@ impl Doc {
             }
             if let Some(c) = p.get("cut") {
                 n.cut = new_cut(&o.cut, c)?;
+            }
+            if n.adjust {
+                (n.x, n.y, n.w, n.rotation, n.crop) = (0.5, 0.5, 1.0, 0.0, [0.0; 4]);
+                n.blend.clear();
+                (n.anims, n.to) = (Anims::default(), None);
+                n.anim.clear();
+                if let Some(g) = p.get("grade") {
+                    n.grade = new_grade(&o.grade, g)?;
+                }
             }
             if !o.keys.is_empty() && ["x", "y", "w", "rotation", "opacity"].iter().any(|k| p.get(k).is_some()) {
                 let u = snap(p["at"].as_f64().unwrap_or(o.start) - o.start);
@@ -934,6 +952,22 @@ impl Overlay {
     }
 }
 
+fn without(p: &Value, key: &str) -> Value {
+    let mut p = p.clone();
+    if let Some(m) = p.as_object_mut() {
+        m.remove(key);
+    }
+    p
+}
+
+/// `null` mengembalikan warna asli; selain itu hanya kolom yang dikirim yang berubah.
+fn new_grade(cur: &Grade, p: &Value) -> Result<Grade> {
+    if p.is_null() {
+        return Ok(Grade::default());
+    }
+    patch(cur, p)?.checked()
+}
+
 /// `null` menghapus topeng; selain itu hanya kolom yang dikirim yang berubah.
 fn new_cut(cur: &Option<Cut>, p: &Value) -> Result<Option<Cut>> {
     if p.is_null() {
@@ -949,7 +983,7 @@ impl Doc {
         let (start, keys) = if let Some(v) = self.video.iter_mut().find(|v| v.id == id) {
             (v.start, &mut v.keys)
         } else {
-            let o = self.overlay.iter_mut().find(|o| o.id == id).context("keyframe hanya untuk klip video dan overlay")?;
+            let o = self.overlay.iter_mut().find(|o| o.id == id && !o.adjust).context("keyframe hanya untuk klip video dan overlay")?;
             (o.start, &mut o.keys)
         };
         if let Some(to) = to {
@@ -965,7 +999,7 @@ impl Doc {
         let (start, dur, pose, keys) = if let Some(v) = self.video.iter_mut().find(|v| v.id == id) {
             (v.start, v.dur, v.pose, &mut v.keys)
         } else {
-            let o = self.overlay.iter_mut().find(|o| o.id == id).context("keyframe hanya untuk klip video dan overlay")?;
+            let o = self.overlay.iter_mut().find(|o| o.id == id && !o.adjust).context("keyframe hanya untuk klip video dan overlay")?;
             (o.start, o.dur, o.pose(), &mut o.keys)
         };
         let u = snap(t - start);

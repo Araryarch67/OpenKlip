@@ -499,3 +499,69 @@ async fn mix_follows_pan_pitch_volume_tracks_and_speed() {
     render::render_doc(&s, &v, None, &out, &d.path().join("r")).await.unwrap();
     assert!((loud(&out, 1.0, 4.0, "").0 - loud(&m, 1.0, 4.0, "").0).abs() < 0.7);
 }
+
+/// Warna di video hasil sama dengan tabel yang dipakai pratinjau, dan adjustment layer hanya bekerja di waktu serta areanya.
+#[tokio::test]
+async fn grading_matches_the_preview_table_and_stays_in_place() {
+    use openklip_core::grade::{Grade, Second};
+    use openklip_core::motion::Cut;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = setup(dir.path());
+    let src = dir.path().join("warna.mp4").to_string_lossy().into_owned();
+    // Empat bidang: merah, hijau, biru, dan abu-abu.
+    ff(&["-f", "lavfi", "-i", "color=0xc04030:s=540x960:r=30:d=3", "-f", "lavfi", "-i", "color=0x30a050:s=540x960:r=30:d=3", "-f", "lavfi", "-i", "color=0x3050c0:s=540x960:r=30:d=3", "-f", "lavfi", "-i", "color=0x808080:s=540x960:r=30:d=3",
+        "-filter_complex", "[0][1]hstack[a];[2][3]hstack[b];[a][b]vstack,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "libx264", "-crf", "8", "-colorspace", "bt709", &src]);
+    let spots = [(270, 480), (810, 480), (270, 1440), (810, 1440)];
+    let clip = |g: Grade| { let mut v = VideoItem::new(src.clone(), 3.0, 3.0, Look::Cover, false); v.fx.grade = g.checked().unwrap(); v };
+    let near = |a: [u8; 3], b: [f64; 3], e: f64| a.iter().zip(b).all(|(x, y)| (*x as f64 - y * 255.0).abs() <= e);
+    let f = |p: [u8; 3]| p.map(|x| x as f64 / 255.0);
+    let out = |n: &str| dir.path().join(n);
+
+    let mut d = Doc::default();
+    d.push_video(clip(Grade::default()));
+    render::render_doc(&s, &d, None, &out("polos.mp4"), &dir.path().join("k")).await.unwrap();
+    let raw = spots.map(|(x, y)| pixel(&out("polos.mp4"), 1.0, x, y));
+
+    let mut hsl = [[0.0; 3]; 8];
+    hsl[5] = [0.3, -0.5, 0.2];
+    let area = Cut { shape: "kotak".into(), x: 0.25, y: 0.25, w: 0.5, h: 0.5, ..Default::default() };
+    let looks = [
+        Grade { highlights: -0.4, shadows: 0.6, tint: 0.3, vibrance: 0.4, ..Default::default() },
+        Grade { curve: vec![[0.0, 0.05], [0.4, 0.3], [1.0, 0.95]], curve_r: vec![[0.0, 0.0], [0.5, 0.62], [1.0, 1.0]], hsl, ..Default::default() },
+        Grade { lift: [0.1, 0.0, -0.1, 0.05], gamma: [0.0, 0.1, 0.0, 0.2], gain: [0.2, 0.0, -0.2, 0.0], strength: 0.7, ..Default::default() },
+        Grade { second: vec![Second { hue: 130.0, shift: 60.0, ..Default::default() }, Second { by_color: false, area: Some(area.clone()), saturation: -1.0, ..Default::default() }], ..Default::default() },
+    ];
+    for (i, g) in looks.into_iter().enumerate() {
+        let mut d = Doc::default();
+        d.push_video(clip(g.clone()));
+        let o = out(&format!("warna{i}.mp4"));
+        render::render_doc(&s, &d, None, &o, &dir.path().join("k")).await.unwrap();
+        keep(&o, &format!("warna{i}.mp4"));
+        for ((x, y), r) in spots.iter().zip(raw) {
+            let want = g.at(f(r), (*x as f64 / 1080.0, *y as f64 / 1920.0), (1080.0, 1920.0));
+            let got = pixel(&o, 1.0, *x, *y);
+            assert!(near(got, want, 7.0), "tampilan {i} di {x},{y}: {got:?}, seharusnya {:?}", want.map(|v| v * 255.0));
+        }
+        // Tabel gambar untuk shader berisi warna yang sama.
+        let lut = image::open(g.strip(&s).unwrap()).unwrap().to_rgb8();
+        let c = g.apply([0.5, 0.25, 0.75]);
+        assert!(near(lut.get_pixel(16 + 24 * 33, 8).0, c, 1.0));
+    }
+
+    let mut d = Doc::default();
+    d.push_video(clip(Grade::default()));
+    let gray = Grade { second: vec![Second { by_color: false, saturation: -1.0, ..Default::default() }], ..Default::default() };
+    d.overlay.push(Overlay { id: 90, adjust: true, start: 1.0, dur: 1.0, w: 1.0, cut: Some(area), grade: gray, ..Default::default() });
+    render::render_doc(&s, &d, None, &out("lapisan.mp4"), &dir.path().join("k")).await.unwrap();
+    keep(&out("lapisan.mp4"), "lapisan-warna.mp4");
+    let flat = |p: [u8; 3]| p.iter().max().unwrap() - p.iter().min().unwrap() < 12;
+    assert!(flat(pixel(&out("lapisan.mp4"), 1.5, 270, 480)));
+    for (t, x, y, r) in [(0.5, 270, 480, raw[0]), (2.5, 270, 480, raw[0]), (1.5, 810, 480, raw[1]), (1.5, 270, 1440, raw[2])] {
+        let p = pixel(&out("lapisan.mp4"), t, x, y);
+        assert!(near(p, f(r), 6.0), "{t} {x},{y}: {p:?} {r:?}");
+    }
+    d.overlay[0].opacity = 50.0;
+    render::render_doc(&s, &d, None, &out("separuh.mp4"), &dir.path().join("k")).await.unwrap();
+    let (p, full) = (pixel(&out("separuh.mp4"), 1.5, 270, 480), pixel(&out("lapisan.mp4"), 1.5, 270, 480));
+    assert!(near(p, std::array::from_fn(|i| (full[i] as f64 + raw[0][i] as f64) / 510.0), 7.0), "{p:?}");
+}

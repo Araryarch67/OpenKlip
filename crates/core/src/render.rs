@@ -801,6 +801,7 @@ pub fn write_fonts(dir: &Path) -> Result<()> {
         ("OFL-SpaceGrotesk.txt", include_bytes!("../assets/OFL-SpaceGrotesk.txt").as_slice()),
         ("Bangers-Regular.ttf", include_bytes!("../assets/Bangers-Regular.ttf").as_slice()),
         ("OFL-Bangers.txt", include_bytes!("../assets/OFL-Bangers.txt").as_slice()),
+        ("warna.frag.qsb", include_bytes!("../assets/warna.frag.qsb").as_slice()),
         ("campur.frag.qsb", include_bytes!("../assets/campur.frag.qsb").as_slice()),
         ("OFL-Inter.txt", include_bytes!("../assets/OFL-Inter.txt").as_slice()),
     ] {
@@ -873,6 +874,20 @@ async fn render_ffmpeg(settings: &Settings, doc: &Doc, mixed: &Path, watermark: 
     fc += &format!("{cat}concat=n={}:v=1:a=0,tpad=stop_mode=add:stop_duration={tail:.4}{}[c0];", doc.video.len(), if doc.tracks.video.hide { ",drawbox=t=fill:color=black" } else { "" });
     let mut cur = String::from("c0");
     for (n, o) in doc.overlay.iter().enumerate() {
+        if o.adjust {
+            let (tag, k) = (format!("al{n}"), (o.opacity / 100.0).clamp(0.0, 1.0));
+            let to = format!("c{}", n + 1);
+            let when = Some((o.start, o.start + o.dur));
+            if k < 1.0 {
+                fc += &format!("[{cur}]split[{tag}o][{tag}i];");
+                fc += &o.grade.chain(settings, work, &tag, size, when, o.cut.as_ref(), &format!("{tag}i"), &format!("{tag}n"))?;
+                fc += &format!("[{tag}n][{tag}o]blend=all_mode=normal:all_opacity={k:.4},format=yuv420p[{to}];");
+            } else {
+                fc += &o.grade.chain(settings, work, &tag, size, when, o.cut.as_ref(), &cur, &to)?;
+            }
+            cur = format!("c{}", n + 1);
+            continue;
+        }
         if o.gif {
             c.args(["-ignore_loop", "0", "-t", &format!("{:.4}", o.dur), "-i"]);
         } else if o.video {

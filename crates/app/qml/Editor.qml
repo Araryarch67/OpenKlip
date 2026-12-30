@@ -102,6 +102,7 @@ FocusScope {
     property var huruf: ({})
     function teksTemplate(id) { const lama = doc.text.map(x => x.id); aksi("editor.text", {t: t, template: id}); const b = doc.text.find(x => !lama.includes(x.id)); if (b) sel = b.id }
     function teksBaru(p) { const lama = doc.text.map(x => x.id); aksi("editor.text", {t: t}); const b = doc.text.find(x => !lama.includes(x.id)); if (b) { sel = b.id; if (p) set(b.id, p) } }
+    function adjustmentBaru() { const lama = doc.overlay.map(x => x.id); aksi("editor.adjust", {t: t}); const b = doc.overlay.find(x => !lama.includes(x.id)); if (b) sel = b.id }
     function hapus(rapat) { if (pilih.length) aksi("editor.delete", rapat === undefined ? {ids: pilih} : {ids: pilih, ripple: rapat}) }
     function salin() { if (pilih.length) { const r = aksi("editor.copy", {ids: pilih}); if (r) Store.toast = {kind: "ok", text: salinan + " klip disalin"} } }
     function tempel() { if (!salinan) return; const r = aksi("editor.paste", {t: t}); if (r && r.new) pilihBanyak(r.new) }

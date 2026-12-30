@@ -684,7 +684,7 @@ impl Doc {
             }
         }
         if let Some(a) = first(&c.overlay, |x| x.id, c.lead) {
-            for o in self.overlay.iter_mut().filter(|o| ids.contains(&o.id)) {
+            for o in self.overlay.iter_mut().filter(|o| ids.contains(&o.id) && o.adjust == a.adjust) {
                 let keep = o.clone();
                 *o = Overlay {
                     id: keep.id, src: keep.src, video: keep.video, shape: keep.shape, color: keep.color, start: keep.start, dur: keep.dur, inp: keep.inp, src_dur: keep.src_dur,
@@ -730,7 +730,7 @@ impl Doc {
             }
             return Ok(());
         }
-        let o = self.overlay.iter_mut().find(|o| o.id == id && o.shape.is_empty()).context("pilih klip video atau overlay yang mau diganti")?;
+        let o = self.overlay.iter_mut().find(|o| o.id == id && o.shape.is_empty() && !o.adjust).context("pilih klip video atau overlay yang mau diganti")?;
         (o.src, o.video, o.gif, o.src_dur, o.has_audio, o.inp) = (new.src.clone(), true, false, new.src_dur, new.has_audio, 0.0);
         o.dur = o.dur.min(new.src_dur);
         Ok(())

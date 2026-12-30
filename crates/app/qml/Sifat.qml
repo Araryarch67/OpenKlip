@@ -152,6 +152,75 @@ Rectangle {
             Btn { text: "Invert mask"; on: !!root.cut && root.cut.invert; onClicked: mg.c("invert", !root.cut.invert) } }
     }
 
+    // Warna lanjutan untuk klip video dan adjustment layer.
+    component Lanjutan: ColumnLayout {
+        id: lj
+        property var g: ({})
+        property bool kunciLapis: false
+        property int warna: 0
+        property string kanal: "curve"
+        readonly property var kedua: g.second || []
+        function k(n, v) { const o = {}; o[n] = v; root.p(kunciLapis ? {grade: o} : {fx: {grade: o}}) }
+        function hsl(i, v) { k("hsl", g.hsl.map((b, n) => n === warna ? b.map((x, m) => m === i ? v : x) : b)) }
+        function dua(i, o) { k("second", kedua.map((s, n) => n === i ? Object.assign({}, s, o) : s)) }
+        Layout.fillWidth: true; spacing: 9
+        Bagian { judul: "Terang dan warna"
+            Repeater {
+                model: [["Highlight", "highlights"], ["Shadow", "shadows"], ["White", "whites"], ["Black", "blacks"], ["Tint", "tint"], ["Vibrance", "vibrance"]]
+                delegate: Geser { required property var modelData; label: modelData[0]; from: -100; nol: 0; value: Math.round((lj.g[modelData[1]] || 0) * 100); onDipasang: v => lj.k(modelData[1], v / 100) }
+            } }
+        Bagian { judul: "Kurva RGB"; buka: false
+            Grup { Repeater { model: [["Semua", "curve"], ["Red", "curve_r"], ["Green", "curve_g"], ["Blue", "curve_b"]]; delegate: Btn { required property var modelData; text: modelData[0]; on: lj.kanal === modelData[1]; onClicked: lj.kanal = modelData[1] } } }
+            KurvaWarna { Layout.fillWidth: true; titik: lj.g[lj.kanal] || []; garis: ({curve: Theme.text, curve_r: "#ff6b6b", curve_g: "#5fd38a", curve_b: "#6ba4ff"})[lj.kanal]; onJadi: l => lj.k(lj.kanal, l) }
+            Txt { text: "Klik dua kali di garis untuk menambah titik, klik dua kali di titik untuk membuangnya."; dim: true; font.pixelSize: 12; Layout.fillWidth: true }
+            Btn { visible: (lj.g[lj.kanal] || []).length > 0; text: "Reset kurva"; onClicked: lj.k(lj.kanal, []) } }
+        Bagian { judul: "Color wheels"; buka: false
+            RowLayout { Layout.fillWidth: true; spacing: 8
+                Repeater { model: [["Lift", "lift"], ["Gamma", "gamma"], ["Gain", "gain"]]; delegate: RodaWarna { required property var modelData; Layout.fillWidth: true; Layout.preferredWidth: 1; label: modelData[0]; nilai: lj.g[modelData[1]] || [0, 0, 0, 0]; onJadi: v => lj.k(modelData[1], v) } } }
+            Repeater { model: [["Terang lift", "lift"], ["Terang gamma", "gamma"], ["Terang gain", "gain"]]; delegate: Geser { required property var modelData; label: modelData[0]; lebarLabel: 100; from: -100; nol: 0; readonly property var w: lj.g[modelData[1]] || [0, 0, 0, 0]; value: Math.round(w[3] * 100); onDipasang: v => lj.k(modelData[1], [w[0], w[1], w[2], v / 100]) } }
+            Btn { text: "Reset wheels"; onClicked: root.p(lj.kunciLapis ? {grade: {lift: [0, 0, 0, 0], gamma: [0, 0, 0, 0], gain: [0, 0, 0, 0]}} : {fx: {grade: {lift: [0, 0, 0, 0], gamma: [0, 0, 0, 0], gain: [0, 0, 0, 0]}}}) } }
+        Bagian { judul: "HSL per warna"; buka: false
+            RowLayout { Layout.fillWidth: true; spacing: 4
+                Repeater { model: Store.catalog.hsl_bands; delegate: Rectangle { required property var modelData; required property int index; Layout.fillWidth: true; implicitHeight: 28; radius: 8; color: modelData.color; border { width: lj.warna === index ? 3 : 0; color: Theme.text }
+                    Accessible.name: modelData.name; Accessible.role: Accessible.Button
+                    TapHandler { onTapped: lj.warna = index } HoverHandler { cursorShape: Qt.PointingHandCursor } } } }
+            Txt { text: (Store.catalog.hsl_bands[lj.warna] || {name: ""}).name; font.pixelSize: 13 }
+            Repeater { model: ["Hue", "Saturasi", "Luminance"]; delegate: Geser { required property string modelData; required property int index; label: modelData; from: -100; nol: 0; value: Math.round(((lj.g.hsl || [])[lj.warna] || [0, 0, 0])[index] * 100); onDipasang: v => lj.hsl(index, v / 100) } } }
+        Bagian { judul: "Secondary"; buka: lj.kedua.length > 0
+            Txt { text: "Ubah satu warna atau satu area saja, misalnya langit atau wajah."; dim: true; font.pixelSize: 12; Layout.fillWidth: true }
+            Repeater {
+                model: lj.kedua.length
+                delegate: ColumnLayout {
+                    id: sk
+                    required property int index
+                    readonly property var s: lj.kedua[index] || Store.catalog.second
+                    Layout.fillWidth: true; spacing: 9
+                    RowLayout { Layout.fillWidth: true; Txt { text: "Koreksi " + (sk.index + 1); bold: true; font.pixelSize: 13; Layout.fillWidth: true } Btn { flat2: true; ikon: "hapus"; tip: "Hapus koreksi"; onClicked: lj.k("second", lj.kedua.filter((_, n) => n !== sk.index)) } }
+                    Grup { Btn { text: "Warna tertentu"; on: sk.s.by_color; onClicked: lj.dua(sk.index, {by_color: !sk.s.by_color}) } Btn { text: "Area tertentu"; on: !!sk.s.area; onClicked: lj.dua(sk.index, {area: sk.s.area ? null : {shape: "bulat", x: 0.5, y: 0.5, w: 0.5, h: 0.5, r: 0, feather: 40, round: 0, invert: false}}) } }
+                    ColumnLayout { visible: sk.s.by_color; Layout.fillWidth: true; spacing: 9
+                        Rectangle { Layout.fillWidth: true; implicitHeight: 10; radius: 5; gradient: Gradient { orientation: Gradient.Horizontal; GradientStop { position: 0; color: "#e04040" } GradientStop { position: 0.167; color: "#e0e040" } GradientStop { position: 0.333; color: "#40e040" } GradientStop { position: 0.5; color: "#40e0e0" } GradientStop { position: 0.667; color: "#4040e0" } GradientStop { position: 0.833; color: "#e040e0" } GradientStop { position: 1; color: "#e04040" } }
+                            Rectangle { width: 4; height: 18; radius: 2; y: -4; x: sk.s.hue / 360 * (parent.width - 4); color: Theme.text } }
+                        Geser { label: "Warna"; to: 360; satuan: "°"; value: Math.round(sk.s.hue); onDipasang: v => lj.dua(sk.index, {hue: v}) }
+                        Geser { label: "Lebar warna"; from: 5; to: 180; nol: 50; satuan: "°"; value: Math.round(sk.s.range); onDipasang: v => lj.dua(sk.index, {range: v}) } }
+                    ColumnLayout { visible: !!sk.s.area; Layout.fillWidth: true; spacing: 9
+                        readonly property var a: sk.s.area || {shape: "bulat", x: 0.5, y: 0.5, w: 0.5, h: 0.5, feather: 40, invert: false}
+                        id: ar
+                        function c(k, v) { const o = Object.assign({}, a); o[k] = v; lj.dua(sk.index, {area: o}) }
+                        Grup { Repeater { model: [["bulat", "Lingkaran"], ["kotak", "Kotak"], ["belah", "Split"]]; delegate: Btn { required property var modelData; text: modelData[1]; on: ar.a.shape === modelData[0]; onClicked: ar.c("shape", modelData[0]) } } }
+                        Repeater { model: [["Posisi X", "x", -20, 120], ["Posisi Y", "y", -20, 120], ["Lebar", "w", 2, 200], ["Tinggi", "h", 2, 200]]; delegate: Geser { required property var modelData; label: modelData[0]; from: modelData[2]; to: modelData[3]; nol: 50; satuan: "%"; value: Math.round(ar.a[modelData[1]] * 100); onDipasang: v => ar.c(modelData[1], v / 100) } }
+                        Geser { label: "Rotasi"; from: -180; to: 180; nol: 0; satuan: "°"; value: ar.a.r || 0; onDipasang: v => ar.c("r", v) }
+                        Geser { label: "Feather"; satuan: "%"; value: ar.a.feather; onDipasang: v => ar.c("feather", v) }
+                        Btn { text: "Balik area"; on: ar.a.invert; onClicked: ar.c("invert", !ar.a.invert) } }
+                    Geser { label: "Geser hue"; from: -180; to: 180; nol: 0; satuan: "°"; value: Math.round(sk.s.shift); onDipasang: v => lj.dua(sk.index, {shift: v}) }
+                    Repeater { model: [["Saturasi", "saturation"], ["Luminance", "light"], ["Kontras", "contrast"], ["Temperature", "temperature"]]; delegate: Geser { required property var modelData; label: modelData[0]; from: -100; nol: 0; value: Math.round(sk.s[modelData[1]] * 100); onDipasang: v => lj.dua(sk.index, Object.fromEntries([[modelData[1], v / 100]])) } }
+                }
+            }
+            Btn { visible: lj.kedua.length < 4; text: "Tambah koreksi"; ikon: "tambah"; onClicked: lj.k("second", lj.kedua.concat([Store.catalog.second])) } }
+        Bagian { judul: "Scope"; buka: false
+            Skop { Layout.fillWidth: true; ed: root.ed } }
+        Geser { label: "Kekuatan"; nol: 100; satuan: "%"; value: Math.round((lj.g.strength === undefined ? 1 : lj.g.strength) * 100); onDipasang: v => lj.k("strength", v / 100) }
+    }
+
     Kosong { anchors.centerIn: parent; width: parent.width - 40; visible: !root.m; ikon: "tangan"; judul: "Pilih klip"; isi: "Klik klip di timeline atau item di pratinjau untuk mengaturnya." }
     Flickable {
         anchors { fill: parent; margins: 14 }
@@ -162,7 +231,7 @@ Rectangle {
             id: kol
             width: parent.width - 6
             spacing: 9
-            Txt { bold: true; Layout.fillWidth: true; elide: Text.ElideMiddle; wrapMode: Text.NoWrap; text: !root.m ? "" : root.j === "text" ? "Teks" : root.m.shape ? "Bentuk" : root.j === "overlay" && !root.m.video ? "Gambar" : root.m.src ? Theme.berkas(root.m.src) : "Layar hitam" }
+            Txt { bold: true; Layout.fillWidth: true; elide: Text.ElideMiddle; wrapMode: Text.NoWrap; text: !root.m ? "" : root.j === "text" ? "Teks" : root.m.adjust ? "Adjustment layer" : root.m.shape ? "Bentuk" : root.j === "overlay" && !root.m.video ? "Gambar" : root.m.src ? Theme.berkas(root.m.src) : "Layar hitam" }
             Txt { dim: true; font.pixelSize: 12; text: root.m ? Theme.jam(root.m.start) + " sampai " + Theme.jam(root.m.start + root.m.dur) + ", " + root.m.dur.toFixed(1).replace(".", ",") + " detik" : "" }
 
             Txt { visible: root.ed.pilih.length > 1; Layout.fillWidth: true; color: Theme.accent; font.pixelSize: 12; text: root.ed.pilih.length + " klip dipilih. Perubahan di sini berlaku untuk semua yang sejenis." }
@@ -272,8 +341,13 @@ Rectangle {
                     }
                     Geser { label: "Hue"; from: -180; to: 180; nol: 0; satuan: "°"; value: root.fx.hue || 0; onDipasang: v => root.f("hue", v) }
                     Row { spacing: 6; Btn { text: root.fx.lut ? "Ganti LUT" : "Pasang LUT .cube"; onClicked: { root.berkas.jenis = "lut"; root.berkas.guna = "lut"; root.berkas.open() } } Btn { visible: !!root.fx.lut; text: "Lepas LUT"; onClicked: root.f("lut", "") } }
-                    Btn { text: "Kembalikan warna asli"; onClicked: root.ed.setFx(root.m.id, {look: "", lut: "", auto_color: false, brightness: 0, contrast: 0, saturation: 0, temperature: 0, hue: 0, sharpen: 0, vignette: 0, grain: 0, blur: 0}) }
+                    Lanjutan { g: root.fx.grade || Store.catalog.grade; kunciLapis: false }
+                    Btn { text: "Kembalikan warna asli"; onClicked: root.ed.setFx(root.m.id, {grade: null, look: "", lut: "", auto_color: false, brightness: 0, contrast: 0, saturation: 0, temperature: 0, hue: 0, sharpen: 0, vignette: 0, grain: 0, blur: 0}) }
                     Btn { text: "Pakai di semua klip"; onClicked: root.ed.aksi("editor.all", {id: root.m.id, transition: false}) }
+                    Bagian { judul: "Samakan warna"; visible: root.ed.doc.video.filter(v => !!v.src).length > 1
+                        Baris { label: "Tiru klip"; Pilih { Layout.fillWidth: true; value: ""; opsi: [{id: "", name: "Pilih klip acuan"}].concat(root.ed.doc.video.map((v, i) => ({id: String(v.id), name: "Klip " + (i + 1), src: v.src})).filter(v => v.src && (!root.m || v.id !== String(root.m.id)))); onDipilih: i => { if (i) root.ed.aksi("editor.match_color", {from: Number(i), ids: [root.m.id]}) } } }
+                        Btn { text: "Samakan semua klip dengan ini"; onClicked: root.ed.aksi("editor.match_color", {from: root.m.id}) }
+                        Btn { visible: !!root.fx.grade && !!root.fx.grade.matched; text: "Lepas penyamaan"; onClicked: root.f("grade", {matched: []}) } }
                 }
                 ColumnLayout {
                     visible: root.tab === "Efek"; Layout.fillWidth: true; spacing: 9
@@ -292,7 +366,7 @@ Rectangle {
 
             // ---------- lapisan ----------
             ColumnLayout {
-                visible: root.j === "overlay"; Layout.fillWidth: true; spacing: 9
+                visible: root.j === "overlay" && !lp.o.adjust; Layout.fillWidth: true; spacing: 9
                 readonly property var o: root.jenis("overlay", {shape: "", color: "#ffd60a", aspect: 1, to: null, has_audio: false, muted: false, x: 0.5, y: 0.5, w: 0.4, opacity: 100, rotation: 0, mask: "", key: "", anim: "", gain_db: 0})
                 id: lp
                 Baris { visible: !!lp.o.shape; label: "Warna"; Warna { value: lp.o.color || "#ffd60a"; onDipasang: c => root.ed.aksi("editor.shape", {id: root.m.id, color: c}) } }
@@ -321,6 +395,17 @@ Rectangle {
                     Repeater { model: [["Akhir X", 0], ["Akhir Y", 1], ["Akhir ukuran", 2]]; delegate: Geser { required property var modelData; label: modelData[0]; from: modelData[1] === 2 ? 3 : -20; to: modelData[1] === 2 ? 200 : 120; satuan: "%"; value: lp.o.to ? Math.round(lp.o.to[modelData[1]] * 100) : 50; onDipasang: v => { const z = lp.o.to.slice(); z[modelData[1]] = v / 100; root.p({to: z}) } } } }
                 Geser { visible: !!lp.o.has_audio; label: "Volume"; from: -30; to: 20; nol: 0; satuan: " dB"; value: lp.o.gain_db; onDipasang: v => root.p({gain_db: v}) }
                 Btn { visible: !!lp.o.has_audio; text: lp.o.muted ? "Mute" : "Audio aktif"; on: !!lp.o.muted; onClicked: root.p({muted: !lp.o.muted}) }
+            }
+
+            // ---------- adjustment layer ----------
+            ColumnLayout {
+                visible: root.j === "overlay" && !!lp.o.adjust; Layout.fillWidth: true; spacing: 9
+                Txt { text: "Mewarnai semua klip di bawahnya selama layer ini tampil."; dim: true; font.pixelSize: 13; Layout.fillWidth: true }
+                Geser { label: "Opacity"; to: 100; nol: 100; satuan: "%"; value: Math.round(lp.o.opacity); onDipasang: v => root.p({opacity: v}) }
+                Lanjutan { g: lp.o.grade || Store.catalog.grade; kunciLapis: true }
+                Bagian { judul: "Mask"; buka: !!root.cut
+                    Masking {} }
+                Btn { text: "Kembalikan warna asli"; onClicked: root.p({grade: null}) }
             }
 
             // ---------- suara ----------
