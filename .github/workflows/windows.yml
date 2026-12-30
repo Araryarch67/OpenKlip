@@ -28,15 +28,26 @@ jobs:
           windeployqt --release --no-compiler-runtime --qmldir crates\app\qml OpenKlip\openklip.exe
           $crt = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\14*\x64\Microsoft.VC143.CRT" -Directory | Select-Object -Last 1
           copy "$($crt.FullName)\*.dll" OpenKlip\
-      - name: Coba jalankan
+      - name: Buat installer
         run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $versi = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          & $iscc /Qp "/DVersi=$versi" packaging\openklip.iss
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Coba pasang dan jalankan
+        run: |
+          $dir = "$env:RUNNER_TEMP\Terpasang"
+          $i = Start-Process .\OpenKlip-Setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$dir" -Wait -PassThru
+          if ($i.ExitCode) { exit 1 }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\OpenKlip.lnk")) { echo "shortcut tidak ada"; exit 1 }
           $env:OPENKLIP_HOME = "$env:RUNNER_TEMP\rumah"
           $env:QT_FORCE_STDERR_LOGGING = "1"
           # Qt milik mesin CI disingkirkan supaya berkas yang tertinggal dari paket ketahuan.
           $env:PATH = "C:\Windows\System32;C:\Windows"
           Remove-Item Env:QT_PLUGIN_PATH, Env:QML2_IMPORT_PATH, Env:QML_IMPORT_PATH -ErrorAction SilentlyContinue
           Rename-Item $env:QT_ROOT_DIR "$(Split-Path $env:QT_ROOT_DIR -Leaf)-mati"
-          $p = Start-Process OpenKlip\openklip.exe -ArgumentList "--uji", "$PWD\packaging\cek.qml" -RedirectStandardError cek.log -RedirectStandardOutput cek.txt -PassThru
+          $p = Start-Process "$dir\openklip.exe" -ArgumentList "--uji", "$PWD\packaging\cek.qml" -RedirectStandardError cek.log -RedirectStandardOutput cek.txt -PassThru
           if (-not $p.WaitForExit(90000)) { $p.Kill() }
           $log = Get-Content cek.log -Raw
           echo $log
@@ -46,3 +57,7 @@ jobs:
         with:
           name: OpenKlip-Windows
           path: OpenKlip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenKlip-Setup
+          path: OpenKlip-Setup.exe

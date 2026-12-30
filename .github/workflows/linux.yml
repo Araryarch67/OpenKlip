@@ -39,19 +39,45 @@ jobs:
           mkdir -p AppDir/usr/plugins/multimedia
           cp "$QT_ROOT_DIR/plugins/multimedia/libffmpegmediaplugin.so" AppDir/usr/plugins/multimedia/
           ./linuxdeploy-x86_64.AppImage --appdir AppDir --deploy-deps-only AppDir/usr/plugins/multimedia -e target/release/openklip -d packaging/openklip.desktop -i packaging/openklip.svg --plugin qt --output appimage
+      - name: Buat paket deb
+        run: |
+          versi=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          mkdir -p deb/DEBIAN deb/opt deb/usr/bin deb/usr/share/applications deb/usr/share/icons/hicolor/scalable/apps
+          cp -a AppDir deb/opt/openklip
+          ln -s /opt/openklip/usr/bin/openklip deb/usr/bin/openklip
+          cp packaging/openklip.desktop deb/usr/share/applications/
+          cp packaging/openklip.svg deb/usr/share/icons/hicolor/scalable/apps/
+          cat > deb/DEBIAN/control <<E
+          Package: openklip
+          Version: $versi
+          Architecture: amd64
+          Maintainer: OpenKlip <https://github.com/Araryarch67/OpenKlip>
+          Depends: ffmpeg, libc6 (>= 2.35), libgl1, libegl1, libxkbcommon-x11-0, libxcb-cursor0, libpulse0
+          Section: video
+          Priority: optional
+          Homepage: https://github.com/Araryarch67/OpenKlip
+          Description: Cari momen live, sunting jadi klip, lalu posting
+          E
+          dpkg-deb --root-owner-group --build deb OpenKlip-amd64.deb
       - name: Coba jalankan
         run: |
           echo '{"jsonrpc":"2.0","id":1,"method":"initialize"}' | APPIMAGE_EXTRACT_AND_RUN=1 ./OpenKlip-x86_64.AppImage mcp | grep '"name":"openklip"'
           # Qt milik mesin CI disingkirkan supaya berkas yang tertinggal dari paket ketahuan.
           unset LD_LIBRARY_PATH QT_PLUGIN_PATH QML2_IMPORT_PATH QML_IMPORT_PATH
           mv "$QT_ROOT_DIR" "$QT_ROOT_DIR-mati"
-          export APPIMAGE_EXTRACT_AND_RUN=1 OPENKLIP_HOME=$RUNNER_TEMP/rumah QT_FORCE_STDERR_LOGGING=1
-          timeout 90 xvfb-run -a ./OpenKlip-x86_64.AppImage --uji $PWD/packaging/cek.qml > cek.log 2>&1 || true
+          export APPIMAGE_EXTRACT_AND_RUN=1 QT_FORCE_STDERR_LOGGING=1
+          sudo apt-get install -y ./OpenKlip-amd64.deb
+          for app in ./OpenKlip-x86_64.AppImage /usr/bin/openklip; do
+          export OPENKLIP_HOME=$(mktemp -d)
+          timeout 90 xvfb-run -a $app --uji $PWD/packaging/cek.qml > cek.log 2>&1 || true
           cat cek.log
           grep -q "CEK SELESAI 1 1" cek.log
           grep -q "Using Qt multimedia with FFmpeg" cek.log
-          ! grep -E "qrc:.*(Error|is not|Unable|unavailable|Cannot)|is not installed|Not available" cek.log
+          ! grep -E "qrc:.*(Error|is not|Unable|unavailable|Cannot)|is not installed|Not available" cek.log || exit 1
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: OpenKlip-Linux
-          path: OpenKlip-x86_64.AppImage
+          path: |
+            OpenKlip-x86_64.AppImage
+            OpenKlip-amd64.deb

@@ -14,4 +14,12 @@ fn main() {
         .qt_module("QuickControls2")
         .files(["src/bridge.rs"])
         .build();
+    // Ikon dan keterangan berkas `openklip.exe`.
+    #[cfg(windows)]
+    winresource::WindowsResource::new()
+        .set_icon("../../packaging/openklip.ico")
+        .set("ProductName", "OpenKlip")
+        .set("FileDescription", "OpenKlip")
+        .compile()
+        .unwrap();
 }

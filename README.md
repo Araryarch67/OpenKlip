@@ -6,8 +6,9 @@ Aplikasi desktop untuk mencari satu momen live yang lengkap, mengeditnya jadi kl
 
 Unduh dari [halaman rilis](https://github.com/Araryarch67/OpenKlip/releases):
 
-- **Windows 10 atau 11:** ekstrak `OpenKlip-Windows.zip`, lalu buka `openklip.exe`. Aplikasinya belum bertanda tangan, jadi Windows mungkin menampilkan peringatan SmartScreen.
-- **Linux:** izinkan `OpenKlip-x86_64.AppImage` dijalankan (klik kanan › Properti), lalu buka.
+- **Windows 10 atau 11:** unduh dan buka `OpenKlip-Setup.exe`. Kalau tidak mau memasang, ekstrak `OpenKlip-Windows-portable.zip` lalu buka `openklip.exe`. Aplikasinya belum bertanda tangan, jadi Windows mungkin menampilkan peringatan SmartScreen.
+- **Ubuntu 22.04, Debian 12, atau yang lebih baru:** pasang `OpenKlip-amd64.deb`.
+- **Linux lain:** izinkan `OpenKlip-x86_64.AppImage` dijalankan (klik kanan › Properti), lalu buka.
 
 Di Windows, FFmpeg, yt-dlp, dan alat lain bisa dipasang dari dalam aplikasi. Di Linux, pasang FFmpeg lewat pengelola paketmu dulu, misalnya `sudo apt install ffmpeg`; yt-dlp tetap bisa dipasang dari aplikasi.
 
@@ -91,4 +92,4 @@ Data aplikasi bisa dipindah dengan variabel `OPENKLIP_HOME`. Alur GitHub Actions
 
 ## Komponen pihak ketiga
 
-Font Inter dan Bangers memakai lisensi OFL ([Inter](crates/core/assets/OFL-Inter.txt), [Bangers](crates/core/assets/OFL-Bangers.txt)). Gaya animasi diunduh dari [claude-animation-skills](https://github.com/artemnovitckii/claude-animation-skills) (MIT) saat kamu memasangnya. OpenPost dijalankan sebagai program terpisah dan kodenya tidak disalin ke sini.
+Font Inter dan Bangers memakai lisensi OFL ([Inter](crates/core/assets/OFL-Inter.txt), [Bangers](crates/core/assets/OFL-Bangers.txt)). Gaya animasi diunduh dari [claude-animation-skills](https://github.com/artemnovitckii/claude-animation-skills) (MIT) saat kamu memasangnya. Paket siap pakai menyertakan Qt dan pustaka FFmpeg-nya (LGPL). OpenPost dijalankan sebagai program terpisah dan kodenya tidak disalin ke sini.
