@@ -23,7 +23,7 @@ Rectangle {
         ColumnLayout {
             id: kol
             width: parent.width - 6; spacing: 9
-            Txt { text: "Lapisan"; bold: true }
+            Txt { text: "Layer"; bold: true }
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 2
                 Txt { visible: !root.ed.h || !root.ed.h.layers.length; text: "Belum ada isi"; dim: true; font.pixelSize: 13 }
@@ -43,7 +43,7 @@ Rectangle {
                                 text: lb.modelData.type === "text" ? lb.modelData.text.replace(/\n/g, " ") : lb.modelData.type === "image" ? lb.modelData.src.split(/[\/\\]/).pop() : lb.modelData.type === "draw" ? "Coretan" : (Store.catalog.shapes.find(s => s.id === lb.modelData.shape) || {name: "Bentuk"}).name }
                             Btn { flat2: true; padding: 5; leftPadding: 5; visible: hv.hovered || root.ed.sel === lb.modelData.id; ikon: "atas"; tip: "Naikkan"; onClicked: root.ed.urutan(lb.modelData.id, 1) }
                             Btn { flat2: true; padding: 5; leftPadding: 5; visible: hv.hovered || root.ed.sel === lb.modelData.id; ikon: "bawah"; tip: "Turunkan"; onClicked: root.ed.urutan(lb.modelData.id, -1) }
-                            Btn { flat2: true; padding: 5; leftPadding: 5; ikon: lb.modelData.lock ? "kunci" : "buka"; tip: "Kunci"; visible: hv.hovered || !!lb.modelData.lock; onClicked: root.ed.set(lb.modelData.id, {lock: !lb.modelData.lock}) }
+                            Btn { flat2: true; padding: 5; leftPadding: 5; ikon: lb.modelData.lock ? "kunci" : "buka"; tip: "Lock"; visible: hv.hovered || !!lb.modelData.lock; onClicked: root.ed.set(lb.modelData.id, {lock: !lb.modelData.lock}) }
                             Btn { flat2: true; padding: 5; leftPadding: 5; ikon: lb.modelData.hide ? "matatutup" : "mata"; tip: "Tampil atau sembunyi"; visible: hv.hovered || !!lb.modelData.hide; onClicked: root.ed.set(lb.modelData.id, {hide: !lb.modelData.hide}) }
                         }
                     }
@@ -84,7 +84,7 @@ Rectangle {
                     Geser { label: "Ukuran"; from: 10; to: 500; value: Math.round(root.m.size * 1000); onDipasang: v => root.p({size: v / 1000}) }
                     Geser { label: "Lebar"; from: 5; to: 150; satuan: "%"; value: Math.round(root.m.w * 100); onDipasang: v => root.p({w: v / 100}) }
                     Baris { label: "Warna"; Warna { value: root.m.color; onDipasang: c => root.p({color: c}) } }
-                    Baris { label: "Garis tepi"; Warna { value: root.m.stroke || ""; bolehKosong: true; onDipasang: c => root.p({stroke: c}) } }
+                    Baris { label: "Outline"; Warna { value: root.m.stroke || ""; bolehKosong: true; onDipasang: c => root.p({stroke: c}) } }
                     Baris { label: "Kotak latar"; Warna { value: root.m.box || ""; bolehKosong: true; onDipasang: c => root.p({box: c}) } }
                     Flow { Layout.fillWidth: true; spacing: 6
                         Btn { text: "Tebal"; on: root.m.bold !== false; onClicked: root.p({bold: root.m.bold === false}) }
@@ -99,7 +99,7 @@ Rectangle {
                 Geser { visible: root.m.type !== "text"; label: "Lebar"; from: 1; to: 200; satuan: "%"; value: Math.round(root.m.w * 100); onDipasang: v => root.p(root.m.type === "image" || root.m.type === "draw" ? {w: v / 100, h: root.m.h * v / 100 / root.m.w} : {w: v / 100}) }
                 Geser { visible: root.m.type === "shape" || root.m.type === "image"; label: "Tinggi"; from: 1; to: 200; satuan: "%"; value: Math.round(root.m.h * 100); onDipasang: v => root.p({h: v / 100}) }
                 Geser { label: "Putar"; from: -180; to: 180; nol: 0; satuan: "°"; value: root.m.rot > 180 ? root.m.rot - 360 : root.m.rot; onDipasang: v => root.p({rot: v}) }
-                Geser { label: "Kepekatan"; to: 100; satuan: "%"; value: Math.round(root.m.op * 100); onDipasang: v => root.p({op: v / 100}) }
+                Geser { label: "Opacity"; to: 100; satuan: "%"; value: Math.round(root.m.op * 100); onDipasang: v => root.p({op: v / 100}) }
                 Btn { text: "Bayangan"; on: !!root.m.shadow; onClicked: root.p({shadow: !root.m.shadow}) }
 
                 // foto
@@ -108,10 +108,10 @@ Rectangle {
                     Flow { Layout.fillWidth: true; spacing: 6
                         Btn { text: "Penuhi halaman"; onClicked: root.p({x: 0.5, y: 0.5, w: 1, h: root.ed.doc.h / root.ed.doc.w, rot: 0, fit: "cover"}) }
                         Btn { text: "Ganti foto"; onClicked: { root.berkas.guna = "ganti"; root.berkas.open() } }
-                        Btn { text: root.m.fit === "contain" ? "Tampilkan utuh" : "Penuhi bingkai"; tip: "Cara foto mengisi bingkainya"; onClicked: root.p({fit: root.m.fit === "contain" ? "cover" : "contain"}) } }
+                        Btn { text: root.m.fit === "contain" ? "Tampilkan utuh" : "Penuhi frame"; tip: "Cara foto mengisi frame"; onClicked: root.p({fit: root.m.fit === "contain" ? "cover" : "contain"}) } }
                     Geser { label: "Sudut bulat"; to: 100; satuan: "%"; value: Math.round((root.m.radius || 0) * 100); onDipasang: v => root.p({radius: v / 100}) }
-                    Geser { label: "Tepi"; to: 50; value: Math.round((root.m.bw || 0) * 1000); onDipasang: v => root.p({bw: v / 1000}) }
-                    Baris { visible: !!root.m.bw; label: "Warna tepi"; Warna { value: root.m.bc || "#ffffff"; onDipasang: c => root.p({bc: c}) } }
+                    Geser { label: "Border"; to: 50; value: Math.round((root.m.bw || 0) * 1000); onDipasang: v => root.p({bw: v / 1000}) }
+                    Baris { visible: !!root.m.bw; label: "Warna border"; Warna { value: root.m.bc || "#ffffff"; onDipasang: c => root.p({bc: c}) } }
                     Judul { text: "Tampilan cepat" }
                     Flow { Layout.fillWidth: true; spacing: 6; Repeater { model: [{id: "", name: "Asli"}].concat(Store.catalog.photo_looks || []); delegate: Btn { required property var modelData; text: modelData.name; on: root.a.look === modelData.id; onClicked: root.ed.atur("look", modelData.id) } } }
                     Judul { text: "Latar belakang" }
@@ -122,11 +122,11 @@ Rectangle {
                         onDipasang: v => { const c = root.a.crop.slice(); c[index] = v / 100; if (c[0] + c[2] < 0.92 && c[1] + c[3] < 0.92) root.ed.atur("crop", c) } } }
                     Flow { Layout.fillWidth: true; spacing: 6
                         Btn { text: "Putar 90°"; onClicked: root.ed.ubah((d, h) => { const l = h.layers.find(l => l.id === root.ed.sel); l.adj = Object.assign({}, l.adj || {}, {rotate: ((root.a.rotate || 0) + 90) % 360}); [l.w, l.h] = [l.h, l.w] }) }
-                        Btn { text: "Balik datar"; on: !!root.a.flip_h; onClicked: root.ed.atur("flip_h", !root.a.flip_h) }
-                        Btn { text: "Balik tegak"; on: !!root.a.flip_v; onClicked: root.ed.atur("flip_v", !root.a.flip_v) } }
+                        Btn { text: "Flip horizontal"; on: !!root.a.flip_h; onClicked: root.ed.atur("flip_h", !root.a.flip_h) }
+                        Btn { text: "Flip vertikal"; on: !!root.a.flip_v; onClicked: root.ed.atur("flip_v", !root.a.flip_v) } }
                     Judul { text: "Penyesuaian" }
                     Repeater {
-                        model: [["Kecerahan", "brightness", -100], ["Eksposur", "exposure", -100], ["Kontras", "contrast", -100], ["Area terang", "highlights", -100], ["Area gelap", "shadows", -100], ["Suhu", "temperature", -100], ["Rona hijau", "tint", -100], ["Kesegaran", "vibrance", -100], ["Saturasi", "saturation", -100], ["Pergeseran", "hue", -100], ["Tajam", "sharpen", 0], ["Kabur", "blur", 0], ["Bintik", "grain", 0], ["Vignette", "vignette", 0]]
+                        model: [["Kecerahan", "brightness", -100], ["Eksposur", "exposure", -100], ["Kontras", "contrast", -100], ["Area terang", "highlights", -100], ["Area gelap", "shadows", -100], ["Suhu", "temperature", -100], ["Tint", "tint", -100], ["Kesegaran", "vibrance", -100], ["Saturasi", "saturation", -100], ["Pergeseran", "hue", -100], ["Tajam", "sharpen", 0], ["Kabur", "blur", 0], ["Bintik", "grain", 0], ["Vignette", "vignette", 0]]
                         delegate: Geser { required property var modelData; label: modelData[0]; from: modelData[2]; to: 100; nol: 0; value: root.a[modelData[1]] || 0; onDipasang: v => root.ed.atur(modelData[1], v) }
                     }
                     Btn { text: "Kembalikan foto asli"; onClicked: root.p({adj: {}}) }

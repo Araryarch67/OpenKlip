@@ -7,9 +7,14 @@ Laman {
     judul: "Klip"
     property var pilihan: null
     property bool manual: false
+    property bool panjang: false
+    property var dipilih: []
+    readonly property var bahan: Store.clips.filter(c => c.output_path && c.kind !== "long" && c.status !== "failed")
+    readonly property bool landscape: !!k && k.kind === "long"
+    function pilih(id) { dipilih = dipilih.includes(id) ? dipilih.filter(x => x !== id) : dipilih.concat([id]) }
     readonly property var k: Store.clips.find(c => c.id === pilihan) || Store.clips[0] || null
     readonly property bool terkunci: !!k && k.publications.length > 0
-    aksi: [ Btn { text: root.manual ? "Tutup formulir" : "Klip manual"; ikon: root.manual ? "tutup" : "tambah"; onClicked: root.manual = !root.manual } ]
+    aksi: [ Btn { text: root.panjang ? "Tutup formulir" : "Video panjang"; ikon: root.panjang ? "tutup" : "klip"; onClicked: { root.panjang = !root.panjang; root.manual = false } }, Btn { text: root.manual ? "Tutup formulir" : "Klip manual"; ikon: root.manual ? "tutup" : "tambah"; onClicked: { root.manual = !root.manual; root.panjang = false } } ]
 
     Kartu {
         visible: root.manual
@@ -26,6 +31,30 @@ Laman {
         Btn { text: "Buat klip"; primary: true; enabled: !Store.job && mVideo.text && mAt.text
             onClicked: if (Store.call("clip.manual", {path: mVideo.text, at: mAt.text, hook: mHook.text, title: mJudul.text, transcript: mTrans.text}) !== undefined) root.manual = false }
         PilihBerkas { id: fd; property var target; onDipilih: p => target.text = p }
+    }
+    Kartu {
+        visible: root.panjang
+        judul: "Video panjang"
+        info: "Beberapa klip jadi satu video landscape untuk YouTube, lengkap dengan cuplikan pembuka, kartu judul, transisi, dan penutup."
+        Txt { visible: root.bahan.length < 2; text: "Butuh minimal dua klip yang sudah jadi."; dim: true; Layout.fillWidth: true }
+        Repeater {
+            model: root.bahan
+            delegate: Saklar { required property var modelData; Layout.fillWidth: true; text: modelData.title || "Tanpa judul"; checked: root.dipilih.includes(modelData.id); onDiubah: root.pilih(modelData.id) }
+        }
+        Txt {
+            readonly property int perlu: Math.ceil(Store.settings.long_minutes / 3)
+            visible: root.dipilih.length > 0
+            text: root.dipilih.length >= perlu ? "Targetnya " + Store.settings.long_minutes + " menit lebih. Tiap momen diambil lebih panjang dari live aslinya."
+                : "Untuk " + Store.settings.long_minutes + " menit, pilih sekitar " + perlu + " klip. Dengan " + root.dipilih.length + " klip hasilnya paling lama sekitar " + root.dipilih.length * 3 + " menit."
+            dim: true; wrapMode: Text.WordWrap; Layout.fillWidth: true
+        }
+        Isian { id: pJudul; label: "Judul (boleh kosong)"; placeholder: "Dibuatkan otomatis" }
+        RowLayout {
+            spacing: 12
+            Btn { text: root.dipilih.length > 1 ? "Gabungkan " + root.dipilih.length + " klip" : "Gabungkan klip"; primary: true; enabled: !Store.job && root.dipilih.length > 1
+                onClicked: if (Store.call("clip.long", {clips: root.dipilih, title: pJudul.text}) !== undefined) { root.panjang = false; root.dipilih = []; Store.page = "Alur" } }
+            Txt { text: "Musik dan pembuatan otomatis diatur di Pengaturan › Klip"; dim: true; font.pixelSize: 13; Layout.fillWidth: true }
+        }
     }
     Kosong { visible: !root.k; ikon: "klip"; judul: "Belum ada klip"; isi: "Klip otomatis, klip manual, dan hasil editor terkumpul di sini."; tombol: "Buka editor video"; onKlik: Store.page = "Editor" }
 
@@ -53,16 +82,18 @@ Laman {
                         Txt { text: modelData.title || "Tanpa judul"; font.pixelSize: 13; Layout.fillWidth: true; maximumLineCount: 2; elide: Text.ElideRight }
                         RowLayout {
                             Pill { text: modelData.label; kind: dari(modelData.status) }
+                            Pill { visible: modelData.kind === "long"; text: "Panjang" }
                             Txt { text: Theme.waktu(modelData.created_at); dim: true; font.pixelSize: 12 }
                         }
                     }
                 }
             }
         }
-        Player { Layout.preferredWidth: 300; Layout.preferredHeight: 533; Layout.alignment: Qt.AlignTop; path: root.k && root.k.output_path || "" }
+        Player { visible: !root.landscape; Layout.preferredWidth: 300; Layout.preferredHeight: 533; Layout.alignment: Qt.AlignTop; path: !root.landscape && root.k && root.k.output_path || "" }
         ColumnLayout {
             Layout.fillWidth: true; Layout.alignment: Qt.AlignTop
             spacing: 16
+            Player { visible: root.landscape; Layout.fillWidth: true; Layout.preferredHeight: width * 9 / 16; path: root.landscape ? root.k.output_path || "" : "" }
             Kartu {
                 judul: "Judul dan teks"
                 info: root.terkunci ? "Sudah masuk antrean, jadi teksnya dikunci." : ""

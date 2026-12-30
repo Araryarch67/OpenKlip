@@ -26,7 +26,7 @@ Kartu {
             Txt { visible: kn.modelData.rule !== "general" && String(kn.modelData.rule).includes("coc"); text: "Hanya tutorial serangan CoC yang lengkap dan berakhir bintang tiga"; dim: true; font.pixelSize: 13; Layout.leftMargin: 48 }
             Saklar { Layout.leftMargin: 48; Layout.fillWidth: true; font.pixelSize: 13; text: "Kanal ini mengizinkan saya mengambil videonya"; checked: kn.modelData.media_policy === "yt_dlp_allowed"; onDiubah: on => root.ubah(kn.index, {media_policy: on ? "yt_dlp_allowed" : "local_only"}) }
             RowLayout { Layout.leftMargin: 48; Txt { text: "Kamera wajah"; dim: true; font.pixelSize: 13 }
-                Pilih { value: kn.modelData.facecam || ""; opsi: [{id: "", name: "Tidak tetap"}, {id: "kiri_atas", name: "Kiri atas"}, {id: "kanan_atas", name: "Kanan atas"}, {id: "kiri_bawah", name: "Kiri bawah"}, {id: "kanan_bawah", name: "Kanan bawah"}]; onDipilih: i => root.ubah(kn.index, {facecam: i}) } }
+                Pilih { value: kn.modelData.facecam || ""; opsi: [{id: "", name: "Cari otomatis"}, {id: "kiri_atas", name: "Kiri atas"}, {id: "kanan_atas", name: "Kanan atas"}, {id: "kiri_bawah", name: "Kiri bawah"}, {id: "kanan_bawah", name: "Kanan bawah"}]; onDipilih: i => root.ubah(kn.index, {facecam: i}) } }
             Txt { visible: !!kn.info2 && !!kn.info2.last_scan_error; text: kn.info2 && kn.info2.last_scan_error || ""; color: Theme.warn; font.pixelSize: 13; Layout.leftMargin: 48; Layout.fillWidth: true }
         }
     }

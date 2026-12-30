@@ -7,13 +7,24 @@ Item {
     id: root
     property var runs: []
     property var events: []
+    property var flow: ({cycle: "", rows: []})
     property var candidates: []
     property var clips: []
     property var animations: []
     property var designs: []
     property var channels: []
     property var analytics: ({})
-    property var settings: ({channels: [], platforms: [], openpost_accounts: {}})
+    property var settings: ({channels: [], platforms: [], openpost_accounts: {}, accounts: {}})
+    property var accounts: []
+    property var posts: []
+    property var linking: null
+    property var apps: ({google: false, meta: false})
+    property int raise: 0
+    // Mesin posting sendiri tidak butuh sambungan apa pun untuk kalender, ide, dan pustaka.
+    readonly property bool sendiri: settings.posting_engine !== "openpost"
+    readonly property bool medsosSiap: sendiri || (openpost.connected && !!settings.openpost_workspace_id)
+    readonly property var akunMedsos: sendiri ? accounts.map(a => ({id: a.id, platform: a.platform, account_username: a.name, is_active: a.active, messaging_only: false})) : openpost.accounts.map(a => Object.assign({}, a, {account_username: "@" + a.account_username}))
+    readonly property bool adaAkun: sendiri ? accounts.length > 0 : openpost.connected
     property int imported: 0
     property bool paused: false
     property var next_run: null
@@ -25,6 +36,7 @@ Item {
     property var editor_clip: null
     property bool preparing: false
     property var preview: null
+    property var outro_preview: null
 
     property string page: "Ringkasan"
     property string settingTab: "Alat"

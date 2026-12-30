@@ -8,7 +8,7 @@ Laman {
     info: "Catat dulu, kembangkan nanti jadi post atau animasi"
     property var items: []
     property var ubah: null
-    readonly property bool siap: Store.openpost.connected && !!Store.settings.openpost_workspace_id
+    readonly property bool siap: Store.medsosSiap
     function muat() { if (siap) Store.ask("ideas.list", {limit: 100}, r => items = r.items || []) }
     onVisibleChanged: if (visible) muat()
     onSiapChanged: muat()

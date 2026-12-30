@@ -11,12 +11,12 @@ Laman {
     lebar: 1000
     property var akun: ({})
     property var files: []
-    property var media: [] // dari pustaka OpenPost: {id, video, name}
+    property var media: [] // dari pustaka: {id, video, name}
     property string waktu: "now"
     property bool sibuk: false
     property string kunci: Store.kunci()
     readonly property bool video: files.some(f => /\.(mp4|mov|mkv|webm|avi|m4v)$/i.test(f)) || media.some(m => m.video)
-    readonly property var pilih: Store.openpost.accounts.filter(a => akun[a.id] && a.is_active && !a.messaging_only)
+    readonly property var pilih: Store.akunMedsos.filter(a => akun[a.id] && a.is_active && !a.messaging_only)
     readonly property bool youtube: pilih.some(a => a.platform === "youtube")
     readonly property var batas: ({x: 280, bluesky: 300, threads: 500, mastodon: 500, instagram: 2200, tiktok: 2200, youtube: 5000, linkedin: 3000, facebook: 63206, pinterest: 500})
     function muat() {
@@ -40,7 +40,7 @@ Laman {
     }
     Terkunci {}
     RowLayout {
-        visible: Store.openpost.connected && !!Store.settings.openpost_workspace_id
+        visible: Store.medsosSiap
         spacing: 16
         Layout.fillWidth: true
         ColumnLayout {
@@ -83,6 +83,7 @@ Laman {
                     }
                     Btn { text: "Tambah foto atau video"; ikon: "unggah"; onClicked: fd.open() }
                 }
+                Txt { visible: Store.sendiri && !root.video && root.pilih.some(a => a.platform !== "facebook"); text: "YouTube dan Instagram butuh video. Foto dan teks saja bisa ke Facebook."; color: Theme.warn; font.pixelSize: 13; Layout.fillWidth: true }
                 PilihBerkas { id: fd; jenis: "media"; fileMode: FileDialog.OpenFiles; onDipilih: p => root.files = root.files.concat([p]) }
             }
         }
@@ -92,15 +93,16 @@ Laman {
             Kartu {
                 judul: "Terbit di"
                 jarak: 8
-                Txt { visible: !Store.openpost.accounts.length; dim: true; text: "Belum ada akun di OpenPost. Tambahkan akun di halaman OpenPost, lalu muat ulang."; Layout.fillWidth: true }
+                Txt { visible: !Store.akunMedsos.length; dim: true; text: "Belum ada akun yang tersambung."; Layout.fillWidth: true }
+                Btn { visible: !Store.akunMedsos.length; text: "Hubungkan akun"; onClicked: Store.buka("Pengaturan", "Posting") }
                 Repeater {
-                    model: Store.openpost.accounts.filter(a => !a.messaging_only)
+                    model: Store.akunMedsos.filter(a => !a.messaging_only)
                     delegate: Saklar {
                         required property var modelData
                         Layout.fillWidth: true
                         enabled: modelData.is_active
                         checked: !!root.akun[modelData.id]
-                        text: Theme.nama(modelData.platform) + "  @" + modelData.account_username + (modelData.is_active ? "" : " (perlu disambung ulang)")
+                        text: Theme.nama(modelData.platform) + "  " + modelData.account_username + (modelData.is_active ? "" : " (perlu disambung ulang)")
                         onDiubah: on => { const x = Object.assign({}, root.akun); x[modelData.id] = on; root.akun = x }
                     }
                 }
@@ -109,7 +111,7 @@ Laman {
                 judul: "Pengaturan"
                 visible: (root.files.length + root.media.length) > 0
                 Txt { text: "Bentuk"; dim: true; font.pixelSize: 13 }
-                Pilih { id: jenis; Layout.fillWidth: true; value: ""; opsi: root.video ? [{id: "", name: "Video pendek (Shorts, Reels)"}, {id: "video", name: "Video panjang"}, {id: "story", name: "Story"}] : [{id: "", name: "Post biasa"}, {id: "story", name: "Story"}]; onDipilih: i => value = i }
+                Pilih { id: jenis; Layout.fillWidth: true; value: ""; opsi: root.video ? [{id: "", name: "Video pendek (Shorts, Reels)"}, {id: "video", name: "Video panjang"}].concat(Store.sendiri ? [] : [{id: "story", name: "Story"}]) : [{id: "", name: "Post biasa"}].concat(Store.sendiri ? [] : [{id: "story", name: "Story"}]); onDipilih: i => value = i }
                 Txt { visible: root.youtube; text: "Privasi YouTube"; dim: true; font.pixelSize: 13 }
                 Pilih { id: priv; visible: root.youtube; Layout.fillWidth: true; value: Store.settings.youtube_privacy; opsi: [{id: "public", name: "Publik"}, {id: "unlisted", name: "Tidak publik"}, {id: "private", name: "Pribadi"}]; onDipilih: i => value = i }
             }
@@ -124,7 +126,7 @@ Laman {
                 Btn { visible: root.waktu === "schedule"; text: "Pakai slot kosong berikutnya"; onClicked: Store.ask("slots.next", {}, r => { if (r.slot_time) pw.atur(new Date(r.slot_time)); else Store.gagal("Belum ada jadwal rutin. Buat dulu di Kalender.") }) }
                 Btn { text: root.sibuk ? "Mengirim…" : root.waktu === "now" ? "Terbitkan" : "Jadwalkan post"; primary: true; Layout.fillWidth: true
                     enabled: !root.sibuk && root.pilih.length > 0 && (isi.text.trim() || (root.files.length + root.media.length)); onClicked: root.kirim(root.waktu) }
-                Btn { text: "Simpan sebagai draf"; Layout.fillWidth: true; enabled: !root.sibuk && !root.youtube && (isi.text.trim() || (root.files.length + root.media.length)); onClicked: root.kirim("draft") }
+                Btn { text: "Simpan sebagai draf"; Layout.fillWidth: true; enabled: !root.sibuk && (Store.sendiri || !root.youtube) && (isi.text.trim() || (root.files.length + root.media.length)); onClicked: root.kirim("draft") }
             }
         }
     }

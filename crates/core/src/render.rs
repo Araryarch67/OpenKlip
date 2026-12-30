@@ -2,7 +2,7 @@
 //! Mesin bawaan memakai FFmpeg. FilmCraft (lewat MCP) opsional untuk klip tanpa lapisan tambahan.
 
 use crate::config::Settings;
-use crate::editor::{AudioItem, Doc, Look, TextItem, VideoItem, snap, Overlay};
+use crate::editor::{AudioItem, Doc, Look, TextItem, TextStyle, VideoItem, snap, Overlay};
 use crate::mcp::McpClient;
 use crate::media::Word;
 use crate::{fx, proc};
@@ -18,6 +18,20 @@ pub const WIDTH: u32 = 1080;
 pub const HEIGHT: u32 = 1920;
 pub const FPS: u32 = 30;
 const OUTRO_SECONDS: f64 = 2.0;
+/// Efek suara penutup dipotong di sini supaya klip tidak molor.
+const MAX_SFX: f64 = 4.0;
+/// Bagian layar untuk kamera wajah pada susunan bertumpuk.
+pub const CAM_PART: f64 = 0.34;
+/// Pita blur di atas kamera wajah, tempat judul.
+pub const BAND: f64 = 0.12;
+/// Bagian lebar untuk wajah dan celahnya pada kanvas mendatar.
+pub const SIDE_PART: f64 = 0.34;
+const SIDE_GAP: u32 = 8;
+/// Potongan video per perintah FFmpeg; dokumen yang lebih panjang disatukan bertahap.
+const BATCH: usize = 16;
+pub const COMIC: &str = "Bangers";
+/// Jarak baris judul berwarna, kali ukuran teks. Sama dengan TeksKlip.qml.
+const LINE: f64 = 0.95;
 const BASE_ZOOM: f64 = 1.2;
 const TEXT_MARGIN: f64 = 70.0;
 /// Tick FilmCraft per detik.
@@ -34,13 +48,18 @@ pub struct RenderJob {
     pub video: PathBuf,
     pub plan: Plan,
     pub words: Vec<Word>,
-    /// Letak kamera wajah untuk close-up reaksi.
+    /// Letak kamera wajah; bila ada, wajah ditaruh di atas dan gameplay di bawah.
     #[serde(default)]
-    pub facecam: String,
+    pub cam: Option<[f64; 4]>,
+    /// Efek suara penutup dan panjangnya.
+    #[serde(default)]
+    pub end_sfx: Option<(PathBuf, f64)>,
     pub hook_voice: Option<PathBuf>,
     pub watermark_text: String,
     pub watermark_image: Option<PathBuf>,
-    pub outro_text: String,
+    /// Pembeda antar klip untuk pilihan acak.
+    #[serde(default)]
+    pub seed: u64,
     pub outro_video: Option<PathBuf>,
     pub output: PathBuf,
     pub work: PathBuf,
@@ -62,6 +81,8 @@ pub struct Subtitle {
     pub end: f64,
     pub text: String,
     pub emphasis: bool,
+    /// Awal tiap kata, dari awal kelompok.
+    pub words: Vec<f64>,
 }
 
 pub async fn probe(settings: &Settings, path: &Path) -> Result<MediaInfo> {
@@ -116,6 +137,10 @@ pub fn subtitles(plan: &Plan, words: &[Word]) -> Vec<Subtitle> {
                     start: offset + a.start.max(s.start) - s.start,
                     end: offset + b.end.min(s.end) - s.start,
                     text: g.iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ").to_uppercase(),
+                    words: g.iter().flat_map(|w| {
+                        let n = w.text.split_whitespace().count();
+                        (0..n).map(|k| (w.start + (w.end - w.start) * k as f64 / n as f64 - a.start.max(s.start)).max(0.0)).collect::<Vec<_>>()
+                    }).collect(),
                     emphasis: s.emphasis || g.iter().any(|w| crate::timeline::is_hype(&w.text)),
                 });
             }
@@ -152,16 +177,13 @@ pub async fn filmcraft_available(settings: &Settings) -> bool {
     proc::run(c, Duration::from_secs(10), "FilmCraft").await.is_ok()
 }
 
-/// Potongan [kiri, atas, kanan, bawah] yang menyisakan kamera wajah di salah satu sudut.
-fn facecam_crop(at: &str) -> Option<[f64; 4]> {
-    const W: f64 = 0.66;
-    Some(match at {
-        "kiri_atas" => [0.0, 0.0, W, W],
-        "kanan_atas" => [W, 0.0, 0.0, W],
-        "kiri_bawah" => [0.0, W, W, 0.0],
-        "kanan_bawah" => [W, W, 0.0, 0.0],
-        _ => return None,
-    })
+/// Dua kata terpanjang di judul diberi warna.
+pub(crate) fn accents(title: &str) -> Vec<usize> {
+    let mut w: Vec<(usize, usize)> = title.split_whitespace().map(|w| w.chars().filter(|c| c.is_alphanumeric()).count()).enumerate().filter(|w| w.1 > 3).collect();
+    w.sort_by_key(|x| std::cmp::Reverse(x.1));
+    let mut l: Vec<usize> = w.into_iter().take(2).map(|x| x.0).collect();
+    l.sort();
+    l
 }
 
 /// Susun dokumen edit dari rencana cerita: hook, isi, subtitle kinetik, watermark, outro.
@@ -172,6 +194,8 @@ pub async fn doc_from_job(settings: &Settings, job: &RenderJob) -> Result<Doc> {
     let text = |text: &str, start: f64, dur: f64, size: f64, y: f64| TextItem::new(text, start, dur, size, y);
     let mut d = Doc::default();
     let hook = job.plan.hook.trim();
+    // FilmCraft hanya bisa menggambar teks polos.
+    let simple = settings.renderer == "filmcraft" && job.cam.is_none();
     let mut hook_len = 2.8;
     if let Some(v) = &job.hook_voice {
         let len = audio_duration(settings, v).await?;
@@ -183,44 +207,78 @@ pub async fn doc_from_job(settings: &Settings, job: &RenderJob) -> Result<Doc> {
     }
     let content = d.video_end();
     let mut starts = vec![];
-    let face = facecam_crop(&job.facecam);
     for (i, s) in job.plan.segments.iter().enumerate() {
         starts.push(d.video_end());
         let dur = (s.end - s.start).min(info.duration - s.start);
         // Zoom bergantian menyamarkan sambungan dan menjaga gambar tetap hidup.
         let zoom = if s.emphasis { 1.75 } else if i % 2 == 0 { BASE_ZOOM } else { BASE_ZOOM + 0.25 };
         let mut v = VideoItem { zoom, push_in: s.emphasis, gain_db: if s.emphasis { 3.0 } else { 0.0 }, ..vid(s.start, dur) };
-        if s.emphasis && let Some(c) = face {
-            v.fx.crop = c;
+        if let Some([x, y, w, h]) = job.cam {
+            v.look = Look::Stacked;
+            // Reaksi: wajah lebih dekat, gameplay ikut mendekat.
+            let k = if s.emphasis { 0.85 } else { 1.0 };
+            v.cam = Some([x + w * (1.0 - k) / 2.0, y, w * k, h * k]);
+            v.zoom = if s.emphasis { 1.25 } else if i % 2 == 0 { 1.0 } else { 1.12 };
         }
         d.push_video(v);
     }
     if !hook.is_empty() {
-        d.push_text(text(hook, 0.0, hook_len, 92.0, 0.225));
+        if simple {
+            d.push_text(text(hook, 0.0, hook_len, 92.0, 0.225));
+        } else {
+            // Judul menetap sepanjang klip.
+            let title = hook.to_uppercase();
+            let lines = crate::outro::balanced(&title, if title.chars().count() > 16 { 2 } else { 1 });
+            // Selebar mungkin tanpa keluar dari pita judul.
+            let longest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(1) as f64;
+            let size = (2850.0 / longest).clamp(56.0, if lines.len() > 1 { 118.0 } else { 150.0 }).round();
+            let style = TextStyle { font: COMIC.into(), accent: accents(&title), ..Default::default() };
+            let title = lines.join("\n");
+            d.push_text(TextItem { style, ..text(&title, 0.0, d.video_end(), size, if job.cam.is_some() { 0.066 } else { 0.18 }) });
+        }
     }
-    for s in subtitles(&job.plan, &job.words) {
+    for (i, s) in subtitles(&job.plan, &job.words).into_iter().enumerate() {
+        if !simple {
+            let y = if job.cam.is_some() { BAND + CAM_PART } else { 0.74 };
+            let style = TextStyle {
+                font: COMIC.into(), anim: "kinetik".into(), times: s.words, rotation: if i % 2 == 0 { -2.5 } else { 2.5 }, ..Default::default()
+            };
+            d.push_text(TextItem {
+                color: if s.emphasis { "#ffd60a" } else { "#ffffff" }.into(), style,
+                ..text(&s.text, snap(content + s.start), snap(content + s.end) - snap(content + s.start), if s.emphasis { 160.0 } else { 142.0 }, y)
+            });
+            continue;
+        }
         d.push_text(TextItem {
             color: if s.emphasis { "#ffd60a" } else { "#ffffff" }.into(), pop: true,
             ..text(&s.text, content + s.start, s.end - s.start, 104.0, 0.74)
         });
     }
     if job.watermark_image.is_none() && !job.watermark_text.trim().is_empty() {
-        d.push_text(TextItem { opacity: 45.0, outline: false, ..text(&job.watermark_text, 0.0, d.video_end(), 54.0, 0.13) });
+        d.push_text(TextItem { opacity: 45.0, outline: false, ..text(&job.watermark_text, 0.0, d.video_end(), 54.0, if simple { 0.13 } else { 0.8 }) });
     }
     let end = d.video_end();
+    let sfx = job.end_sfx.as_ref().map(|(_, l)| l.min(MAX_SFX)).unwrap_or(0.0);
+    let card = snap(OUTRO_SECONDS.max(sfx));
     if let Some(o) = &job.outro_video {
         let ext = o.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-        let o = &if fx::IMAGE_EXT.contains(&ext.as_str()) { fx::still_video(settings, o, OUTRO_SECONDS).await? } else { o.clone() };
+        let o = &if fx::IMAGE_EXT.contains(&ext.as_str()) { fx::still_video(settings, o, card).await? } else { o.clone() };
         let i = probe(settings, o).await?;
         d.push_video(VideoItem {
             src: std::path::absolute(o)?.to_string_lossy().into_owned(), look: Look::Cover, src_dur: i.duration,
             has_audio: i.audio_codec.is_some(), ..vid(0.0, i.duration)
         });
-    } else if !job.outro_text.trim().is_empty() {
-        let brand = if job.watermark_text.trim().is_empty() { "EtaKlip" } else { &job.watermark_text };
-        d.push_video(VideoItem { src: String::new(), look: Look::Cover, has_audio: false, src_dur: OUTRO_SECONDS, ..vid(0.0, OUTRO_SECONDS) });
-        d.push_text(TextItem { color: "#ffd60a".into(), outline: false, ..text(brand, end, OUTRO_SECONDS, 130.0, 0.45) });
-        d.push_text(TextItem { outline: false, ..text(&job.outro_text, end, OUTRO_SECONDS, 56.0, 0.54) });
+    } else if !settings.outro_text.trim().is_empty() || !settings.outro_brand.trim().is_empty() {
+        let plain = Settings { outro_style: crate::outro::PLAIN.into(), ..settings.clone() };
+        let at = job.plan.segments.last().map(|s| s.start.max(s.end - card)).unwrap_or(0.0);
+        let o = crate::outro::Outro { src: &job.video, info: &info, cam: job.cam, at, dur: card, seed: job.seed };
+        crate::outro::push(if simple { &plain } else { settings }, &mut d, o, &job.work).await?;
+    }
+    if let Some((p, len)) = &job.end_sfx {
+        // Tanpa penutup, efeknya jatuh di detik-detik terakhir klip.
+        let at = end.min(d.video_end() - sfx).max(0.0);
+        let id = d.id();
+        d.audio.push(AudioItem { id, src_dur: *len, gain_db: -2.0, ..AudioItem::new(p.to_string_lossy().into_owned(), snap(at), sfx) });
     }
     Ok(d)
 }
@@ -258,8 +316,9 @@ pub async fn render_doc(settings: &Settings, doc: &Doc, watermark: Option<&Path>
     }
     std::fs::create_dir_all(work)?;
     prepare_output(output)?;
+    let doc = &doc.effective();
     let audible = !doc.audio.is_empty() || doc.video.iter().any(|v| v.has_audio && !v.muted) || doc.overlay.iter().any(|o| o.has_audio && !o.muted);
-    let doc = &fx::flatten(settings, doc).await?;
+    let doc = &condense(settings, fx::flatten(settings, doc).await?, work).await?;
     let engine = if settings.renderer != "filmcraft" || doc.needs_ffmpeg() || !filmcraft_available(settings).await {
         render_ffmpeg(settings, doc, watermark, output, work).await?;
         "mesin bawaan"
@@ -425,7 +484,7 @@ async fn render_filmcraft(settings: &Settings, doc: &Doc, watermark: Option<&Pat
         if v.look == Look::Blur {
             if audio {
                 let mut p = base;
-                merge(&mut p, json!({"track":"A1","audioTrack":"A1","video":false}));
+                merge(&mut p, json!({"track":"A1","video":false}));
                 let ids = f.place(p).await?;
                 f.gain(ids.last(), v.gain_db).await?;
             }
@@ -453,7 +512,7 @@ async fn render_filmcraft(settings: &Settings, doc: &Doc, watermark: Option<&Pat
         let item = f.import(&a.src).await?;
         let tr = format!("A{}", lane + 2);
         let ids = f
-            .place(json!({"item":item,"track":tr,"audioTrack":tr,"video":false,"time":ticks(a.start),"sourceIn":ticks(a.inp),"duration":ticks(a.dur)}))
+            .place(json!({"item":item,"track":tr,"video":false,"time":ticks(a.start),"sourceIn":ticks(a.inp),"duration":ticks(a.dur)}))
             .await?;
         f.gain(ids.last(), a.gain_db).await?;
     }
@@ -570,6 +629,10 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
         if !st.font.is_empty() {
             tags += &format!("\\fn{}", st.font);
         }
+        if st.font == COMIC {
+            // Bangers hanya punya satu ketebalan; penebalan buatan membuat hurufnya menyatu.
+            tags += "\\b0";
+        }
         if st.italic {
             tags += "\\i1";
         }
@@ -578,7 +641,9 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
         }
         let fade_in = if ["fade", "slide"].contains(&st.anim.as_str()) { 250 } else { 0 };
         let fade_out = if st.fade_out { 250 } else { 0 };
+        let at = std::cell::Cell::new((x, y));
         let mut push = |a: f64, b: f64, first: bool, last: bool, body: &str| {
+            let (x, y) = at.get();
             let mut g = tags.clone();
             g += &if first && st.anim == "slide" {
                 format!("\\move({x:.0},{:.0},{x:.0},{y:.0},0,250)", y + t.size)
@@ -602,6 +667,39 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
                 let a = t.start + k as f64;
                 let v = if st.timer == "down" { t.dur.ceil() - k as f64 } else { k as f64 };
                 push(a, (a + 1.0).min(end), k == 0, k + 1 == n, &clock(v));
+            }
+        } else if st.anim == "kinetik" {
+            // Kata muncul saat diucapkan: membal, menyala, lalu tenang. Kata berikutnya sudah punya tempat, hanya belum terlihat.
+            let words: Vec<String> = t.text.split_whitespace().map(ass_escape).collect();
+            let starts = t.word_starts();
+            let (calm, hot) = (bgr(&t.color), if t.color.eq_ignore_ascii_case("#ffd60a") { bgr("#ff3b30") } else { bgr("#ffd60a") });
+            for k in 0..words.len() {
+                let a = t.start + if k == 0 { 0.0 } else { starts[k] };
+                let b = if k + 1 == words.len() { end } else { t.start + starts[k + 1] };
+                if b - a < 0.01 {
+                    continue;
+                }
+                let body: Vec<String> = words.iter().enumerate().map(|(j, w)| match j.cmp(&k) {
+                    std::cmp::Ordering::Less => w.clone(),
+                    std::cmp::Ordering::Equal => format!(
+                        "{{\\1c&H{hot}&\\fscx55\\fscy55\\t(0,90,\\fscx126\\fscy126)\\t(90,190,\\fscx106\\fscy106)}}{w}{{\\1c&H{calm}&\\fscx100\\fscy100}}"),
+                    std::cmp::Ordering::Greater => format!("{{\\alpha&HFF&}}{w}"),
+                }).collect();
+                push(a, b, k == 0, k + 1 == words.len(), &body.join(" "));
+            }
+        } else if !st.accent.is_empty() {
+            // Tiap baris ditulis sendiri supaya jaraknya rapat; jarak bawaan font ini terlalu longgar.
+            let lines: Vec<&str> = t.text.lines().collect();
+            let (mut j, half) = (0, (lines.len() as f64 - 1.0) / 2.0);
+            for (n, l) in lines.iter().enumerate() {
+                let body: Vec<String> = l.split_whitespace().map(|w| {
+                    j += 1;
+                    if st.accent.contains(&(j - 1)) { format!("{{\\1c&H{}&}}{}{{\\1c&H{}&}}", bgr("#ff1f1f"), ass_escape(w), bgr(&t.color)) } else { ass_escape(w) }
+                }).collect();
+                let (sin, cos) = st.rotation.to_radians().sin_cos();
+                let d = (n as f64 - half) * t.size * LINE;
+                at.set((x - d * sin, y + d * cos));
+                push(t.start, end, true, true, &body.join(" "));
             }
         } else if st.anim == "karaoke" {
             let words: Vec<&str> = t.text.split_whitespace().collect();
@@ -634,6 +732,13 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
     s
 }
 
+/// Geser potongan gameplay menjauhi kamera wajah supaya wajahnya tidak tampil dua kali.
+fn beside(cam: crate::facecam::Cam, x: f64, w: f64, full: f64) -> f64 {
+    let (a, b) = (cam[0] * full, (cam[0] + cam[2]) * full);
+    let x = if (a + b) / 2.0 > full / 2.0 { x.min(a - w) } else { x.max(b) };
+    (x.clamp(0.0, (full - w).max(0.0)) / 2.0).round() * 2.0
+}
+
 /// Filter untuk membingkai satu klip ke kanvas; hasilnya berlabel `[out]`.
 pub async fn compose_chain(settings: &Settings, v: &VideoItem, input: usize, dur: f64, size: (u32, u32), out: &str) -> Result<String> {
     let (w, h) = size;
@@ -642,7 +747,31 @@ pub async fn compose_chain(settings: &Settings, v: &VideoItem, input: usize, dur
     Ok(match v.look {
         Look::Cover => format!("{src},{bg},setsar=1,format=yuv420p[{out}];"),
         Look::Blur => format!("{src},{bg},boxblur=30:2,setsar=1,format=yuv420p[{out}];"),
-        Look::Framed => {
+        Look::Stacked if v.cam.is_some() => {
+            let info = probe(settings, Path::new(&v.src)).await?;
+            let (iw, ih) = (info.width as f64, info.height as f64);
+            if w > h {
+                // Kanvas mendatar: gameplay di kiri, wajah di kanan.
+                let side = (w as f64 * SIDE_PART / 2.0).round() as u32 * 2;
+                let main = w - side - SIDE_GAP;
+                let [cx, cy, cw, ch] = crate::facecam::fit(v.cam.unwrap_or_default(), iw, ih, side as f64 / h as f64);
+                let z = 1.0 / v.zoom.max(1.0);
+                let [gx, gy, gw, gh] = crate::facecam::fit([0.495, 0.5 - z / 2.0, 0.01, z], iw, ih, main as f64 / h as f64);
+                let gx = beside(v.cam.unwrap_or_default(), gx as f64, gw as f64, iw);
+                return Ok(format!("{src},split[x{out}][y{out}];[x{out}]crop={cw}:{ch}:{cx}:{cy},scale={side}:{h}:flags=lanczos,setsar=1[f{out}];\
+[y{out}]crop={gw}:{gh}:{gx}:{gy},scale={main}:{h}:flags=lanczos,setsar=1,pad=iw+{SIDE_GAP}:ih:0:0:color=black[b{out}];[b{out}][f{out}]hstack,setsar=1,format=yuv420p[{out}];"));
+            }
+            let top = (h as f64 * CAM_PART / 2.0).round() as u32 * 2;
+            let band = (h as f64 * BAND / 2.0).round() as u32 * 2;
+            let low = h - top - band;
+            let [cx, cy, cw, ch] = crate::facecam::fit(v.cam.unwrap_or_default(), iw, ih, w as f64 / top as f64);
+            let z = 1.0 / v.zoom.max(1.0);
+            // Gameplay selalu dari tengah, tempat aksinya terjadi.
+            let [gx, gy, gw, gh] = crate::facecam::fit([0.495, 0.5 - z / 2.0, 0.01, z], iw, ih, w as f64 / low as f64);
+            format!("{src},split=3[z{out}][x{out}][y{out}];[z{out}]{bg},boxblur=30:2,setsar=1[g{out}];[x{out}]crop={cw}:{ch}:{cx}:{cy},scale={w}:{top}:flags=lanczos,setsar=1[f{out}];\
+[y{out}]crop={gw}:{gh}:{gx}:{gy},scale={w}:{low}:flags=lanczos,setsar=1[b{out}];[f{out}][b{out}]vstack[s{out}];[g{out}][s{out}]overlay=0:{band},setsar=1,format=yuv420p[{out}];")
+        }
+        Look::Framed | Look::Stacked => {
             let info = probe(settings, Path::new(&v.src)).await?;
             let fw = (info.width as f64 * scale_for(&info, v.zoom, size) / 200.0).round() as u32 * 2;
             format!("{src},split[x{out}][y{out}];[x{out}]{bg},boxblur=30:2[b{out}];[y{out}]scale={fw}:-2[f{out}];\
@@ -655,13 +784,21 @@ pub async fn compose_chain(settings: &Settings, v: &VideoItem, input: usize, dur
 fn overlay_chain(o: &Overlay, input: usize, mask: Option<usize>, size: (u32, u32), n: usize) -> (String, String) {
     let (cw, ch) = (size.0 as f64, size.1 as f64);
     let (w, h) = overlay_size(o, size);
-    let mut f = format!("[{input}:v]fps={FPS},setpts=PTS-STARTPTS,scale={w}:{h},");
+    let mut f = format!("[{input}:v]fps={FPS},setpts=PTS-STARTPTS,");
+    if o.crop.iter().any(|x| *x > 0.0) {
+        let c = o.crop;
+        f += &format!("crop=iw*{:.4}:ih*{:.4}:iw*{:.4}:ih*{:.4},", 1.0 - c[0] - c[2], 1.0 - c[1] - c[3], c[0], c[1]);
+    }
+    f += &format!("scale={w}:{h},{}{}", if o.flip_h { "hflip," } else { "" }, if o.flip_v { "vflip," } else { "" });
     if !o.key.is_empty() {
         f += &format!("chromakey=0x{}:0.16:0.08,", &o.key[1..]);
     }
     f += "format=rgba";
     if let Some(m) = mask {
         f += &format!(",split[om{n}][oa{n}];[oa{n}]alphaextract[oz{n}];[{m}:v]fps={FPS},format=gray[ok{n}];[oz{n}][ok{n}]blend=all_mode=multiply:shortest=1[oy{n}];[om{n}][oy{n}]alphamerge=shortest=1");
+    }
+    if !o.keys.is_empty() || o.anims.active() {
+        return keyed_chain(o, f, size, n);
     }
     if o.rotation != 0.0 {
         let a = o.rotation.to_radians();
@@ -690,9 +827,54 @@ fn overlay_chain(o: &Overlay, input: usize, mask: Option<usize>, size: (u32, u32
     (f, pos)
 }
 
+/// Lapisan dengan keyframe: kepekatan, skala, putaran, lalu letak mengikuti rumusnya.
+fn keyed_chain(o: &Overlay, mut f: String, size: (u32, u32), n: usize) -> (String, String) {
+    use crate::motion::opacity_chain;
+    let (w, h) = overlay_size(o, size);
+    let big = largest(o);
+    // Tanpa keyframe, pose tetap (atau gerak lurus ke `to`) dijadikan titik supaya rumusnya satu.
+    let keys = if o.keys.is_empty() {
+        let k = |t: f64, pose| crate::motion::Key { t, pose, ease: String::new(), bend: [0.0; 2] };
+        let a = o.pose();
+        match o.to {
+            Some([x, y, s]) => vec![k(0.0, a), k(o.dur, crate::motion::Pose { x, y, s, ..a })],
+            None => vec![k(0.0, a)],
+        }
+    } else {
+        o.keys.clone()
+    };
+    let e = |t: &str, i: usize| o.anims.expr(&keys, t, o.dur, i);
+    let mut cur = format!("oq{n}");
+    f += &format!("[{cur}];");
+    if keys.iter().any(|k| k.pose.o < 100.0) || o.anims.touches(4) {
+        f += &opacity_chain(&cur, &format!("op{n}"), &e("T", 4), o.dur, w, h);
+        cur = format!("op{n}");
+    }
+    let s = format!("({})/{big:.5}", e("t", 2));
+    f += &format!("[{cur}]scale=w='max(2,2*trunc({w}*({s})/2))':h='max(2,2*trunc({h}*({s})/2))':eval=frame");
+    if keys.iter().any(|k| k.pose.r != 0.0) || o.anims.touches(3) {
+        let side = 2 * (((w as f64).hypot(h as f64) * (1.0 + o.anims.reach(2)) / 2.0).ceil() as u32 + 1);
+        f += &format!(",pad={side}:{side}:(ow-iw)/2:(oh-ih)/2:color=black@0:eval=frame,rotate=a='({})*PI/180':c=black@0", e("t", 3));
+    }
+    let edge = 0.35f64.min(o.dur / 3.0);
+    if !o.anim.is_empty() {
+        f += &format!(",fade=t=in:d={edge:.3}:alpha=1,fade=t=out:st={:.3}:d={edge:.3}:alpha=1", o.dur - edge);
+    }
+    f += &format!(",setpts=PTS+{:.4}/TB[o{n}];", o.start);
+    let t = format!("(t-{:.4})", o.start);
+    let pos = format!("overlay=x='({})*W-w/2':y='({})*H-h/2':eval=frame:eof_action=pass:enable='between(t,{:.4},{:.4})'",
+        e(&t, 0), e(&t, 1), o.start, o.start + o.dur - 0.5 / FPS as f64);
+    (f, pos)
+}
+
+/// Lebar terbesar sepanjang keyframe, supaya gambar tetap tajam saat membesar.
+fn largest(o: &Overlay) -> f64 {
+    o.keys.iter().map(|k| k.pose.s).reduce(f64::max).unwrap_or(o.w.max(if o.anims.active() { o.to.map_or(0.0, |t| t[2]) } else { 0.0 }))
+}
+
 fn overlay_size(o: &Overlay, size: (u32, u32)) -> (u32, u32) {
-    let w = ((o.w * size.0 as f64 / 2.0).round() as u32 * 2).max(2);
-    (w, ((w as f64 / o.aspect.max(0.01) / 2.0).round() as u32 * 2).max(2))
+    let w = ((largest(o) * size.0 as f64 / 2.0).round() as u32 * 2).max(2);
+    (w, ((w as f64 / o.shown_aspect().max(0.01) / 2.0).round() as u32 * 2).max(2))
 }
 
 /// Inter (lisensi OFL) ikut dibawa supaya teks sama di pratinjau, hasil render, dan semua komputer.
@@ -701,6 +883,9 @@ pub fn write_fonts(dir: &Path) -> Result<()> {
     for (name, data) in [
         ("Inter-Regular.ttf", include_bytes!("../assets/Inter-Regular.ttf").as_slice()),
         ("Inter-Bold.ttf", include_bytes!("../assets/Inter-Bold.ttf").as_slice()),
+        ("Bangers-Regular.ttf", include_bytes!("../assets/Bangers-Regular.ttf").as_slice()),
+        ("OFL-Bangers.txt", include_bytes!("../assets/OFL-Bangers.txt").as_slice()),
+        ("campur.frag.qsb", include_bytes!("../assets/campur.frag.qsb").as_slice()),
         ("OFL-Inter.txt", include_bytes!("../assets/OFL-Inter.txt").as_slice()),
     ] {
         let p = dir.join(name);
@@ -709,6 +894,48 @@ pub fn write_fonts(dir: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Video dengan puluhan potongan akan membuka puluhan berkas sekaligus dan menghabiskan memori.
+/// Potongannya disatukan per kelompok dulu; teks, lapisan, dan musik tetap dipasang di akhir.
+async fn condense(settings: &Settings, mut doc: Doc, work: &Path) -> Result<Doc> {
+    if doc.video.len() <= BATCH * 2 {
+        return Ok(doc);
+    }
+    let mut out: Vec<VideoItem> = vec![];
+    for (n, group) in doc.video.chunks(BATCH).enumerate() {
+        let from = group[0].start;
+        let total = group.last().map(|v| v.start + v.dur - from).unwrap_or(0.0);
+        let mut c = proc::cmd(&settings.ffmpeg_path);
+        c.args(["-v", "error", "-y"]);
+        let (mut fc, mut cat, mut mix) = (String::new(), String::new(), String::from("[sil]"));
+        let (mut n_in, mut n_mix) = (0, 0);
+        for (i, v) in group.iter().enumerate() {
+            cat += &format!("[v{i}]");
+            if v.src.is_empty() {
+                fc += &format!("color=black:s={}x{}:r={FPS}:d={:.4},setsar=1,format=yuv420p[v{i}];", doc.w, doc.h, v.dur);
+                continue;
+            }
+            c.args(["-ss", &format!("{:.4}", v.inp), "-t", &format!("{:.4}", v.dur), "-i"]).arg(std::path::absolute(&v.src)?);
+            fc += &compose_chain(settings, v, n_in, v.dur, (doc.w, doc.h), &format!("v{i}")).await?;
+            if v.has_audio && !v.muted {
+                fc += &audio_chain(n_in, v.dur, v.gain_db, v.start - from, n_mix);
+                mix += &format!("[m{n_mix}]");
+                n_mix += 1;
+            }
+            n_in += 1;
+        }
+        fc += &format!("anullsrc=r=48000:cl=stereo,atrim=0:{total:.4}[sil];{cat}concat=n={}:v=1:a=0[vo];{mix}amix=inputs={}:normalize=0:duration=first[ao]", group.len(), n_mix + 1);
+        let name = format!("bagian{n}.mkv");
+        std::fs::write(work.join("bagian.txt"), &fc)?;
+        c.current_dir(work).args(["-/filter_complex", "bagian.txt", "-map", "[vo]", "-map", "[ao]", "-r", &FPS.to_string(), "-t", &format!("{total:.4}")])
+            .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "15", "-c:a", "pcm_s16le"]).arg(&name);
+        proc::run(c, Duration::from_secs(3600), "FFmpeg menyatukan potongan").await?;
+        let src = std::path::absolute(work.join(name))?.to_string_lossy().into_owned();
+        out.push(VideoItem { start: from, ..VideoItem::new(src, total, total, Look::Cover, true) });
+    }
+    doc.video = out;
+    Ok(doc)
 }
 
 async fn render_ffmpeg(settings: &Settings, doc: &Doc, watermark: Option<&Path>, output: &Path, work: &Path) -> Result<()> {
@@ -746,10 +973,12 @@ async fn render_ffmpeg(settings: &Settings, doc: &Doc, watermark: Option<&Path>,
         n_mix += 1;
     }
     let tail = (total - doc.video_end()).max(0.0);
-    fc += &format!("{cat}concat=n={}:v=1:a=0,tpad=stop_mode=add:stop_duration={tail:.4}[c0];", doc.video.len());
+    fc += &format!("{cat}concat=n={}:v=1:a=0,tpad=stop_mode=add:stop_duration={tail:.4}{}[c0];", doc.video.len(), if doc.tracks.video.hide { ",drawbox=t=fill:color=black" } else { "" });
     let mut cur = String::from("c0");
     for (n, o) in doc.overlay.iter().enumerate() {
-        if o.video {
+        if o.gif {
+            c.args(["-ignore_loop", "0", "-t", &format!("{:.4}", o.dur), "-i"]);
+        } else if o.video {
             c.args(["-ss", &format!("{:.4}", o.inp), "-t", &format!("{:.4}", o.dur), "-i"]);
         } else {
             c.args(["-loop", "1", "-framerate", "30", "-t", &format!("{:.4}", o.dur), "-i"]);
@@ -757,16 +986,24 @@ async fn render_ffmpeg(settings: &Settings, doc: &Doc, watermark: Option<&Path>,
         c.arg(std::path::absolute(&o.src)?);
         let input = n_in;
         n_in += 1;
-        let mask = if o.mask.is_empty() {
+        let mask = if o.mask.is_empty() && o.cut.is_none() {
             None
         } else {
             let (w, h) = overlay_size(o, size);
-            c.args(["-loop", "1", "-framerate", "30", "-t", &format!("{:.4}", o.dur), "-i"]).arg(fx::mask_png(settings, &o.mask, w, h)?);
+            c.args(["-loop", "1", "-framerate", "30", "-t", &format!("{:.4}", o.dur), "-i"]).arg(crate::motion::mask_file(settings, o.cut.as_ref(), &o.mask, w, h, false)?);
             n_in += 1;
             Some(n_in - 1)
         };
         let (chain, pos) = overlay_chain(o, input, mask, size, n);
-        fc += &format!("{chain}[{cur}][o{n}]{pos}[c{}];", n + 1);
+        fc += &chain;
+        if o.blend.is_empty() {
+            fc += &format!("[{cur}][o{n}]{pos}[c{}];", n + 1);
+        } else {
+            // Lapisan ditaruh di kanvas bening, dicampur dengan gambar di bawahnya, lalu dibatasi oleh alfanya sendiri.
+            let (w, h) = size;
+            fc += &format!("color=black@0:s={w}x{h}:r={FPS}:d={total:.4},format=rgba[bk{n}];[bk{n}][o{n}]{pos}:format=auto,format=rgba,split[bl{n}][bm{n}];[bl{n}]format=gbrp[bn{n}];[bm{n}]alphaextract,format=gbrp[bo{n}];\
+[{cur}]format=gbrp,split[bp{n}][bq{n}];[bp{n}][bn{n}]blend=all_mode={}[br{n}];[bq{n}][br{n}][bo{n}]maskedmerge,format=yuv420p[c{}];", o.blend, n + 1);
+        }
         cur = format!("c{}", n + 1);
         if o.video && o.has_audio && !o.muted {
             fc += &audio_chain(input, o.dur, o.gain_db, o.start, n_mix);
@@ -840,6 +1077,28 @@ mod tests {
         d.push_text(TextItem { color: "#ffd60a".into(), pop: true, ..TextItem::new("Tes {hook}", 1.0, 2.0, 90.0, 0.5) });
         let a = build_ass(&d);
         assert!(a.contains("0:00:01.00,0:00:03.00,T") && a.contains("Tes (hook)") && a.contains("&H0ad6ff&"), "{a}");
+    }
+
+    #[test]
+    fn title_lines_do_not_overlap() {
+        let style = TextStyle { font: COMIC.into(), accent: vec![0], ..Default::default() };
+        let mut d = Doc::default();
+        d.push_text(TextItem { style, ..TextItem::new("KUCING HITAM\nJANGAN", 0.0, 1.0, 100.0, 0.5) });
+        let a = build_ass(&d);
+        assert!(a.matches("\\pos(").count() == 2 && a.contains("\\pos(540,912)") && a.contains("\\pos(540,1008)"), "{a}");
+    }
+
+    #[test]
+    fn kinetic_words_appear_when_spoken() {
+        let style = TextStyle { anim: "kinetik".into(), times: vec![0.0, 0.4], ..Default::default() };
+        let mut d = Doc::default();
+        d.push_text(TextItem { style, ..TextItem::new("KUCING HITAM", 1.0, 1.0, 90.0, 0.5) });
+        let a = build_ass(&d);
+        let l: Vec<&str> = a.lines().filter(|l| l.starts_with("Dialogue")).collect();
+        assert_eq!(l.len(), 2, "{a}");
+        assert!(l[0].contains("0:00:01.00,0:00:01.40") && l[0].contains("{\\alpha&HFF&}HITAM"), "{a}");
+        assert!(l[1].contains("0:00:01.40,0:00:02.00") && !l[1].contains("alpha&HFF"), "{a}");
+        assert_eq!(accents("KUCING HITAM INI JANGAN SAMPAI SALAH LANGKAH"), [0, 6]);
     }
 
     #[test]

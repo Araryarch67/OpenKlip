@@ -15,7 +15,23 @@ fn fake() -> Option<String> {
     if cfg!(debug_assertions) { std::env::var("OPENKLIP_UJI_TOKEN").ok() } else { None }
 }
 
+/// Build uji juga bisa menyimpan rahasia palsu di satu berkas JSON.
+fn fake_file(name: &str, change: Option<Option<&str>>) -> Option<Option<String>> {
+    let p = if cfg!(debug_assertions) { std::env::var("OPENKLIP_UJI_RAHASIA").ok()? } else { return None };
+    let mut m: std::collections::BTreeMap<String, String> = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    match change {
+        Some(Some(v)) => m.insert(name.into(), v.into()),
+        Some(None) => m.remove(name),
+        None => return Some(m.get(name).cloned()),
+    };
+    std::fs::write(&p, serde_json::to_vec(&m).ok()?).ok()?;
+    Some(None)
+}
+
 pub fn get(name: &str) -> Result<Option<String>> {
+    if let Some(v) = fake_file(name, None) {
+        return Ok(v);
+    }
     if let Some(t) = fake() {
         return Ok(Some(t));
     }
@@ -27,14 +43,14 @@ pub fn get(name: &str) -> Result<Option<String>> {
 }
 
 pub fn set(name: &str, value: &str) -> Result<()> {
-    if fake().is_some() {
+    if fake_file(name, Some(Some(value))).is_some() || fake().is_some() {
         return Ok(());
     }
     entry(name)?.set_password(value).context("menyimpan kredensial")
 }
 
 pub fn delete(name: &str) -> Result<()> {
-    if fake().is_some() {
+    if fake_file(name, Some(None)).is_some() || fake().is_some() {
         return Ok(());
     }
     match entry(name)?.delete_credential() {

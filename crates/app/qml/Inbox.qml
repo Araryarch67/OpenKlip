@@ -13,7 +13,7 @@ Item {
     property bool baruSaja: false
     property bool belum: false
     property string arsip: ""
-    readonly property bool siap: Store.openpost.connected && !!Store.settings.openpost_workspace_id
+    readonly property bool siap: Store.medsosSiap
     readonly property bool dm: tab === "pesan"
     function muat(tambah) {
         if (!siap) return
@@ -43,10 +43,12 @@ Item {
             spacing: 12
             RowLayout {
                 Txt { text: "Inbox"; bold: true; font.pixelSize: 23; Layout.fillWidth: true }
-                Btn { ikon: "segar"; tip: "Ambil yang terbaru"; onClicked: Store.ask("inbox.refresh", {}, () => { Store.toast = {kind: "ok", text: "Sedang mengambil komentar dan pesan terbaru"}; tm.start() }) }
+                Btn { ikon: "segar"; tip: "Ambil yang terbaru"; onClicked: if (Store.sendiri) root.muat(); else Store.ask("inbox.refresh", {}, () => { Store.toast = {kind: "ok", text: "Sedang mengambil komentar dan pesan terbaru"}; tm.start() }) }
                 Timer { id: tm; interval: 6000; onTriggered: root.muat() }
             }
+            Txt { visible: Store.sendiri; Layout.fillWidth: true; dim: true; font.pixelSize: 13; text: "Komentar terbaru di kanal YouTube-mu. Membalasnya di YouTube." }
             Row {
+                visible: !Store.sendiri
                 spacing: 6
                 Btn { text: "Komentar"; on: !root.dm; onClicked: root.tab = "komentar" }
                 Btn { text: "Pesan"; on: root.dm; onClicked: root.tab = "pesan" }
@@ -60,7 +62,7 @@ Item {
                 model: root.items
                 ScrollBar.vertical: ScrollBar {}
                 footer: Btn { visible: !!root.lanjut; text: "Muat lebih banyak"; onClicked: root.muat(true) }
-                Kosong { anchors.centerIn: parent; width: parent.width; visible: !root.items.length; judul: root.dm ? "Tidak ada pesan" : "Tidak ada komentar"; isi: "Yang baru muncul di sini setelah OpenPost mengambilnya dari tiap platform." }
+                Kosong { anchors.centerIn: parent; width: parent.width; visible: !root.items.length; judul: root.dm ? "Tidak ada pesan" : "Tidak ada komentar"; isi: Store.sendiri ? Store.accounts.some(a => a.platform === "youtube") ? "Yang baru muncul di sini." : "Sambungkan YouTube dulu di Pengaturan." : "Yang baru muncul di sini setelah OpenPost mengambilnya dari tiap platform." }
                 delegate: Rectangle {
                     required property var modelData
                     readonly property bool baru: root.dm ? modelData.unread_count > 0 : !modelData.read_at && !modelData.is_ours
@@ -84,15 +86,15 @@ Item {
         ColumnLayout {
             Layout.fillWidth: true; Layout.fillHeight: true; Layout.margins: 24
             spacing: 14
-            Kosong { visible: !root.pilih; Layout.fillHeight: true; judul: "Pilih percakapan"; isi: "Baca dan balas komentar serta pesan dari semua akun di satu tempat." }
+            Kosong { visible: !root.pilih; Layout.fillHeight: true; judul: Store.sendiri ? "Pilih komentar" : "Pilih percakapan"; isi: Store.sendiri ? "Pilih komentar untuk membacanya di sini." : "Baca dan balas komentar serta pesan dari semua akun di satu tempat." }
             RowLayout {
                 visible: !!root.pilih
                 Txt { Layout.fillWidth: true; bold: true; font.pixelSize: 17; text: root.pilih ? (root.dm ? root.pilih.counterpart_name || root.pilih.counterpart_handle : root.pilih.author_name || root.pilih.author_handle) || "" : "" }
-                Btn { text: "Lihat post"; ikon: "tautan"; visible: !!root.pilih && /^https:\/\//.test(root.pilih.provider_post_url || ""); onClicked: Qt.openUrlExternally(root.pilih.provider_post_url) }
+                Btn { text: Store.sendiri ? "Balas di YouTube" : "Lihat post"; ikon: "tautan"; visible: !!root.pilih && /^https:\/\//.test(root.pilih.provider_post_url || ""); onClicked: Qt.openUrlExternally(root.pilih.provider_post_url) }
                 Btn { ikon: "hati"; tip: root.pilih && root.pilih.liked ? "Batal suka" : "Suka"; on: !!root.pilih && !!root.pilih.liked; visible: !!root.pilih && !root.dm && !!(root.pilih.can_like || root.pilih.can_unlike)
                     onClicked: Store.ask("inbox.action", {id: root.pilih.id, action: root.pilih.liked ? "unlike" : "like", key: Store.kunci()}, () => root.muat()) }
                 Btn { text: "Sembunyikan"; visible: !!root.pilih && !root.dm && root.pilih.can_hide && !root.pilih.hidden; onClicked: Store.ask("inbox.action", {id: root.pilih.id, action: "hide", key: Store.kunci()}, () => root.muat()) }
-                Btn { text: root.arsip ? "Keluarkan dari arsip" : "Arsipkan"; visible: !!root.pilih; onClicked: Store.ask("inbox.state", {id: root.pilih.id, message: root.dm, archived: !root.arsip}, () => { root.pilih = null; root.muat() }) }
+                Btn { text: root.arsip ? "Keluarkan dari arsip" : "Arsipkan"; visible: !!root.pilih && !Store.sendiri; onClicked: Store.ask("inbox.state", {id: root.pilih.id, message: root.dm, archived: !root.arsip}, () => { root.pilih = null; root.muat() }) }
             }
             Txt { visible: !!root.pilih && !root.dm && !!text; dim: true; font.pixelSize: 13; Layout.fillWidth: true; text: root.pilih && root.pilih.publication_title ? "Di post: " + root.pilih.publication_title : "" }
             Kartu { visible: !!root.pilih && !root.dm; Txt { text: root.pilih && root.pilih.body || ""; Layout.fillWidth: true } }

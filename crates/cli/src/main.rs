@@ -11,10 +11,12 @@ use std::sync::{Arc, Mutex};
 const HELP: &str = "openklip-cli <perintah>\n\
   sekali                         jalankan satu putaran\n\
   manual <video> <timestamp>     buat klip manual\n\
+  panjang <id> <id> ...          gabungkan klip jadi video panjang landscape\n\
   impor <berkas>                 impor riwayat EtaKlip\n\
   cocokkan <data.json>           bandingkan urutan kandidat dengan data uji EtaKlip\n\
   pasang <alat>                  pasang alat: ytdlp, whisper, skills\n\
-  status                         tampilkan keadaan aplikasi (JSON)";
+  status                         tampilkan keadaan aplikasi (JSON)\n\
+  mcp                            server MCP untuk Claude, Codex, dan sejenisnya";
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt().with_writer(std::io::stderr).init();
@@ -23,6 +25,7 @@ fn main() -> Result<()> {
     match a.first().map(String::as_str) {
         Some("sekali") => job("run.now", json!({})),
         Some("manual") => job("clip.manual", json!({"path":std::path::absolute(arg(1)?)?,"at":arg(2)?})),
+        Some("panjang") => job("clip.long", json!({"clips":a[1..].iter().map(|x| x.parse::<i64>()).collect::<Result<Vec<_>, _>>().context("tulis nomor klipnya")?})),
         Some("pasang") => {
             let (e, id) = (Engine::start()?, arg(1)?);
             e.call("tools.install", &json!({"id":id}))?;
@@ -43,6 +46,8 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&Engine::start()?.snapshot()?)?);
             Ok(())
         }
+        Some("mcp") => openklip_core::mcp_server::serve(),
+        Some("layanan") => openklip_core::remote::service(),
         Some("cocokkan") => compare(PathBuf::from(arg(1)?)),
         _ => bail!(HELP),
     }

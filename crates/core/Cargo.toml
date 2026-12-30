@@ -20,6 +20,7 @@ tokio-util = { version = "0.7", features = ["io"] }
 sha2 = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 tiny-skia = "0.12"
+ttf-parser = "0.25.1"
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }

@@ -110,6 +110,9 @@ fn split_word_group(w: Word) -> Vec<Word> {
         .collect()
 }
 
+/// Lama terpanjang satu kata terucap (detik).
+const MAX_WORD: f64 = 1.2;
+
 pub fn parse_vtt_or_srt(raw: &str) -> Transcript {
     let mut cues: Vec<Cue> = vec![];
     let mut words: Vec<Word> = vec![];
@@ -168,6 +171,10 @@ pub fn parse_vtt_or_srt(raw: &str) -> Transcript {
     }
     words.sort_by(|a, b| a.start.total_cmp(&b.start));
     words.dedup_by(|b, a| a.text == b.text && (a.start - b.start).abs() < 0.01);
+    // Kata terakhir caption YouTube bertahan sampai caption berikutnya, bisa belasan detik.
+    for w in &mut words {
+        w.end = w.end.min(w.start + MAX_WORD);
+    }
     Transcript { cues, words }
 }
 
@@ -345,13 +352,32 @@ impl<'a> MediaAccess<'a> {
     }
 
     /// Unduh potongan `[start,end]` dari sumber yang diizinkan.
+    /// YouTube kadang menolak satu tautan (403); tiap percobaan meminta tautan baru.
     pub async fn fetch_section(&self, url: &str, start: f64, end: f64, out: &Path) -> Result<PathBuf> {
+        for wait in [5, 20] {
+            match self.fetch_once(url, start, end, out).await {
+                Err(e) if format!("{e:#}").contains("403") => {
+                    tracing::warn!("unduhan ditolak, dicoba lagi: {e:#}");
+                    let _ = std::fs::remove_file(out);
+                    tokio::time::sleep(Duration::from_secs(wait)).await;
+                }
+                r => return r,
+            }
+        }
+        self.fetch_once(url, start, end, out).await
+    }
+
+    async fn fetch_once(&self, url: &str, start: f64, end: f64, out: &Path) -> Result<PathBuf> {
         let mut c = proc::cmd(&self.settings.ytdlp_path);
         c.args(["-f", "bv*[height<=1080]+ba/b[height<=1080]/b", "--merge-output-format", "mp4", "--no-warnings", "--force-keyframes-at-cuts", "--download-sections"])
             .arg(format!("*{:.2}-{:.2}", start, end))
-            .args(["--ffmpeg-location", &self.settings.ffmpeg_path, "-o"])
-            .arg(out)
-            .arg(url);
+            .arg("-o")
+            .arg(out);
+        // Nama polos ("ffmpeg") dicari yt-dlp sendiri di PATH; opsi ini hanya menerima lokasi berkas.
+        if Path::new(&self.settings.ffmpeg_path).components().count() > 1 {
+            c.args(["--ffmpeg-location", &self.settings.ffmpeg_path]);
+        }
+        c.arg(url);
         proc::run(c, Duration::from_secs(1800), "yt-dlp potongan media").await?;
         if !out.exists() {
             bail!("potongan media tidak ditemukan setelah unduh");
@@ -372,6 +398,13 @@ mod tests {
         assert_eq!(t.cues[1].text, "kabar kalian");
         assert_eq!(t.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), vec!["halo", "semua", "apa", "kabar", "kalian"]);
         assert!((t.words[1].start - 1.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn last_word_does_not_linger() {
+        let t = parse_vtt_or_srt("WEBVTT\n\n00:00:01.000 --> 00:00:15.000\nitu<00:00:01.400><c> apa?</c>\n");
+        assert_eq!(t.words.len(), 2);
+        assert!((t.words[1].end - 2.6).abs() < 1e-6, "{:?}", t.words);
     }
 
     #[test]

@@ -13,7 +13,7 @@ Laman {
     property bool jadwal: false
     readonly property var hariNama: ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"]
     readonly property date awal: { const d = new Date(bulan); d.setDate(1 - (d.getDay() + 6) % 7); return d }
-    readonly property bool siap: Store.openpost.connected && !!Store.settings.openpost_workspace_id
+    readonly property bool siap: Store.medsosSiap
     function kapan(p) { return p.actual_run_at || p.scheduled_at || p.published_at || p.created_at }
     function muat() {
         if (!siap || isNaN(awal.getTime())) return

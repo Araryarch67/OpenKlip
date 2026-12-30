@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=OpenKlip
+Comment=Cari momen live, sunting jadi klip, lalu posting
+Exec=openklip
+Icon=openklip
+Categories=AudioVideo;Video;
+Terminal=false

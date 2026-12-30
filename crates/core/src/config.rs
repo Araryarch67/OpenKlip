@@ -74,8 +74,24 @@ pub struct Settings {
     pub whisper_path: String,
     pub watermark_text: String,
     pub outro_text: String,
+    /// Nama di label penutup; kosong = tanpa label.
+    pub outro_brand: String,
+    /// Gaya penutup, `acak`, atau `polos`.
+    pub outro_style: String,
+    /// Efek suara di akhir klip: `acak`, kosong, nama bawaan, atau nama berkas di folder `efek-suara`.
+    pub end_sfx: String,
+    /// Musik latar video panjang: lokasi berkas, kosong = tanpa musik.
+    pub long_music: String,
+    /// Buat video panjang otomatis tiap sekian klip baru; 0 = tidak.
+    pub long_every: u32,
+    /// Panjang minimal video panjang dalam menit.
+    pub long_minutes: u32,
     pub watermark_path: String,
     pub outro_path: String,
+    /// `openklip` = posting langsung dari komputer ini; `openpost` = lewat server OpenPost.
+    pub posting_engine: String,
+    /// Akun mesin sendiri yang dipakai klip otomatis: `youtube` → ID akun.
+    pub accounts: BTreeMap<String, String>,
     /// Alamat instance OpenPost (lokal atau hosted), tanpa garis miring di akhir.
     pub openpost_url: String,
     pub openpost_workspace_id: String,
@@ -99,6 +115,9 @@ pub struct Settings {
     pub analytics_min_sample: u32,
     /// Riset kata kunci dari metadata publik YouTube untuk membantu judul dan hashtag.
     pub seo_research_enabled: bool,
+    /// Menutup jendela hanya menyembunyikannya ke area ikon sistem.
+    pub tray: bool,
+    pub tray_told: bool,
     /// Panduan awal sudah selesai.
     pub setup_done: bool,
 }
@@ -127,10 +146,18 @@ impl Default for Settings {
             codex_path: "codex".into(),
             skills_dir: base.join("animation-skills"),
             whisper_path: "whisper-cli".into(),
-            watermark_text: "EtaKlip".into(),
+            watermark_text: "OpenKlip".into(),
             outro_text: "Ikuti untuk momen berikutnya".into(),
+            outro_brand: "OpenKlip".into(),
+            outro_style: crate::outro::RANDOM.into(),
+            end_sfx: crate::sfx::RANDOM.into(),
+            long_music: String::new(),
+            long_every: 0,
+            long_minutes: 10,
             watermark_path: String::new(),
             outro_path: String::new(),
+            posting_engine: "openklip".into(),
+            accounts: BTreeMap::new(),
             openpost_url: "http://localhost:8095".into(),
             openpost_workspace_id: String::new(),
             openpost_accounts: BTreeMap::new(),
@@ -148,6 +175,8 @@ impl Default for Settings {
             quota_retry_minutes: 60,
             analytics_min_sample: 5,
             seo_research_enabled: true,
+            tray: true,
+            tray_told: false,
             setup_done: false,
         }
     }
@@ -169,7 +198,10 @@ fn ch(id: &str, name: &str, handle: &str, rule: ChannelRule, tags: &[&str]) -> C
 pub fn default_channels() -> Vec<ChannelConfig> {
     use ChannelRule::*;
     vec![
-        ch("windah", "Windah Basudara", "windahbasudara", General, &["windahbasudara", "gaming"]),
+        ChannelConfig {
+            facecam: "kanan_bawah".into(),
+            ..ch("windah", "Windah Basudara", "windahbasudara", General, &["windahbasudara", "gaming"])
+        },
         ch("deankt", "DEANKT", "deanDEANKT", General, &["deankt", "gaming"]),
         ch("ishowspeed", "IShowSpeed", "IShowSpeed", General, &["ishowspeed", "speed"]),
         ch("luthfi", "Luthfi Halimawan", "LuthfiHalimawan", General, &["luthfihalimawan"]),
@@ -193,6 +225,7 @@ impl Settings {
             "durasi klip tidak valid"
         );
         ensure!(["public", "unlisted", "private"].contains(&self.youtube_privacy.as_str()), "privasi YouTube tidak valid");
+        ensure!(["openklip", "openpost"].contains(&self.posting_engine.as_str()), "mesin posting tidak dikenal");
         crate::openpost::parse_base(&self.openpost_url)?;
         let mut ids = std::collections::HashSet::new();
         for c in &self.channels {
@@ -200,6 +233,15 @@ impl Settings {
             ensure!(c.url.starts_with("https://www.youtube.com/"), "alamat kanal {} harus https://www.youtube.com/…", c.name);
         }
         Ok(())
+    }
+
+    pub fn own_posting(&self) -> bool {
+        self.posting_engine != "openpost"
+    }
+
+    /// Akun tujuan klip otomatis menurut mesin posting yang dipakai.
+    pub fn targets(&self) -> &BTreeMap<String, String> {
+        if self.own_posting() { &self.accounts } else { &self.openpost_accounts }
     }
 
     pub fn channel(&self, id: &str) -> Option<&ChannelConfig> {

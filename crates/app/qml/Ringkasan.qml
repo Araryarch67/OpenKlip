@@ -11,7 +11,7 @@ Laman {
     readonly property var kurang: {
         const k = []
         if (Store.tools.some(t => t.required && !t.ok)) k.push({t: "Alat wajib belum lengkap", tab: "Alat"})
-        if (!Store.openpost.connected) k.push({t: "Akun medsos belum dihubungkan", tab: "Posting"})
+        if (!Store.adaAkun) k.push({t: "Akun medsos belum dihubungkan", tab: "Posting"})
         else if (!Store.settings.publishing_enabled) k.push({t: "Posting otomatis masih dimatikan. Klip hanya disimpan di komputer.", tab: "Posting"})
         if (!Store.settings.channels.some(c => c.enabled)) k.push({t: "Belum ada kanal yang aktif", tab: "Kanal"})
         return k
@@ -64,7 +64,7 @@ Laman {
     }
     Kartu {
         judul: "Jalan terakhir"
-        aksi: [ Pill { visible: !!root.run; text: root.run ? root.run.label : ""; kind: root.run ? dari(root.run.status) : "" } ]
+        aksi: [ Btn { text: "Lihat alur kerja"; ikon: "ulang"; onClicked: Store.page = "Alur" }, Pill { visible: !!root.run; text: root.run ? root.run.label : ""; kind: root.run ? dari(root.run.status) : "" } ]
         Kosong { visible: !root.run; ikon: "main"; judul: "Belum pernah dijalankan"; isi: "OpenKlip mencari satu momen utuh dari live yang sudah selesai, lalu membuat klipnya." }
         Txt { visible: !!root.run; Layout.fillWidth: true; bold: true; text: root.run ? root.run.source_title || "Belum ada sumber terpilih" : "" }
         Txt { visible: !!root.run && !!text; Layout.fillWidth: true; dim: true; text: root.run ? root.run.selected_reason || root.run.reason || "" : "" }

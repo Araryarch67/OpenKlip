@@ -24,7 +24,7 @@ FocusScope {
     readonly property var m: h ? h.layers.find(l => l.id === sel) || null : null
     readonly property var ukuran: [
         {id: "1080x1080", name: "Kotak 1:1"}, {id: "1080x1350", name: "Feed 4:5"}, {id: "1080x1920", name: "Story 9:16"}, {id: "1920x1080", name: "Lanskap 16:9"},
-        {id: "1280x720", name: "Thumbnail YouTube"}, {id: "1200x630", name: "Facebook, tautan"}, {id: "1500x500", name: "Header X"}, {id: "2560x1440", name: "Banner YouTube"}, {id: "1000x1500", name: "Pinterest 2:3"}]
+        {id: "1280x720", name: "Thumbnail YouTube"}, {id: "1200x630", name: "Facebook, link"}, {id: "1500x500", name: "Header X"}, {id: "2560x1440", name: "Banner YouTube"}, {id: "1000x1500", name: "Pinterest 2:3"}]
     readonly property var tamplat: [
         {n: "Thumbnail heboh", w: 1280, h: 720, bg: "#1b1035", bg2: "#ff3d5a", l: [{type: "shape", shape: "lingkaran", color: "#ffd60a", x: 0.78, y: 0.5, w: 0.34, h: 0.34}, {type: "text", text: "DIA MENANG\nPADAHAL...", size: 0.088, x: 0.34, y: 0.5, w: 0.6, align: "left", stroke: "#000000", color: "#ffffff"}]},
         {n: "Kutipan", w: 1080, h: 1080, bg: "#f3ece2", l: [{type: "text", text: "Kalau capek, istirahat.\nBukan berhenti.", size: 0.082, x: 0.5, y: 0.46, w: 0.8, color: "#1c1714"}, {type: "shape", shape: "garis", color: "#ff8745", x: 0.5, y: 0.66, w: 0.16, h: 0.01}, {type: "text", text: "@namamu", size: 0.032, bold: false, x: 0.5, y: 0.73, w: 0.6, color: "#6d6158"}]},
@@ -105,7 +105,7 @@ FocusScope {
         anchors.fill: parent; visible: !root.doc
         judul: "Editor foto"; info: "Thumbnail, carousel, poster, dan sunting foto"
         aksi: [ Btn { text: "Kembali"; ikon: "kiri"; onClicked: Store.page = "Klip" }, Btn { text: "Buka foto"; primary: true; ikon: "unggah"; onClicked: { fd.guna = "baru"; fd.open() } } ]
-        Txt { text: "Kanvas kosong"; bold: true }
+        Txt { text: "Canvas kosong"; bold: true }
         Flow { Layout.fillWidth: true; spacing: 8; Repeater { model: root.ukuran; delegate: Btn { required property var modelData; text: modelData.name + "  " + modelData.id.replace("x", "×"); onClicked: { const [w, h] = modelData.id.split("x"); root.mulai(+w, +h) } } } }
         Txt { text: "Templat"; bold: true; Layout.topMargin: 10 }
         Flow {

@@ -28,9 +28,11 @@ pub fn platform_label(p: &str) -> &'static str {
 
 /// Buat tugas untuk tiap platform yang punya akun. Mengembalikan platform yang diantrekan.
 pub fn enqueue(db: &Db, settings: &Settings, clip_id: i64) -> Result<Vec<String>> {
+    // Video panjang melewati batas Reels, jadi tujuannya hanya YouTube.
+    let long = db.clip(clip_id)?.is_some_and(|c| c.kind == crate::long::KIND);
     let mut out = vec![];
-    for p in &settings.platforms {
-        if let Some(acc) = settings.openpost_accounts.get(p).filter(|a| !a.is_empty()) {
+    for p in settings.platforms.iter().filter(|p| !long || *p == "youtube") {
+        if let Some(acc) = settings.targets().get(p).filter(|a| !a.is_empty()) {
             db.ensure_publication(clip_id, p, acc)?;
             out.push(p.clone());
         }
@@ -122,7 +124,7 @@ impl Publisher<'_> {
             .unwrap()
             .publications_with_status(ACTIVE)?
             .into_iter()
-            .filter(|p| p.retry_at.map(|t| t <= now).unwrap_or(true))
+            .filter(|p| !crate::direct::is_own(&p.account) && p.retry_at.map(|t| t <= now).unwrap_or(true))
             .collect();
         let mut published = vec![];
         for p in due {

@@ -8,14 +8,14 @@ Laman {
     info: "Pola dari klipmu sendiri, bukan tebakan soal algoritma"
     property int hari: 30
     property var a: null
-    readonly property bool siap: Store.openpost.connected && !!Store.settings.openpost_workspace_id
+    readonly property bool siap: Store.medsosSiap
     function muat() { if (siap) Store.ask("analytics.get", {days: hari, sort: "visibility", limit: 20}, r => a = r) }
     onHariChanged: muat()
     onVisibleChanged: if (visible) muat()
     Component.onCompleted: muat()
     aksi: [
         Pilih { value: root.hari; opsi: [{id: 7, name: "7 hari"}, {id: 30, name: "30 hari"}, {id: 90, name: "90 hari"}, {id: 365, name: "1 tahun"}]; onDipilih: i => root.hari = i },
-        Btn { text: "Perbarui"; ikon: "segar"; enabled: root.siap; onClicked: Store.ask("analytics.refresh", {}, () => Store.toast = {kind: "ok", text: "Angka terbaru sedang diambil"}) }
+        Btn { text: "Perbarui"; ikon: "segar"; enabled: root.siap; onClicked: Store.ask("analytics.refresh", {}, r => { Store.toast = {kind: "ok", text: Store.sendiri ? "Angka diperbarui" : "Angka terbaru sedang diambil"}; root.muat() }) }
     ]
     Kartu {
         judul: "Yang terbukti bekerja di klipmu"
@@ -36,7 +36,7 @@ Laman {
     }
     Terkunci {}
     Kartu {
-        visible: root.siap
+        visible: root.siap && !Store.sendiri
         judul: "Pengikut semua akun"
         Batang { visible: !!root.a && (root.a.follower_series || []).length > 1; Layout.fillWidth: true; data2: root.a && root.a.follower_series || [] }
         Txt { visible: !root.a || (root.a.follower_series || []).length <= 1; dim: true; text: "Grafik muncul setelah ada data dari beberapa hari" }
@@ -50,7 +50,7 @@ Laman {
                 required property var modelData
                 Layout.fillWidth: true; spacing: 12
                 Txt { text: Theme.nama(modelData.platform); Layout.preferredWidth: 100 }
-                Txt { text: "@" + modelData.username; dim: true; Layout.fillWidth: true }
+                Txt { text: (Store.sendiri ? "" : "@") + modelData.username; dim: true; Layout.fillWidth: true }
                 Txt { text: { const s = modelData.follower_series || []; return s.length ? Theme.angka(s[s.length - 1].value) + " pengikut" : "" } }
                 Txt { visible: !!modelData.follower_delta; color: modelData.follower_delta > 0 ? Theme.ok : Theme.bad; text: (modelData.follower_delta > 0 ? "+" : "") + (modelData.follower_delta || 0) }
                 Txt { visible: !!modelData.error_message; text: modelData.error_message || ""; color: Theme.warn; font.pixelSize: 12; Layout.maximumWidth: 260 }

@@ -1,0 +1,338 @@
+//! Mesin posting sendiri melawan server tiruan: unggahan putus, kuota, token habis, dan jawaban yang hilang.
+//! Tidak ada permintaan ke platform sungguhan.
+
+use openklip_core::config::Settings;
+use openklip_core::db::{AccountRow, Db, PublicationRow};
+use openklip_core::direct::{Hosts, Hub, Poster};
+use openklip_core::publish::enqueue;
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const SIZE: usize = 900_000;
+
+#[derive(Default)]
+struct Fake {
+    log: Vec<String>,
+    yt_sessions: u32,
+    yt_bytes: usize,
+    yt_quota: bool,
+    /// Putuskan sambungan setelah menerima sekian byte.
+    yt_cut: Option<usize>,
+    /// Terima semuanya tetapi jawabannya hilang.
+    yt_lose_answer: bool,
+    yt_gone: bool,
+    yt_videos: Vec<Value>,
+    grant_dead: bool,
+    checks: u32,
+    fb_bytes: usize,
+    fb_finish: u32,
+    ig_publish: u32,
+    ig_lose_answer: bool,
+    feed: u32,
+    meta_bodies: Vec<String>,
+}
+
+type S = Arc<Mutex<Fake>>;
+
+async fn serve(m: S) -> String {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let b = base.clone();
+    tokio::spawn(async move {
+        loop {
+            let (s, _) = l.accept().await.unwrap();
+            tokio::spawn(one(s, m.clone(), b.clone()));
+        }
+    });
+    base
+}
+
+async fn one(mut s: tokio::net::TcpStream, m: S, base: String) {
+    let mut buf = vec![];
+    let mut tmp = vec![0u8; 65536];
+    let at = loop {
+        let n = s.read(&mut tmp).await.unwrap_or(0);
+        if n == 0 {
+            return;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..at]).to_string();
+    let h = |k: &str| head.lines().find_map(|l| l.split_once(": ").filter(|x| x.0.eq_ignore_ascii_case(k)).map(|x| x.1.trim().to_string()));
+    let len: usize = h("content-length").and_then(|x| x.parse().ok()).unwrap_or(0);
+    let path = head.split(' ').nth(1).unwrap().to_string();
+    let cut = if path.starts_with("/sesi") && len > 0 { m.lock().unwrap().yt_cut.take() } else { None };
+    while buf.len() < at + len {
+        if cut.is_some_and(|c| buf.len() - at >= c) {
+            m.lock().unwrap().yt_bytes += buf.len() - at;
+            return;
+        }
+        let n = s.read(&mut tmp).await.unwrap_or(0);
+        if n == 0 {
+            return;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    let body = &buf[at..];
+    let Some((code, extra, out)) = reply(&mut m.lock().unwrap(), &base, &head, &path, &h, body) else { return };
+    let out = out.to_string();
+    let _ = s.write_all(format!("HTTP/1.1 {code} X\r\n{extra}Content-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{out}", out.len()).as_bytes()).await;
+}
+
+fn reply(m: &mut Fake, base: &str, head: &str, path: &str, h: &dyn Fn(&str) -> Option<String>, body: &[u8]) -> Option<(u16, String, Value)> {
+    let method = head.split(' ').next().unwrap();
+    let route = path.split('?').next().unwrap();
+    m.log.push(format!("{method} {route}"));
+    let ok = |v: Value| Some((200, String::new(), v));
+    let text = String::from_utf8_lossy(body).to_string();
+    if route == "/token" {
+        return if m.grant_dead { Some((400, String::new(), json!({"error":"invalid_grant"}))) } else { ok(json!({"access_token":"akses","expires_in":3600})) };
+    }
+    if route.starts_with("/youtube") || route.starts_with("/upload") || route.starts_with("/sesi") {
+        assert_eq!(h("authorization").as_deref(), Some("Bearer akses"), "{path}");
+    }
+    let video = |m: &mut Fake| {
+        m.yt_videos.push(json!({"snippet":{"title":"Judul","publishedAt":chrono::Utc::now().to_rfc3339(),"resourceId":{"videoId":"VID"}}}));
+        json!({"id":"VID"})
+    };
+    match route {
+        "/upload/youtube/v3/videos" => {
+            if m.yt_quota {
+                return Some((403, String::new(), json!({"error":{"errors":[{"reason":"quotaExceeded"}],"message":"habis"}})));
+            }
+            let v: Value = serde_json::from_slice(body).unwrap();
+            assert_eq!((v["snippet"]["title"].as_str(), v["status"]["privacyStatus"].as_str()), (Some("Judul"), Some("unlisted")));
+            m.yt_sessions += 1;
+            m.yt_bytes = 0;
+            m.yt_gone = false;
+            Some((200, format!("Location: {base}/sesi/{}\r\n", m.yt_sessions), json!({})))
+        }
+        r if r.starts_with("/sesi") => {
+            let range = h("content-range").unwrap_or_default();
+            if range.starts_with("bytes */") {
+                if m.yt_gone {
+                    return Some((404, String::new(), json!({})));
+                }
+                if m.yt_bytes >= SIZE {
+                    return ok(json!({"id":"VID"}));
+                }
+                let r = if m.yt_bytes > 0 { format!("Range: bytes=0-{}\r\n", m.yt_bytes - 1) } else { String::new() };
+                return Some((308, r, json!({})));
+            }
+            if !range.is_empty() {
+                assert_eq!(range, format!("bytes {}-{}/{SIZE}", m.yt_bytes, SIZE - 1));
+            }
+            m.yt_bytes += body.len();
+            assert_eq!(m.yt_bytes, SIZE);
+            let v = video(m);
+            if m.yt_lose_answer { None } else { ok(v) }
+        }
+        "/youtube/v3/videos" => {
+            m.checks += 1;
+            let st = if m.checks == 1 { "uploaded" } else { "processed" };
+            ok(json!({"items":[{"status":{"uploadStatus":st,"privacyStatus":"unlisted"}}]}))
+        }
+        "/youtube/v3/channels" => ok(json!({"items":[{"contentDetails":{"relatedPlaylists":{"uploads":"UU1"}}}]})),
+        "/youtube/v3/playlistItems" => ok(json!({"items":m.yt_videos})),
+        "/v27.0/1/video_reels" => {
+            if text.contains("upload_phase=start") {
+                return ok(json!({"video_id":"77"}));
+            }
+            assert!(text.contains("video_state=PUBLISHED"));
+            m.fb_finish += 1;
+            ok(json!({"success":true}))
+        }
+        "/v27.0/77" => ok(json!({"status":{
+            "uploading_phase":{"status":if m.fb_bytes >= SIZE { "complete" } else { "in_progress" },"bytes_transfered":m.fb_bytes},
+            "processing_phase":{"status":"not_started"},"publishing_phase":{"status":if m.fb_finish > 0 { "complete" } else { "not_started" }}}})),
+        "/video-upload/v27.0/77" => {
+            assert_eq!(h("authorization").as_deref(), Some("OAuth rahasia"));
+            assert_eq!(h("offset").unwrap(), m.fb_bytes.to_string());
+            m.fb_bytes += body.len();
+            ok(json!({"success":true}))
+        }
+        "/v27.0/9/media" if method == "POST" => ok(json!({"id":"wadah"})),
+        "/v27.0/9/media" => ok(json!({"data":[{"id":"M1","caption":"Judul\n\nIsi\n\n#a #b"}]})),
+        "/ig-api-upload/v27.0/wadah" => ok(json!({"success":true})),
+        "/v27.0/wadah" => ok(json!({"status_code":if m.ig_publish > 0 { "PUBLISHED" } else { "FINISHED" }})),
+        "/v27.0/9/media_publish" => {
+            m.ig_publish += 1;
+            if m.ig_lose_answer { None } else { ok(json!({"id":"M1"})) }
+        }
+        "/v27.0/M1" => ok(json!({"permalink":"https://www.instagram.com/reel/x/"})),
+        "/v27.0/1/feed" => {
+            m.feed += 1;
+            m.meta_bodies.push(text);
+            None
+        }
+        _ => panic!("tidak dikenal: {method} {path}"),
+    }
+}
+
+struct Rig {
+    db: Arc<Mutex<Db>>,
+    s: Settings,
+    hub: Hub,
+    fake: S,
+    clip: i64,
+    _dir: tempfile::TempDir,
+}
+
+async fn rig(platforms: &[&str], f: Fake) -> Rig {
+    let d = tempfile::tempdir().unwrap();
+    // Dipasang sekali untuk seluruh berkas uji ini; isinya sama untuk semua uji.
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let p = std::env::temp_dir().join(format!("openklip-uji-{}.json", std::process::id()));
+        std::fs::write(&p, json!({"aplikasi-google":r#"{"id":"x","secret":"y"}"#,"akun-yt:UC1":"segar","akun-fb:1":"rahasia","akun-ig:9":"rahasia"}).to_string()).unwrap();
+        // SAFETY: dijalankan sebelum utas uji lain membaca lingkungan ini.
+        unsafe { std::env::set_var("OPENKLIP_UJI_RAHASIA", p) };
+    });
+    let fake = Arc::new(Mutex::new(f));
+    let base = serve(fake.clone()).await;
+    let mut s = Settings { publishing_enabled: true, youtube_privacy: "unlisted".into(), ..Default::default() };
+    let db = Db::open_in_memory().unwrap();
+    for (p, a) in [("youtube", "yt:UC1"), ("facebook", "fb:1"), ("instagram", "ig:9")] {
+        db.save_account(&AccountRow { id: a.into(), platform: p.into(), name: p.into(), active: true, error: None, followers: None }).unwrap();
+        if platforms.contains(&p) {
+            s.accounts.insert(p.into(), a.into());
+        }
+    }
+    let clip = db.create_clip(None, "auto", None, None, None, "{}").unwrap();
+    let file = d.path().join("k.mp4");
+    std::fs::write(&file, vec![7u8; SIZE]).unwrap();
+    db.set_clip_output(clip, file.to_str().unwrap(), 60.0, "Judul", "Isi", "#a #b").unwrap();
+    enqueue(&db, &s, clip).unwrap();
+    Rig { db: Arc::new(Mutex::new(db)), s, hub: Hub::new(Hosts::fake(&base)).unwrap(), fake, clip, _dir: d }
+}
+
+impl Rig {
+    async fn tick(&self) {
+        self.db.lock().unwrap().conn.execute("UPDATE publications SET retry_at=NULL", []).unwrap();
+        Poster { db: &self.db, settings: &self.s, hub: &self.hub }.tick().await.unwrap();
+    }
+    fn of(&self, p: &str) -> PublicationRow {
+        self.db.lock().unwrap().publications_for_clip(self.clip).unwrap().into_iter().find(|x| x.platform == p).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn all_platforms_publish_once() {
+    let r = rig(&["youtube", "facebook", "instagram"], Fake::default()).await;
+    for _ in 0..4 {
+        r.tick().await;
+    }
+    for p in ["youtube", "facebook", "instagram"] {
+        assert_eq!(r.of(p).status, "published", "{p}: {:?}", r.of(p).last_error);
+    }
+    assert_eq!(r.of("youtube").post_url.as_deref(), Some("https://www.youtube.com/shorts/VID"));
+    assert_eq!(r.of("instagram").post_url.as_deref(), Some("https://www.instagram.com/reel/x/"));
+    let n = r.fake.lock().unwrap().log.len();
+    r.tick().await;
+    let f = r.fake.lock().unwrap();
+    assert_eq!((f.log.len(), f.yt_sessions, f.fb_finish, f.ig_publish, f.fb_bytes), (n, 1, 1, 1, SIZE));
+}
+
+#[tokio::test]
+async fn youtube_resumes_where_it_stopped() {
+    let r = rig(&["youtube"], Fake { yt_cut: Some(200_000), ..Default::default() }).await;
+    r.tick().await;
+    assert_eq!(r.of("youtube").status, "submitting");
+    let sent = r.fake.lock().unwrap().yt_bytes;
+    assert!(sent > 0 && sent < SIZE);
+    r.tick().await;
+    assert_eq!(r.of("youtube").platform_post_id.as_deref(), Some("VID"));
+    let f = r.fake.lock().unwrap();
+    assert_eq!((f.yt_sessions, f.yt_videos.len()), (1, 1));
+}
+
+#[tokio::test]
+async fn lost_answers_do_not_make_a_second_video() {
+    let r = rig(&["youtube", "instagram"], Fake { yt_lose_answer: true, ig_lose_answer: true, ..Default::default() }).await;
+    r.tick().await;
+    // Sesi unggah juga hilang: videonya harus ditemukan di kanal, bukan diunggah lagi.
+    r.fake.lock().unwrap().yt_gone = true;
+    for _ in 0..4 {
+        r.tick().await;
+    }
+    assert_eq!(r.of("youtube").status, "published");
+    assert_eq!(r.of("instagram").status, "published");
+    let f = r.fake.lock().unwrap();
+    assert_eq!((f.yt_sessions, f.yt_videos.len(), f.ig_publish), (1, 1, 1));
+}
+
+#[tokio::test]
+async fn quota_waits_and_dead_token_asks_to_reconnect() {
+    let r = rig(&["youtube"], Fake { yt_quota: true, ..Default::default() }).await;
+    r.tick().await;
+    assert_eq!(r.of("youtube").status, "waiting_quota");
+    assert!(r.of("youtube").retry_at.unwrap() > chrono::Utc::now());
+    r.fake.lock().unwrap().yt_quota = false;
+    r.tick().await;
+    assert_eq!(r.of("youtube").status, "submitted");
+
+    let r = rig(&["youtube"], Fake { grant_dead: true, ..Default::default() }).await;
+    r.tick().await;
+    let a = r.db.lock().unwrap().account("yt:UC1").unwrap().unwrap();
+    assert!(!a.active && a.error.unwrap().contains("Sambungkan ulang"));
+    assert_eq!(r.of("youtube").status, "queued");
+    r.fake.lock().unwrap().grant_dead = false;
+    r.db.lock().unwrap().save_account(&AccountRow { id: "yt:UC1".into(), platform: "youtube".into(), name: "x".into(), active: true, error: None, followers: None }).unwrap();
+    r.tick().await;
+    assert_eq!(r.of("youtube").status, "submitted");
+}
+
+#[tokio::test]
+async fn uncertain_text_post_is_never_resent_by_itself() {
+    let r = rig(&["facebook"], Fake::default()).await;
+    {
+        let db = r.db.lock().unwrap();
+        db.conn.execute("UPDATE clips SET kind='post', plan_json='{\"files\":[]}'", []).unwrap();
+    }
+    for _ in 0..3 {
+        r.tick().await;
+    }
+    assert_eq!(r.of("facebook").status, "needs_check");
+    assert_eq!(r.fake.lock().unwrap().feed, 1);
+    let id = r.of("facebook").id;
+    assert!(r.db.lock().unwrap().requeue_publication(&id).unwrap());
+    r.tick().await;
+    assert_eq!(r.fake.lock().unwrap().feed, 2);
+}
+
+#[tokio::test]
+async fn automatic_posts_stop_when_publishing_is_off() {
+    let mut r = rig(&["youtube"], Fake::default()).await;
+    r.s.publishing_enabled = false;
+    r.tick().await;
+    assert!(r.fake.lock().unwrap().log.is_empty());
+    r.db.lock().unwrap().conn.execute("UPDATE publications SET by_user=1", []).unwrap();
+    r.tick().await;
+    assert_eq!(r.of("youtube").status, "submitted");
+}
+
+#[tokio::test]
+async fn long_videos_go_to_youtube_as_regular_videos() {
+    let mut r = rig(&[], Fake::default()).await;
+    for (p, a) in [("youtube", "yt:UC1"), ("facebook", "fb:1"), ("instagram", "ig:9")] {
+        r.s.accounts.insert(p.into(), a.into());
+    }
+    {
+        let db = r.db.lock().unwrap();
+        let c = db.create_clip(None, "long", None, None, None, r#"{"kind":"video","clips":[1,2],"auto":true}"#).unwrap();
+        let file = r._dir.path().join("k.mp4");
+        db.set_clip_output(c, file.to_str().unwrap(), 640.0, "Judul", "Isi", "#a").unwrap();
+        enqueue(&db, &r.s, c).unwrap();
+        assert_eq!(db.publications_for_clip(c).unwrap().iter().map(|p| p.platform.clone()).collect::<Vec<_>>(), ["youtube"]);
+        r.clip = c;
+    }
+    for _ in 0..4 {
+        r.tick().await;
+    }
+    assert_eq!(r.of("youtube").status, "published");
+    assert_eq!(r.of("youtube").post_url.as_deref(), Some("https://www.youtube.com/watch?v=VID"));
+}

@@ -23,7 +23,7 @@ Rectangle {
 
             ColumnLayout {
                 visible: root.ed.panel === "Media"; spacing: 10; Layout.fillWidth: true
-                Btn { text: "Tambah video, foto, suara"; ikon: "unggah"; primary: true; Layout.fillWidth: true; onClicked: root.ed.pilihMedia() }
+                Btn { text: "Tambah video, foto, audio"; ikon: "unggah"; primary: true; Layout.fillWidth: true; onClicked: root.ed.pilihMedia() }
                 Txt { visible: !berkasMedia.count; text: "Atau seret berkas langsung ke jendela."; dim: true; font.pixelSize: 13; Layout.fillWidth: true }
                 Repeater {
                     id: berkasMedia
@@ -32,8 +32,8 @@ Rectangle {
                         required property string modelData
                         Layout.fillWidth: true
                         Txt { text: modelData.split(/[\/\\]/).pop(); font.pixelSize: 13; Layout.fillWidth: true; elide: Text.ElideMiddle; wrapMode: Text.NoWrap }
-                        Btn { flat2: true; ikon: "tambah"; tip: "Tambah di jarum"; onClicked: root.ed.tambah(modelData) }
-                        Btn { flat2: true; ikon: "lapis"; tip: "Tumpuk di atas video"; visible: !/\.(mp3|wav|m4a|aac|ogg|flac|opus)$/i.test(modelData); onClicked: root.ed.aksi("editor.overlay", {path: modelData, t: root.ed.t}) }
+                        Btn { flat2: true; ikon: "tambah"; tip: "Tambah di playhead"; onClicked: root.ed.tambah(modelData) }
+                        Btn { flat2: true; ikon: "lapis"; tip: "Tambah sebagai overlay"; visible: !/\.(mp3|wav|m4a|aac|ogg|flac|opus)$/i.test(modelData); onClicked: root.ed.aksi("editor.overlay", {path: modelData, t: root.ed.t}) }
                     }
                 }
                 Txt { visible: Store.clips.some(c => c.editable); text: "Buka dari klip"; dim: true; font.pixelSize: 13; Layout.topMargin: 10 }
@@ -46,8 +46,8 @@ Rectangle {
                     model: [
                         {n: "Judul", p: {text: "Judul di sini", size: 120, y: 0.3, pop: true}, c: "#ffffff", s: 22}, {n: "Teks kuning", p: {text: "Kata penting", size: 100, color: "#ffd60a", pop: true}, c: "#ffd60a", s: 20},
                         {n: "Label merah", p: {text: "BREAKING", size: 74, style: {boxed: "#d62828", anim: "slide"}}, c: "#ffffff", s: 16, b: "#d62828"}, {n: "Label putih", p: {text: "Tahukah kamu", size: 70, color: "#14100d", style: {boxed: "#ffffff", anim: "fade"}}, c: "#14100d", s: 16, b: "#ffffff"},
-                        {n: "Efek ketik", p: {text: "Muncul satu per satu", size: 80, style: {anim: "type"}}, c: "#ffffff", s: 16}, {n: "Kata menyala", p: {text: "kata demi kata menyala", size: 84, style: {anim: "karaoke"}}, c: "#ffd60a", s: 16},
-                        {n: "Hitung mundur", p: {text: "", size: 130, style: {timer: "down"}}, c: "#ffffff", s: 20}, {n: "Stopwatch", p: {text: "", size: 100, style: {timer: "up"}}, c: "#ffffff", s: 18}]
+                        {n: "Typewriter", p: {text: "Muncul satu per satu", size: 80, style: {anim: "type"}}, c: "#ffffff", s: 16}, {n: "Karaoke", p: {text: "kata demi kata menyala", size: 84, style: {anim: "karaoke"}}, c: "#ffd60a", s: 16},
+                        {n: "Countdown", p: {text: "", size: 130, style: {timer: "down"}}, c: "#ffffff", s: 20}, {n: "Stopwatch", p: {text: "", size: 100, style: {timer: "up"}}, c: "#ffffff", s: 18}]
                     delegate: AbstractButton {
                         id: tb
                         required property var modelData
@@ -73,7 +73,8 @@ Rectangle {
                     Flow { Layout.fillWidth: true; spacing: 6
                         Btn { text: "Polos"; onClicked: root.gayaTakarir({color: "#ffffff", outline: true, pop: false, style: {anim: "", boxed: ""}}) }
                         Btn { text: "Kuning"; onClicked: root.gayaTakarir({color: "#ffd60a", outline: true, pop: true, style: {anim: "", boxed: ""}}) }
-                        Btn { text: "Menyala"; onClicked: root.gayaTakarir({color: "#ffffff", outline: true, pop: false, style: {anim: "karaoke", boxed: ""}}) }
+                        Btn { text: "Kinetik"; onClicked: root.gayaTakarir({color: "#ffffff", outline: true, pop: false, style: {anim: "kinetik", font: "Bangers", boxed: ""}}) }
+                        Btn { text: "Karaoke"; onClicked: root.gayaTakarir({color: "#ffffff", outline: true, pop: false, style: {anim: "karaoke", boxed: ""}}) }
                         Btn { text: "Kotak"; onClicked: root.gayaTakarir({color: "#ffffff", outline: false, pop: false, style: {anim: "", boxed: "#14100d"}}) } }
                     Geser { label: "Ukuran"; from: 30; to: 160; value: root.takarir[0] ? root.takarir[0].size : 78; onDipasang: v => root.gayaTakarir({size: v}) }
                     Geser { label: "Posisi"; from: 5; to: 95; value: root.takarir[0] ? Math.round(root.takarir[0].y * 100) : 78; satuan: "%"; onDipasang: v => root.gayaTakarir({y: v / 100}) }
@@ -91,15 +92,27 @@ Rectangle {
             }
 
             ColumnLayout {
-                visible: root.ed.panel === "Suara"; spacing: 10; Layout.fillWidth: true
-                Btn { text: "Tambah musik atau suara"; ikon: "unggah"; primary: true; Layout.fillWidth: true; onClicked: { root.berkas.jenis = "suara"; root.berkas.guna = "media"; root.berkas.open() } }
-                Btn { text: "Rekam sulih suara"; ikon: "mik"; Layout.fillWidth: true; onClicked: root.ed.panel = "Rekam" }
-                Txt { text: "Pakai musik yang memang boleh kamu pakai. Klik klip suara di timeline untuk mengatur volume, fade, dan musik yang mengecil saat ada orang bicara."; dim: true; font.pixelSize: 13; Layout.fillWidth: true }
+                visible: root.ed.panel === "Audio"; spacing: 10; Layout.fillWidth: true
+                Btn { text: "Tambah musik atau audio"; ikon: "unggah"; primary: true; Layout.fillWidth: true; onClicked: { root.berkas.jenis = "suara"; root.berkas.guna = "media"; root.berkas.open() } }
+                Btn { text: "Rekam voice over"; ikon: "mik"; Layout.fillWidth: true; onClicked: root.ed.panel = "Rekam" }
+                Txt { text: "Pakai musik yang memang boleh kamu pakai. Klik klip audio di timeline untuk mengatur volume, fade, dan musik yang mengecil saat ada orang bicara."; dim: true; font.pixelSize: 13; Layout.fillWidth: true }
             }
 
             ColumnLayout {
-                visible: root.ed.panel === "Lapisan"; spacing: 10; Layout.fillWidth: true
+                visible: root.ed.panel === "Overlay"; spacing: 10; Layout.fillWidth: true
                 Btn { text: "Tambah gambar, logo, video"; ikon: "unggah"; primary: true; Layout.fillWidth: true; onClicked: { root.berkas.jenis = "media"; root.berkas.guna = "lapis"; root.berkas.open() } }
+                Txt { text: "GIF beranimasi juga bisa. Gerakannya diulang selama klip tampil."; dim: true; font.pixelSize: 12; Layout.fillWidth: true }
+                Txt { text: "Emoji"; dim: true; font.pixelSize: 13 }
+                Flow { Layout.fillWidth: true; spacing: 2
+                    Repeater { model: Store.catalog.emoji; delegate: AbstractButton {
+                        id: em
+                        required property string modelData
+                        width: 34; height: 34; hoverEnabled: true
+                        Accessible.name: "Tambah emoji " + modelData
+                        onClicked: root.ed.aksi("editor.overlay", {emoji: modelData, t: root.ed.t})
+                        background: Rectangle { radius: 6; color: em.hovered || em.visualFocus ? Theme.hover : "transparent" }
+                        contentItem: Text { text: em.modelData; font.pixelSize: 21; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter } } } }
+                Isian { id: emo; label: "Emoji lain"; placeholder: "Tempel satu emoji"; pilihan: Btn { text: "Tambah"; enabled: emo.text !== ""; onClicked: { root.ed.aksi("editor.overlay", {emoji: emo.text, t: root.ed.t}); emo.text = "" } } }
                 Txt { text: "Bentuk"; dim: true; font.pixelSize: 13 }
                 Flow { Layout.fillWidth: true; spacing: 6
                     Repeater { model: Store.catalog.shapes; delegate: Btn { required property var modelData; text: modelData.name; onClicked: root.ed.aksi("editor.overlay", {shape: modelData.id, t: root.ed.t}) } } }

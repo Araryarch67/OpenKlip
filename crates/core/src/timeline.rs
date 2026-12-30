@@ -530,7 +530,16 @@ pub fn tighten(plan: &mut Plan, words: &[crate::media::Word], quiet: &[(f64, f64
             continue;
         }
         let mut at = s.start;
-        for &(a, b) in quiet {
+        let mut quiet = quiet.to_vec();
+        // Pembuka yang lama tanpa ucapan cukup diperlihatkan sebentar; aksi tetap utuh.
+        if s.role == Role::Setup {
+            quiet.extend(words.windows(2).filter(|w| w[1].start - w[0].end > 4.0).map(|w| (w[0].end + 2.0, w[1].start - 0.5)));
+            if let Some(w) = words.iter().rfind(|w| w.start < s.end).filter(|w| s.end - w.end > 4.0) {
+                quiet.push((w.end + 2.0, s.end - 1.0));
+            }
+            quiet.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        for (a, b) in quiet {
             let (mut a, mut b) = (a.max(s.start), b.min(s.end));
             for w in words {
                 if w.end <= a || w.start >= b {

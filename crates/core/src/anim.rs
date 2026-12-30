@@ -205,13 +205,18 @@ const NO_AI: &str = "AI belum terpasang. Pasang Claude Code atau Codex lalu masu
 
 /// Tanya CLI AI milik pengguna tanpa alat apa pun; jawabannya JSON sesuai skema.
 pub async fn ask_json(settings: &Settings, work: &Path, schema: &Value, text: &str) -> Result<Value> {
+    ask_json_images(settings, work, schema, text, &[]).await
+}
+
+/// Seperti `ask_json`, dengan gambar (nama berkas di dalam `work`) yang boleh dilihat AI.
+pub async fn ask_json_images(settings: &Settings, work: &Path, schema: &Value, text: &str, images: &[String]) -> Result<Value> {
     let (kind, path) = find_ai(settings).await.context(NO_AI)?;
     std::fs::create_dir_all(work)?;
     let mut c = proc::cmd(&path);
     c.current_dir(work);
     let timeout = Duration::from_secs(300);
     if kind == "claude" {
-        c.args(["-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--setting-sources", "", "--json-schema"])
+        c.args(["-p", "--output-format", "json", "--tools", if images.is_empty() { "" } else { "Read" }, "--strict-mcp-config", "--no-session-persistence", "--setting-sources", "", "--json-schema"])
             .arg(schema.to_string());
         let out = proc::run_with_input(c, text, timeout, "Claude").await?;
         let v: Value = serde_json::from_slice(&out.stdout).context("jawaban Claude")?;
@@ -223,7 +228,11 @@ pub async fn ask_json(settings: &Settings, work: &Path, schema: &Value, text: &s
     let (sf, of) = (work.join("schema.json"), work.join("naskah.json"));
     std::fs::write(&sf, schema.to_string())?;
     let _ = std::fs::remove_file(&of);
-    c.args(["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--output-schema"]).arg(&sf).arg("-o").arg(&of).arg("-");
+    c.args(["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--output-schema"]).arg(&sf).arg("-o").arg(&of);
+    for i in images {
+        c.arg("-i").arg(i);
+    }
+    c.arg("-");
     proc::run_with_input(c, text, timeout, "Codex").await?;
     serde_json::from_slice(&std::fs::read(&of)?).context("jawaban Codex")
 }

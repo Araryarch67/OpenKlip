@@ -2,10 +2,38 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtQuick.Window
+import Qt.labs.platform
 import openklip
 
 ApplicationWindow {
     id: win
+    // Menutup jendela hanya menyembunyikannya; jadwal dan posting tetap jalan.
+    readonly property bool latar: tray.available && Store.settings.tray !== false
+    property bool keluar: false // Qt.quit() juga menutup jendela lewat onClosing
+    onClosing: c => {
+        if (!latar || uji || keluar) return
+        c.accepted = false
+        hide()
+        if (!Store.settings.tray_told) { tray.showMessage("OpenKlip masih bekerja", "Klik ikonnya untuk membuka lagi. Untuk berhenti, pilih Keluar."); Store.simpan({tray_told: true}) }
+    }
+    function tampil() { show(); raise(); requestActivate() }
+    Connections { target: Store; property int awal: Store.raise; function onRaiseChanged() { win.tampil() } }
+    SystemTrayIcon {
+        id: tray
+        visible: available && Store.settings.tray !== false && !win.uji
+        icon.source: Theme.url(Store.catalog.icon)
+        tooltip: "OpenKlip" + (Store.job ? "\n" + Store.job.label : Store.paused ? "\nDijeda" : Store.next_run ? "\nMulai lagi " + Theme.waktu(Store.next_run) : "")
+        onActivated: r => { if (r !== SystemTrayIcon.Context) { if (win.visible && win.active) win.hide(); else win.tampil() } }
+        menu: Menu {
+            MenuItem { text: "Buka OpenKlip"; onTriggered: win.tampil() }
+            MenuSeparator {}
+            MenuItem { enabled: false; text: Store.job ? Store.job.label : Store.paused ? "Jadwal dijeda" : Store.settings.schedule_enabled ? "Menunggu putaran berikutnya" : "Tidak ada pekerjaan" }
+            MenuItem { text: "Jalankan sekarang"; enabled: !Store.job; onTriggered: Store.call("run.now") }
+            MenuItem { visible: !!Store.settings.schedule_enabled; text: Store.paused ? "Lanjutkan jadwal" : "Jeda jadwal"; onTriggered: Store.call("run.pause", {paused: !Store.paused}) }
+            MenuSeparator {}
+            MenuItem { text: "Keluar"; onTriggered: { win.keluar = true; Qt.quit() } }
+        }
+    }
     width: 1440; height: 900
     minimumWidth: 1024; minimumHeight: 680
     visible: true
@@ -15,16 +43,17 @@ ApplicationWindow {
 
     FontLoader { source: Theme.url(Store.catalog.fonts + "/Inter-Regular.ttf") }
     FontLoader { source: Theme.url(Store.catalog.fonts + "/Inter-Bold.ttf") }
+    FontLoader { source: Theme.url(Store.catalog.fonts + "/Bangers-Regular.ttf") }
 
     readonly property bool penuh: ["Editor", "Foto"].includes(Store.page)
     readonly property var menu: [
-        {n: "Ringkasan", i: "rumah"}, {n: "Kandidat", i: "daftar"}, {n: "Klip", i: "klip"}, {n: "Publikasi", i: "kirim"},
+        {n: "Ringkasan", i: "rumah"}, {n: "Alur", t: "Alur kerja", i: "ulang"}, {n: "Kandidat", i: "daftar"}, {n: "Klip", i: "klip"}, {n: "Publikasi", i: "kirim"},
         {h: "Buat"}, {n: "Editor", t: "Editor video", i: "gunting"}, {n: "Foto", t: "Editor foto", i: "gambar"}, {n: "Animasi", i: "kilau"},
         {h: "Medsos"}, {n: "Tulis", t: "Tulis post", i: "pena"}, {n: "Kalender", i: "kalender"}, {n: "Inbox", i: "kotak"}, {n: "Analitik", i: "grafik"}, {n: "Ide", i: "lampu"}, {n: "Pustaka", i: "gambar"},
     ]
     // `--uji berkas.qml` menjalankan skrip uji tampilan dari luar aplikasi.
     readonly property string uji: { const a = Qt.application.arguments, i = a.indexOf("--uji"); return i > 0 && a[i + 1] || "" }
-    Loader { source: win.uji ? "file://" + win.uji : ""; onLoaded: item.jendela = win }
+    Loader { source: win.uji ? Theme.url(win.uji) : ""; onLoaded: item.jendela = win }
 
     property alias akar: akar
     Rectangle { id: akar; anchors.fill: parent; color: Theme.bg
@@ -62,9 +91,9 @@ ApplicationWindow {
                 RowLayout {
                     Layout.margins: 10
                     spacing: 8
-                    Rectangle { width: 8; height: 8; radius: 4; color: Store.job ? Theme.accent : Store.openpost.connected ? Theme.ok : Theme.faint }
+                    Rectangle { width: 8; height: 8; radius: 4; color: Store.job ? Theme.accent : Store.adaAkun ? Theme.ok : Theme.faint }
                     Txt { Layout.fillWidth: true; dim: true; font.pixelSize: 12; elide: Text.ElideRight; wrapMode: Text.NoWrap
-                        text: Store.job ? Store.job.label : Store.openpost.connected ? "OpenPost terhubung" : "Medsos belum terhubung" }
+                        text: Store.job ? Store.job.label : Store.adaAkun ? Store.sendiri ? Store.accounts.length + " akun tersambung" : "OpenPost terhubung" : "Medsos belum terhubung" }
                 }
             }
         }
@@ -72,7 +101,7 @@ ApplicationWindow {
             Layout.fillWidth: true; Layout.fillHeight: true
             clip: true
             Repeater {
-                model: ["Ringkasan", "Kandidat", "Klip", "Publikasi", "Editor", "Foto", "Animasi", "Tulis", "Kalender", "Inbox", "Analitik", "Ide", "Pustaka", "Pengaturan"]
+                model: ["Ringkasan", "Alur", "Kandidat", "Klip", "Publikasi", "Editor", "Foto", "Animasi", "Tulis", "Kalender", "Inbox", "Analitik", "Ide", "Pustaka", "Pengaturan"]
                 delegate: Loader {
                     required property string modelData
                     anchors.fill: parent

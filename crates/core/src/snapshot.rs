@@ -11,7 +11,7 @@ use rusqlite::{Params, Row};
 use serde_json::{Map, Value, json};
 
 /// Jalankan kueri dan jadikan tiap baris objek JSON; kolom `*_json` langsung diurai.
-fn rows(db: &Db, sql: &str, p: impl Params) -> Result<Vec<Value>> {
+pub fn rows(db: &Db, sql: &str, p: impl Params) -> Result<Vec<Value>> {
     let mut st = db.conn.prepare_cached(sql)?;
     let names: Vec<String> = st.column_names().iter().map(|s| s.to_string()).collect();
     let conv = |r: &Row| -> rusqlite::Result<Value> {
@@ -39,6 +39,19 @@ fn label(v: &mut Value, f: impl Fn(&str) -> Option<&'static str>) {
     v["label"] = json!(l);
 }
 
+/// Baris alur kerja satu putaran, dari awal.
+pub fn flow(db: &Db, cycle: &str) -> Result<Vec<Value>> {
+    let mut l = rows(db, "SELECT id,at,step,level,message FROM flow WHERE cycle=?1 ORDER BY id DESC LIMIT 400", [cycle])?;
+    l.reverse();
+    Ok(l)
+}
+
+/// Putaran yang pernah berjalan, terbaru dulu.
+pub fn cycles(db: &Db) -> Result<Vec<Value>> {
+    rows(db, "SELECT cycle,MIN(at) AS at,MAX(at) AS last_at,SUM(level='salah') AS errors,(SELECT message FROM flow y WHERE y.id=MAX(x.id)) AS message
+              FROM flow x GROUP BY cycle ORDER BY MAX(id) DESC LIMIT 40", [])
+}
+
 pub fn build(db: &Db, s: &Settings) -> Result<Value> {
     let mut runs = rows(
         db,
@@ -53,6 +66,9 @@ pub fn build(db: &Db, s: &Settings) -> Result<Value> {
         Some(r) => rows(db, "SELECT at,status,message FROM run_events WHERE run_id=?1 ORDER BY id DESC LIMIT 12", [r["id"].as_i64()])?,
         None => vec![],
     };
+    // Alur kerja putaran yang terakhir bergerak, beserta daftar putaran sebelumnya.
+    let cycle: String = db.conn.query_row("SELECT cycle FROM flow ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap_or_default();
+    let flow = json!({"cycle":cycle,"rows":flow(db, &cycle)?});
     let candidates = rows(
         db,
         "SELECT c.run_id,c.source_id,c.channel_id,c.pool,c.decision,c.reason,s.title,s.views,s.likes,s.ended_at
@@ -63,9 +79,9 @@ pub fn build(db: &Db, s: &Settings) -> Result<Value> {
     )?;
     let mut pubs = rows(
         db,
-        "SELECT id,clip_id,platform,status,post_url,retry_at,attempts,last_error,request_id,confirmed_at,
+        "SELECT id,clip_id,platform,status,post_url,retry_at,attempts,last_error,confirmed_at,
            (SELECT views FROM metrics m WHERE m.publication_id=publications.id ORDER BY m.id DESC LIMIT 1) AS views
-         FROM publications WHERE clip_id IN (SELECT id FROM clips WHERE status<>'imported' ORDER BY id DESC LIMIT 60)",
+         FROM publications WHERE clip_id IN (SELECT id FROM clips WHERE status<>'imported' ORDER BY id DESC LIMIT 120)",
         [],
     )?;
     for p in &mut pubs {
@@ -78,14 +94,20 @@ pub fn build(db: &Db, s: &Settings) -> Result<Value> {
            doc_json IS NOT NULL AS editable,
            json_extract(plan_json,'$.segments') AS segments_json, json_extract(plan_json,'$.hook') AS hook,
            (SELECT message FROM clip_events e WHERE e.clip_id=clips.id ORDER BY e.id DESC LIMIT 1) AS note
-         FROM clips WHERE status<>'imported' ORDER BY id DESC LIMIT 60",
+         FROM clips WHERE status<>'imported' AND (kind<>'post' OR id IN (SELECT clip_id FROM publications)) ORDER BY id DESC LIMIT 120",
         [],
     )?;
     for c in &mut clips {
         label(c, |x| ClipStatus::parse(x).map(|x| x.label()));
         let id = c["id"].clone();
-        c["publications"] = pubs.iter().filter(|p| p["clip_id"] == id).cloned().collect();
+        c["publications"] = pubs.iter().filter(|p| p["clip_id"] == id).cloned().map(|mut p| {
+            if c["kind"] == "long" {
+                p["platform_label"] = json!("YouTube");
+            }
+            p
+        }).collect();
     }
+    let (posts, clips): (Vec<Value>, Vec<Value>) = clips.into_iter().partition(|c| c["kind"] == "post");
     let animations = rows(db, "SELECT id,idea,style,scenes,status,script_json,clip_id,error,created_at FROM animations ORDER BY id DESC LIMIT 20", [])?;
     let designs = rows(db, "SELECT id,title,thumb,template,updated_at FROM designs ORDER BY updated_at DESC LIMIT 60", [])?;
     let channels = rows(
@@ -96,7 +118,7 @@ pub fn build(db: &Db, s: &Settings) -> Result<Value> {
     let imported = rows(db, "SELECT COUNT(*) AS n FROM source_usage WHERE origin='import'", [])?;
     let (summary, patterns) = analytics::summarize(&db.metric_rows()?, s.analytics_min_sample as usize);
     Ok(json!({
-        "runs": runs, "events": events, "candidates": candidates, "clips": clips, "animations": animations, "designs": designs,
+        "runs": runs, "flow": flow, "events": events, "candidates": candidates, "clips": clips, "posts": posts, "accounts": db.accounts()?, "animations": animations, "designs": designs,
         "channels": channels, "imported": imported[0]["n"],
         "analytics": {"summary": summary, "patterns": patterns, "min_sample": s.analytics_min_sample},
         "settings": s,
@@ -118,11 +140,15 @@ pub fn catalog() -> Value {
     let two = |l: &[(&str, &str)]| -> Value { l.iter().map(|x| json!({"id":x.0,"name":x.1})).collect() };
     let three = |l: &[(&str, &str, &str)]| -> Value { l.iter().map(|x| json!({"id":x.0,"name":x.1})).collect() };
     json!({
-        "fonts": crate::paths::data_dir().join("fonts"),
+        "fonts": crate::paths::data_dir().join("fonts"), "icon": crate::paths::data_dir().join("openklip.png"),
         "looks": three(fx::LOOKS), "effects": three(fx::EFFECTS), "motions": two(fx::MOTIONS), "eqs": three(fx::EQS),
         "transitions": two(fx::TRANSITIONS), "photo_looks": two(photo::LOOKS),
         "shapes": fx::SHAPES.iter().map(|x| json!({"id":x.0,"name":x.1,"aspect":x.2})).collect::<Vec<_>>(),
         "fx": fx::Fx::default(), "audio_fx": fx::AudioFx::default(), "adjust": photo::Adjust::default(),
+        "emoji": crate::emoji::PICKS.chars().map(String::from).collect::<Vec<_>>(), "blends": two(fx::BLENDS), "ramps": fx::RAMPS.iter().map(|x| json!({"id":x.0,"name":x.1,"points":x.2})).collect::<Vec<_>>(), "gif_fps": fx::GIF_FPS,
+        "edge_anims": crate::motion::EDGE_ANIMS.iter().map(|x| json!({"id":x.0,"name":x.1,"d":x.2,"back":x.3})).collect::<Vec<_>>(),
+        "loop_anims": crate::motion::LOOP_ANIMS.iter().map(|x| json!({"id":x.0,"name":x.1,"d":x.2,"period":x.3,"spin":x.4})).collect::<Vec<_>>(),
+        "anims": crate::motion::Anims::default(), "blend_shader": crate::paths::data_dir().join("fonts").join("campur.frag.qsb"),
         "text_style": crate::editor::TextStyle::default(),
     })
 }

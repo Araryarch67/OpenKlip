@@ -14,7 +14,10 @@ use std::time::Duration;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Fx {
+    /// Kecepatan rata-rata; `ramp` membagi cepat-lambatnya di dalam klip.
     pub speed: f64,
+    /// Speed ramp: [letak 0–1, kecepatan relatif], lurus di antaranya. Kosong = rata.
+    pub ramp: Vec<[f64; 2]>,
     pub reverse: bool,
     pub fade_in: f64,
     pub fade_out: f64,
@@ -36,6 +39,13 @@ pub struct Fx {
     pub look: String,
     pub lut: String,
     pub effect: String,
+    /// Kekuatan `effect`, 0–1.
+    pub effect_amount: f64,
+    pub glow: f64,
+    pub rgb: f64,
+    pub shake: f64,
+    pub zoom_blur: f64,
+    pub motion_blur: f64,
     pub motion: String,
     pub stabilize: bool,
     pub denoise: bool,
@@ -46,9 +56,9 @@ pub struct Fx {
 impl Default for Fx {
     fn default() -> Self {
         Fx {
-            speed: 1.0, reverse: false, fade_in: 0.0, fade_out: 0.0, crop: [0.0; 4], flip_h: false, flip_v: false, rotate: 0, brightness: 0.0,
+            speed: 1.0, ramp: vec![], reverse: false, fade_in: 0.0, fade_out: 0.0, crop: [0.0; 4], flip_h: false, flip_v: false, rotate: 0, brightness: 0.0,
             contrast: 0.0, saturation: 0.0, temperature: 0.0, hue: 0.0, sharpen: 0.0, blur: 0.0, grain: 0.0, vignette: 0.0, auto_color: false,
-            look: String::new(), lut: String::new(), effect: String::new(), motion: String::new(), stabilize: false, denoise: false, voice: false,
+            look: String::new(), lut: String::new(), effect: String::new(), effect_amount: 1.0, glow: 0.0, rgb: 0.0, shake: 0.0, zoom_blur: 0.0, motion_blur: 0.0, motion: String::new(), stabilize: false, denoise: false, voice: false,
             eq: String::new(),
         }
     }
@@ -72,46 +82,50 @@ pub struct Transition {
 
 /// (id, nama, filter)
 pub const LOOKS: &[(&str, &str, &str)] = &[
-    ("tajam", "Tajam", "eq=contrast=1.12:saturation=1.1,unsharp=5:5:0.6"),
-    ("hangat", "Hangat", "colorbalance=rs=.06:gs=.01:bs=-.06:rm=.06:bm=-.05:rh=.04:bh=-.04"),
-    ("dingin", "Dingin", "colorbalance=rs=-.05:bs=.07:rm=-.04:bm=.06:rh=-.03:bh=.04"),
-    ("mono", "Hitam putih", "hue=s=0,eq=contrast=1.1"),
-    ("sinema", "Sinema", "colorbalance=rs=-.08:gs=.0:bs=.09:rh=.08:gh=.02:bh=-.08,eq=contrast=1.08:saturation=1.05"),
+    ("tajam", "Crisp", "eq=contrast=1.12:saturation=1.1,unsharp=5:5:0.6"),
+    ("hangat", "Warm", "colorbalance=rs=.06:gs=.01:bs=-.06:rm=.06:bm=-.05:rh=.04:bh=-.04"),
+    ("dingin", "Cool", "colorbalance=rs=-.05:bs=.07:rm=-.04:bm=.06:rh=-.03:bh=.04"),
+    ("mono", "B&W", "hue=s=0,eq=contrast=1.1"),
+    ("sinema", "Cinematic", "colorbalance=rs=-.08:gs=.0:bs=.09:rh=.08:gh=.02:bh=-.08,eq=contrast=1.08:saturation=1.05"),
     ("vintage", "Vintage", "curves=preset=vintage,eq=saturation=.85"),
-    ("pudar", "Pudar", "curves=all='0/0.1 0.5/0.52 1/0.93',eq=saturation=.85"),
-    ("cerah", "Cerah", "eq=saturation=1.45:contrast=1.06:brightness=.02"),
+    ("pudar", "Faded", "curves=all='0/0.1 0.5/0.52 1/0.93',eq=saturation=.85"),
+    ("cerah", "Vivid", "eq=saturation=1.45:contrast=1.06:brightness=.02"),
     ("sepia", "Sepia", "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131"),
 ];
 
 pub const EFFECTS: &[(&str, &str, &str)] = &[
-    ("piksel", "Piksel", "pixelize=w=24:h=24"),
+    ("piksel", "Pixelate", "pixelize=w=24:h=24"),
     ("glitch", "Glitch", "rgbashift=rh=8:bh=-8:gv=3,noise=alls=14:allf=t"),
     ("vhs", "VHS", "rgbashift=rh=4:bh=-4,noise=alls=22:allf=t,eq=saturation=.75:contrast=.95,gblur=sigma=.8"),
-    ("cermin", "Cermin", "split[ma][mb];[mb]crop=iw/2:ih:0:0,hflip[mc];[ma][mc]overlay=W/2:0"),
+    ("cermin", "Mirror", "split[ma][mb];[mb]crop=iw/2:ih:0:0,hflip[mc];[ma][mc]overlay=W/2:0"),
     ("negatif", "Negatif", "negate"),
-    ("sketsa", "Sketsa", "edgedetect=mode=colormix:high=0.1:low=0.05"),
-    ("film", "Film lama", "hue=s=.25,noise=alls=28:allf=t,vignette=PI/4,curves=preset=vintage"),
-    ("mimpi", "Mimpi", "split[da][db];[db]gblur=sigma=18[dc];[da][dc]blend=all_mode=screen:all_opacity=.45"),
+    ("sketsa", "Sketch", "edgedetect=mode=colormix:high=0.1:low=0.05"),
+    ("film", "Old film", "hue=s=.25,noise=alls=28:allf=t,vignette=PI/4,curves=preset=vintage"),
+    // Cahaya dihitung di gambar kecil lalu diperbesar: hasilnya sama lembutnya dan jauh lebih cepat.
+    ("leak", "Light leak", "format=gbrp[la];color=black:s=96x96:r=30:d={d},format=gbrp,geq=r='min(255,300*exp(-(pow(X/W-0.5-0.6*sin(T*0.9),2)+pow(Y/H-0.15,2))/0.10)+190*exp(-(pow(X/W-0.5+0.6*sin(T*0.7),2)+pow(Y/H-0.95,2))/0.08))':g='min(255,130*exp(-(pow(X/W-0.5-0.6*sin(T*0.9),2)+pow(Y/H-0.15,2))/0.07)+30*exp(-(pow(X/W-0.5+0.6*sin(T*0.7),2)+pow(Y/H-0.95,2))/0.06))':b='min(255,40*exp(-(pow(X/W-0.5-0.6*sin(T*0.9),2)+pow(Y/H-0.15,2))/0.04)+110*exp(-(pow(X/W-0.5+0.6*sin(T*0.7),2)+pow(Y/H-0.95,2))/0.08))',scale={w}:{h}:flags=bicubic,setsar=1[lb];[la]setsar=1[lc];[lc][lb]blend=all_mode=screen:shortest=1"),
+    ("flare", "Lens flare", "format=gbrp[la];color=black:s=240x240:r=30:d={d},format=gbrp,geq=r='min(255,255*exp(-hypot(X/W-0.3-0.2*sin(T*0.6),Y/H-0.22)/0.045)+150*exp(-pow((Y/H-0.22)/0.012,2)-pow((X/W-0.3-0.2*sin(T*0.6))/0.4,2))+38*lt(hypot(X/W-0.62+0.15*sin(T*0.6),Y/H-0.68),0.06)+26*lt(hypot(X/W-0.7+0.25*sin(T*0.6),Y/H-0.8),0.1))':g='min(255,225*exp(-hypot(X/W-0.3-0.2*sin(T*0.6),Y/H-0.22)/0.04)+170*exp(-pow((Y/H-0.22)/0.012,2)-pow((X/W-0.3-0.2*sin(T*0.6))/0.4,2))+52*lt(hypot(X/W-0.55+0.05*sin(T*0.6),Y/H-0.56),0.035)+20*lt(hypot(X/W-0.7+0.25*sin(T*0.6),Y/H-0.8),0.1))':b='min(255,170*exp(-hypot(X/W-0.3-0.2*sin(T*0.6),Y/H-0.22)/0.035)+230*exp(-pow((Y/H-0.22)/0.012,2)-pow((X/W-0.3-0.2*sin(T*0.6))/0.4,2))+60*lt(hypot(X/W-0.62+0.15*sin(T*0.6),Y/H-0.68),0.06))',scale={w}:{h}:flags=bicubic,setsar=1[lb];[la]setsar=1[lc];[lc][lb]blend=all_mode=screen:shortest=1"),
+    ("mimpi", "Dreamy", "split[da][db];[db]gblur=sigma=18[dc];[da][dc]blend=all_mode=screen:all_opacity=.45"),
 ];
 
 pub const MOTIONS: &[(&str, &str)] =
-    &[("masuk", "Mendekat"), ("keluar", "Menjauh"), ("kiri", "Geser ke kiri"), ("kanan", "Geser ke kanan"), ("naik", "Geser ke atas"), ("turun", "Geser ke bawah")];
+    &[("masuk", "Zoom in"), ("keluar", "Zoom out"), ("kiri", "Pan kiri"), ("kanan", "Pan kanan"), ("naik", "Pan atas"), ("turun", "Pan bawah")];
 
 pub const EQS: &[(&str, &str, &str)] = &[
-    ("vokal", "Suara jelas", "highpass=f=90,equalizer=f=250:t=q:w=1:g=-3,equalizer=f=3500:t=q:w=1:g=4"),
-    ("bass", "Bass tebal", "bass=g=7:f=110"),
+    ("vokal", "Vocal", "highpass=f=90,equalizer=f=250:t=q:w=1:g=-3,equalizer=f=3500:t=q:w=1:g=4"),
+    ("bass", "Bass boost", "bass=g=7:f=110"),
     ("terang", "Terang", "treble=g=5:f=6000"),
     ("telepon", "Telepon", "highpass=f=400,lowpass=f=3200"),
     ("radio", "Radio", "highpass=f=200,lowpass=f=5000,acompressor=ratio=6:threshold=0.08:makeup=2"),
 ];
 
 pub const TRANSITIONS: &[(&str, &str)] = &[
-    ("fade", "Larut"), ("fadeblack", "Lewat hitam"), ("fadewhite", "Lewat putih"), ("slideleft", "Dorong kiri"), ("slideright", "Dorong kanan"),
-    ("slideup", "Dorong atas"), ("slidedown", "Dorong bawah"), ("wipeleft", "Sapu kiri"), ("wiperight", "Sapu kanan"), ("wipeup", "Sapu atas"),
-    ("wipedown", "Sapu bawah"), ("coverleft", "Tutup kiri"), ("coverright", "Tutup kanan"), ("revealleft", "Buka kiri"), ("revealright", "Buka kanan"),
-    ("circleopen", "Lingkaran buka"), ("circleclose", "Lingkaran tutup"), ("rectcrop", "Kotak"), ("vertopen", "Tirai tegak"), ("horzopen", "Tirai datar"),
-    ("zoomin", "Zoom"), ("pixelize", "Piksel"), ("dissolve", "Butiran"), ("hblur", "Kabur cepat"), ("radial", "Jarum jam"), ("diagtl", "Diagonal"),
-    ("hlslice", "Irisan"), ("squeezeh", "Jepit"), ("hlwind", "Angin"), ("smoothleft", "Halus kiri"), ("smoothup", "Halus atas"),
+    ("fade", "Fade"), ("fadeblack", "Fade ke hitam"), ("fadewhite", "Fade ke putih"), ("slideleft", "Push kiri"), ("slideright", "Push kanan"),
+    ("slideup", "Push atas"), ("slidedown", "Push bawah"), ("wipeleft", "Wipe kiri"), ("wiperight", "Wipe kanan"), ("wipeup", "Wipe atas"),
+    ("wipedown", "Wipe bawah"), ("coverleft", "Cover kiri"), ("coverright", "Cover kanan"), ("revealleft", "Reveal kiri"), ("revealright", "Reveal kanan"),
+    ("circleopen", "Circle open"), ("circleclose", "Circle close"), ("rectcrop", "Box"), ("vertopen", "Split vertikal"), ("horzopen", "Split horizontal"),
+    ("zoomin", "Zoom"), ("pixelize", "Pixelate"), ("dissolve", "Dissolve"), ("hblur", "Whip blur"), ("radial", "Clock wipe"), ("diagtl", "Diagonal"),
+    ("hlslice", "Slice"), ("squeezeh", "Squeeze"), ("hlwind", "Wind"), ("smoothleft", "Smooth kiri"), ("smoothup", "Smooth atas"),
+    ("whip", "Whip pan"), ("whipup", "Whip pan atas"), ("luma", "Luma fade"), ("hatibuka", "Mask hati"), ("bintangbuka", "Mask bintang"), ("ketupatbuka", "Mask diamond"),
 ];
 
 fn known(id: &str, mut list: impl Iterator<Item = &'static str>, what: &str) -> Result<()> {
@@ -123,17 +137,71 @@ impl Fx {
         *self == Self::default()
     }
 
+    /// Luas di bawah kurva kecepatan dari 0 sampai `u`.
+    fn area(&self, u: f64) -> f64 {
+        self.ramp.windows(2).map(|w| {
+            let ([x0, y0], [x1, y1]) = (w[0], w[1]);
+            let e = u.clamp(x0, x1);
+            let y = y0 + (y1 - y0) * (e - x0) / (x1 - x0).max(1e-9);
+            (y0 + y) / 2.0 * (e - x0)
+        }).sum()
+    }
+
+    /// Bagian sumber (0–1) yang sudah terpakai pada bagian waktu klip `u` (0–1).
+    pub fn warp(&self, u: f64) -> f64 {
+        if self.ramp.len() < 2 { u } else { self.area(u) / self.area(1.0).max(1e-9) }
+    }
+
+    /// Kebalikan `warp`.
+    pub fn unwarp(&self, p: f64) -> f64 {
+        if self.ramp.len() < 2 {
+            return p;
+        }
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..40 {
+            let m = (lo + hi) / 2.0;
+            if self.warp(m) < p { lo = m } else { hi = m }
+        }
+        (lo + hi) / 2.0
+    }
+
+    /// Belah speed ramp di `u`; tiap sisi memakai sumber dan bentuk kurva yang sama seperti sebelumnya.
+    pub fn split_ramp(&self, u: f64) -> (Fx, Fx) {
+        let (mut a, mut b) = (self.clone(), self.clone());
+        if self.ramp.len() < 2 {
+            return (a, b);
+        }
+        let w = self.ramp.windows(2).find(|w| u <= w[1][0]).unwrap_or(&self.ramp[self.ramp.len() - 2..]);
+        let y = w[0][1] + (w[1][1] - w[0][1]) * (u - w[0][0]) / (w[1][0] - w[0][0]).max(1e-9);
+        a.ramp = self.ramp.iter().filter(|p| p[0] < u - 0.005).map(|p| [p[0] / u, p[1]]).chain([[1.0, y]]).collect();
+        b.ramp = [[0.0, y]].into_iter().chain(self.ramp.iter().filter(|p| p[0] > u + 0.005).map(|p| [(p[0] - u) / (1.0 - u), p[1]])).collect();
+        let p = self.warp(u);
+        a.speed = self.speed * p / u;
+        b.speed = self.speed * (1.0 - p) / (1.0 - u);
+        (a, b)
+    }
+
     /// Bagian suara saja, dipakai ketika suara dipisahkan dari videonya.
     pub fn audio(&self) -> AudioFx {
         AudioFx { fade_in: self.fade_in, fade_out: self.fade_out, denoise: self.denoise, voice: self.voice, eq: self.eq.clone() }
     }
 
     pub fn checked(mut self) -> Result<Self> {
-        self.speed = self.speed.clamp(0.25, 4.0);
+        self.speed = self.speed.clamp(0.1, 10.0);
+        if !self.ramp.is_empty() {
+            self.ramp.iter_mut().for_each(|p| *p = [p[0].clamp(0.0, 1.0), p[1].clamp(0.05, 20.0)]);
+            self.ramp.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            self.ramp.dedup_by(|a, b| a[0] - b[0] < 0.005);
+            if !(2..=16).contains(&self.ramp.len()) || self.ramp.iter().flatten().any(|x| !x.is_finite()) {
+                bail!("speed ramp butuh 2 sampai 16 titik");
+            }
+            let n = self.ramp.len();
+            (self.ramp[0][0], self.ramp[n - 1][0]) = (0.0, 1.0);
+        }
         for x in [&mut self.brightness, &mut self.contrast, &mut self.saturation, &mut self.temperature] {
             *x = x.clamp(-1.0, 1.0);
         }
-        for x in [&mut self.sharpen, &mut self.blur, &mut self.grain, &mut self.vignette] {
+        for x in [&mut self.sharpen, &mut self.blur, &mut self.grain, &mut self.vignette, &mut self.effect_amount, &mut self.glow, &mut self.rgb, &mut self.shake, &mut self.zoom_blur, &mut self.motion_blur] {
             *x = x.clamp(0.0, 1.0);
         }
         self.hue = self.hue.clamp(-180.0, 180.0);
@@ -149,7 +217,7 @@ impl Fx {
         known(&self.look, LOOKS.iter().map(|x| x.0), "tampilan")?;
         known(&self.effect, EFFECTS.iter().map(|x| x.0), "efek")?;
         known(&self.motion, MOTIONS.iter().map(|x| x.0), "gerakan")?;
-        known(&self.eq, EQS.iter().map(|x| x.0), "ekualiser")?;
+        known(&self.eq, EQS.iter().map(|x| x.0), "equalizer")?;
         Ok(self)
     }
 }
@@ -162,7 +230,7 @@ impl AudioFx {
     pub fn checked(mut self) -> Result<Self> {
         self.fade_in = self.fade_in.clamp(0.0, 30.0);
         self.fade_out = self.fade_out.clamp(0.0, 30.0);
-        known(&self.eq, EQS.iter().map(|x| x.0), "ekualiser")?;
+        known(&self.eq, EQS.iter().map(|x| x.0), "equalizer")?;
         Ok(self)
     }
 
@@ -266,6 +334,11 @@ fn video_chain(fx: &Fx, iw: u32, ih: u32, dur: f64) -> String {
             }
         });
     }
+    if fx.shake > 0.0 {
+        // Beberapa gelombang yang tidak sekelipatan terasa acak, tetapi selalu sama di setiap render.
+        let (w, h, k) = (even(w), even(h), 1.0 + 0.12 * fx.shake);
+        f.push(format!("scale={}:{},crop={w}:{h}:x='(iw-ow)/2*(1+0.6*sin(t*23.1)+0.4*sin(t*37.7+1.3))':y='(ih-oh)/2*(1+0.6*sin(t*27.3+0.7)+0.4*sin(t*41.9+2.1))'", even(w as f64 * k), even(h as f64 * k)));
+    }
     if fx.auto_color {
         f.push("normalize=smoothing=40:independence=0.3:strength=0.8".into());
     }
@@ -292,8 +365,35 @@ fn video_chain(fx: &Fx, iw: u32, ih: u32, dur: f64) -> String {
     if fx.blur > 0.0 {
         f.push(format!("gblur=sigma={:.1}", fx.blur * 30.0));
     }
-    if let Some(e) = EFFECTS.iter().find(|e| e.0 == fx.effect) {
-        f.push(e.2.into());
+    if fx.motion_blur > 0.0 {
+        f.push(format!("tmix=frames={}", 2 + (fx.motion_blur * 6.0).round() as u32));
+    }
+    if fx.zoom_blur > 0.0 {
+        let (w, h) = (even(w), even(h));
+        const N: usize = 7;
+        let outs: String = (0..N).map(|i| format!("[zb{i}]")).collect();
+        let copies: String = (1..N).map(|i| {
+            let k = 1.0 + 0.035 * fx.zoom_blur * i as f64;
+            format!("[zb{i}]scale={}:{},crop={w}:{h}[zc{i}];", even(w as f64 * k), even(h as f64 * k))
+        }).collect();
+        let ins: String = (1..N).map(|i| format!("[zc{i}]")).collect();
+        f.push(format!("scale={w}:{h},format=yuv444p,split={N}{outs};{copies}[zb0]{ins}mix=inputs={N}"));
+    }
+    if fx.rgb > 0.0 {
+        let d = (w * 0.018 * fx.rgb).round().max(1.0);
+        f.push(format!("rgbashift=rh={d}:bh=-{d}"));
+    }
+    if fx.glow > 0.0 {
+        f.push(format!("format=gbrp,split[ga][gb];[gb]curves=all='0/0 0.45/0 1/1',gblur=sigma={:.1}[gc];[ga][gc]blend=all_mode=screen:all_opacity={:.3}", w / 45.0, fx.glow));
+    }
+    if let Some(e) = EFFECTS.iter().find(|e| e.0 == fx.effect).filter(|_| fx.effect_amount > 0.0) {
+        let e = e.2.replace("{w}", &even(w).to_string()).replace("{h}", &even(h).to_string()).replace("{d}", &format!("{:.3}", dur + 1.0));
+        f.push(if fx.effect_amount < 1.0 {
+            let size = format!("scale={}:{},setsar=1,format=gbrp", even(w), even(h));
+            format!("split[ea][eb];[ea]{size}[ec];[eb]{e},{size}[ed];[ed][ec]blend=all_mode=normal:all_opacity={:.3}", fx.effect_amount)
+        } else {
+            e
+        });
     }
     if fx.grain > 0.0 {
         f.push(format!("noise=alls={:.0}:allf=t", fx.grain * 40.0));
@@ -309,7 +409,7 @@ fn stamp(p: &str) -> u64 {
     std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-fn cache(settings: &Settings, key: &impl Serialize, src: &str, ext: &str) -> Result<PathBuf> {
+pub fn cache(settings: &Settings, key: &impl Serialize, src: &str, ext: &str) -> Result<PathBuf> {
     let raw = format!("v1|{}|{}", serde_json::to_string(key)?, stamp(src));
     let h: String = Sha256::digest(raw.as_bytes()).iter().take(12).map(|b| format!("{b:02x}")).collect();
     let dir = settings.work_dir.join("olah");
@@ -354,7 +454,7 @@ pub async fn bake(settings: &Settings, v: &VideoItem) -> Result<PathBuf> {
                 c.args(["-af", "areverse"]);
             }
             c.args(VENC).args(["-f", "mpegts", &format!("b{i}.ts")]);
-            proc::run(c, Duration::from_secs(600), "putar mundur").await?;
+            proc::run(c, Duration::from_secs(600), "reverse").await?;
             list += &format!("file 'b{i}.ts'\n");
         }
         std::fs::write(tmp.0.join("b.txt"), list)?;
@@ -365,7 +465,20 @@ pub async fn bake(settings: &Settings, v: &VideoItem) -> Result<PathBuf> {
         inp = 0.0;
     }
     let mut vf = format!("fps={FPS},setpts=PTS-STARTPTS,{}", video_chain(&v.fx, info.width, info.height, span));
-    vf += &format!(",setpts=PTS/{:.6},fps={FPS},tpad=stop_mode=clone:stop_duration=1,trim=0:{:.4}", v.fx.speed, v.dur);
+    // Waktu berjalan mengikuti kurva: jumlah ruas lurus dari waktu sumber ke waktu klip.
+    let knots: Vec<(f64, f64)> = if v.fx.ramp.len() < 2 {
+        vec![]
+    } else {
+        let n = ((v.dur / 0.2).round() as usize).clamp(4, 40);
+        (0..=n).map(|i| (span * v.fx.warp(i as f64 / n as f64), v.dur * i as f64 / n as f64)).collect()
+    };
+    let pts = if knots.is_empty() {
+        format!("PTS/{:.6}", v.fx.speed)
+    } else {
+        let l: Vec<String> = knots.windows(2).map(|w| format!("{:.6}*clip(T-{:.5},0,{:.5})", (w[1].1 - w[0].1) / (w[1].0 - w[0].0).max(1e-6), w[0].0, w[1].0 - w[0].0)).collect();
+        format!("'({})/TB'", l.join("+"))
+    };
+    vf += &format!(",setpts={pts},fps={FPS},tpad=stop_mode=clone:stop_duration=1,trim=0:{:.4}", v.dur);
     if v.fx.fade_in > 0.0 {
         vf += &format!(",fade=t=in:d={:.3}", v.fx.fade_in.min(v.dur));
     }
@@ -377,9 +490,22 @@ pub async fn bake(settings: &Settings, v: &VideoItem) -> Result<PathBuf> {
     c.current_dir(&tmp.0).args(["-v", "error", "-y", "-ss", &format!("{inp:.4}"), "-t", &format!("{span:.4}"), "-i"]).arg(std::path::absolute(&src)?);
     let mut fc = format!("[0:v]{vf}[v]");
     if v.has_audio {
-        fc += &format!(";[0:a]aresample=48000,{},{},apad,atrim=0:{:.4}[a]", atempo(v.fx.speed), v.fx.audio().chain(v.dur), v.dur);
+        let tempo = if knots.is_empty() {
+            atempo(v.fx.speed)
+        } else {
+            // Suara diolah per ruas; tiap ruas dipaskan supaya tidak bergeser dari gambarnya.
+            let n = knots.len() - 1;
+            let mut s = format!("asplit={n}{};", (0..n).map(|i| format!("[ra{i}]")).collect::<String>());
+            for (i, w) in knots.windows(2).enumerate() {
+                let (src, dst) = ((w[1].0 - w[0].0).max(1e-4), w[1].1 - w[0].1);
+                s += &format!("[ra{i}]atrim={:.5}:{:.5},asetpts=PTS-STARTPTS,{},apad,atrim=0:{dst:.5},afade=t=in:d=0.004,afade=t=out:st={:.5}:d=0.004[rb{i}];", w[0].0, w[1].0, atempo(src / dst), dst - 0.004);
+            }
+            s + &format!("{}concat=n={n}:v=0:a=1", (0..n).map(|i| format!("[rb{i}]")).collect::<String>())
+        };
+        fc += &format!(";[0:a]aresample=48000,{tempo},{},apad,atrim=0:{:.4}[a]", v.fx.audio().chain(v.dur), v.dur);
     }
-    c.args(["-filter_complex", &fc, "-map", "[v]"]);
+    std::fs::write(tmp.0.join("filter.txt"), &fc)?;
+    c.args(["-/filter_complex", "filter.txt", "-map", "[v]"]);
     if v.has_audio {
         c.args(["-map", "[a]"]);
     }
@@ -423,6 +549,11 @@ pub async fn flatten(settings: &Settings, doc: &Doc) -> Result<Doc> {
         if !v.fx.is_default() && !v.src.is_empty() {
             v.src = bake(settings, v).await?.to_string_lossy().into_owned();
             (v.inp, v.src_dur, v.fx) = (0.0, v.dur, Fx::default());
+        }
+        if crate::motion::moves(v) {
+            v.src = crate::motion::bake(settings, v, (d.w, d.h)).await?.to_string_lossy().into_owned();
+            (v.inp, v.src_dur, v.look, v.zoom, v.push_in) = (0.0, v.dur, Look::Cover, 1.0, false);
+            (v.pose, v.keys, v.cut, v.anims) = (Default::default(), vec![], None, Default::default());
         }
     }
     for a in &mut d.audio {
@@ -488,11 +619,69 @@ async fn join(settings: &Settings, a: &VideoItem, b: &VideoItem, kind: &str, hal
         }
         n += usize::from(!v.src.is_empty());
     }
-    fc += &format!("[a][b]xfade=transition={kind}:duration={d:.4}:offset=0,format=yuv420p[v];[as][bs]concat=n=2:v=0:a=1[s]");
+    fc += &format!("{},format=yuv420p[v];[as][bs]concat=n=2:v=0:a=1[s]", mix_chain(kind, d, size));
     let tmp = out.with_extension("tmp.mp4");
     c.args(["-filter_complex", &fc, "-map", "[v]", "-map", "[s]", "-t", &format!("{d:.4}")]).args(VENC).arg(&tmp);
     proc::run(c, Duration::from_secs(900), "transisi").await?;
     std::fs::rename(tmp, &out)?;
+    Ok(out)
+}
+
+/// Filter yang mempertemukan `[a]` dan `[b]` selama `d` detik.
+fn mix_chain(kind: &str, d: f64, (w, h): (u32, u32)) -> String {
+    let own = |e: String| format!("[a]format=yuv444p[a4];[b]format=yuv444p[b4];[a4][b4]xfade=transition=custom:duration={d:.4}:offset=0:expr='{e}'");
+    // `P` berjalan dari 1 ke 0; bentuk membesar dari tengah sampai menutup semua sudut.
+    let far = (w as f64).hypot(h as f64) / 2.0;
+    let r = |k: f64| format!("max(1,(1-P)*(0.3+0.7*(1-P))*{:.1})", far * k);
+    match kind {
+        "whip" | "whipup" => {
+            let dir = |s: u32| if kind == "whip" { format!("sizeX={s}:sizeY=1") } else { format!("sizeX=1:sizeY={s}") };
+            let on = |a: f64, b: f64| format!("enable='between(t,{:.4},{:.4})'", d * a, d * b);
+            let big = if kind == "whip" { w } else { h };
+            format!("[a][b]xfade=transition={}:duration={d:.4}:offset=0,avgblur={}:{},avgblur={}:{},avgblur={}:{}",
+                if kind == "whip" { "smoothleft" } else { "smoothup" }, dir(big / 60), on(0.08, 0.92), dir(big / 24), on(0.2, 0.8), dir(big / 14), on(0.34, 0.66))
+        }
+        // Bagian gelap berganti lebih dulu.
+        "luma" => own("B+(A-B)*clip((a0(X,Y)/255-(1-P)*1.25+0.25)/0.25,0,1)".into()),
+        "hatibuka" => {
+            let (x, y) = (format!("((X-W/2)/{})", r(1.6)), format!("((H*0.46-Y)/{})", r(1.6)));
+            own(format!("if(lte(pow({x}*{x}+{y}*{y}-1,3)-{x}*{x}*{y}*{y}*{y},0),B,A)"))
+        }
+        "bintangbuka" => {
+            // Jari-jari berayun lima kali di sepanjang lingkaran, jadi ujungnya lima.
+            let tip = "abs(2*mod(atan2(X-W/2,H/2-Y)/(2*PI)*5+5.5,1)-1)";
+            own(format!("if(lte(hypot(X-W/2,Y-H/2),{}*(0.4+0.6*pow(1-{tip},1.6))),B,A)", r(2.6)))
+        }
+        "ketupatbuka" => own(format!("if(lte(abs(X-W/2)+abs(Y-H/2),{}),B,A)", r(1.45))),
+        _ => format!("[a][b]xfade=transition={kind}:duration={d:.4}:offset=0"),
+    }
+}
+
+/// Mode campuran lapisan, dengan nama yang sama di FFmpeg dan di shader pratinjau.
+pub const BLENDS: &[(&str, &str)] = &[
+    ("screen", "Screen"), ("multiply", "Multiply"), ("overlay", "Overlay"), ("addition", "Add"), ("lighten", "Lighten"), ("darken", "Darken"), ("hardlight", "Hard light"),
+    ("difference", "Difference"),
+];
+
+/// Bentuk speed ramp siap pakai.
+pub const RAMPS: &[(&str, &str, &[[f64; 2]])] = &[
+    ("montase", "Montage", &[[0.0, 2.5], [0.3, 0.4], [0.5, 0.4], [0.7, 2.5], [1.0, 2.5]]), ("hero", "Hero", &[[0.0, 3.0], [0.35, 3.0], [0.45, 0.4], [0.65, 0.4], [0.75, 3.0], [1.0, 3.0]]),
+    ("bullet", "Bullet", &[[0.0, 4.0], [0.4, 4.0], [0.48, 0.3], [0.58, 0.3], [0.66, 4.0], [1.0, 4.0]]), ("lompat", "Jump cut", &[[0.0, 0.7], [0.4, 0.7], [0.45, 4.0], [0.55, 4.0], [0.6, 0.7], [1.0, 0.7]]),
+    ("melesat", "Flash in", &[[0.0, 4.0], [0.3, 3.0], [0.6, 0.8], [1.0, 0.8]]), ("pergi", "Flash out", &[[0.0, 0.8], [0.4, 0.8], [0.7, 3.0], [1.0, 4.0]]),
+];
+
+/// GIF beranimasi dengan jeda antarframe yang seragam, supaya pratinjau bisa menghitung framenya sendiri.
+pub const GIF_FPS: f64 = 20.0;
+pub async fn even_gif(settings: &Settings, src: &Path) -> Result<PathBuf> {
+    let out = cache(settings, &(src, "gif1"), &src.to_string_lossy(), "gif")?;
+    if !out.exists() {
+        let tmp = out.with_extension("tmp.gif");
+        let mut c = proc::cmd(&settings.ffmpeg_path);
+        c.args(["-v", "error", "-y", "-t", "30", "-i"]).arg(src)
+            .args(["-filter_complex", &format!("fps={GIF_FPS},scale='min(600,iw)':-1:flags=lanczos,split[a][b];[a]palettegen=reserve_transparent=1[p];[b][p]paletteuse=alpha_threshold=128"), "-loop", "0"]).arg(&tmp);
+        proc::run(c, Duration::from_secs(300), "GIF").await?;
+        std::fs::rename(tmp, &out)?;
+    }
     Ok(out)
 }
 
@@ -521,7 +710,7 @@ pub async fn frame(settings: &Settings, src: &str, at: f64, out: &Path) -> Resul
     c.args(["-v", "error", "-y", "-ss", &format!("{at:.4}"), "-i", src, "-frames:v", "1"]).arg(out);
     proc::run(c, Duration::from_secs(60), "ambil gambar").await?;
     if !out.exists() {
-        bail!("gambar tidak bisa diambil di titik ini");
+        bail!("gambar tidak bisa diambil di waktu ini");
     }
     Ok(())
 }
@@ -561,8 +750,8 @@ pub async fn beats(settings: &Settings, src: &str, inp: f64, dur: f64) -> Result
     let mut c = proc::cmd(&settings.ffmpeg_path);
     c.args(["-v", "error", "-ss", &format!("{inp:.3}"), "-t", &format!("{:.3}", dur.min(900.0)), "-i", src])
         .args(["-vn", "-af", "lowpass=f=180", "-ac", "1", "-ar", &RATE.to_string(), "-f", "s16le", "-"]);
-    let o = proc::run(c, Duration::from_secs(600), "cari ketukan").await?;
-    let pcm: Vec<f64> = o.stdout.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f64 / 32768.0).collect();
+    let o = proc::run(c, Duration::from_secs(600), "deteksi beat").await?;
+    let pcm: Vec<f64> = o.stdout.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes([b[0], b[1]]) as f64 / 32768.0).collect();
     let step = HOP as f64 / RATE as f64;
     Ok(onsets(&pcm.chunks(HOP).map(|w| (w.iter().map(|x| x * x).sum::<f64>() / w.len() as f64).sqrt()).collect::<Vec<_>>(), step).into_iter().map(|t| t + inp).collect())
 }
@@ -622,7 +811,8 @@ pub async fn transcribe(settings: &Settings, src: &str, inp: f64, dur: f64) -> R
 
 pub const SHAPES: &[(&str, &str, f64)] = &[
     ("kotak", "Kotak", 1.6), ("bulat", "Kotak membulat", 1.6), ("lingkaran", "Lingkaran", 1.0), ("garis", "Garis", 12.0), ("panah", "Panah", 2.4),
-    ("segitiga", "Segitiga", 1.15), ("bintang", "Bintang", 1.0), ("hati", "Hati", 1.1), ("balon", "Balon kata", 1.4), ("bingkai", "Bingkai", 1.6),
+    ("segitiga", "Segitiga", 1.15), ("bintang", "Bintang", 1.0), ("hati", "Hati", 1.1), ("balon", "Balon kata", 1.4), ("bingkai", "Frame", 1.6),
+    ("ledakan", "Ledakan", 1.3), ("kilat", "Kilat", 0.7), ("centang", "Centang", 1.25), ("silang", "Silang", 1.0), ("ketupat", "Diamond", 1.0), ("segienam", "Segi enam", 1.15),
 ];
 
 pub fn rgb(c: &str) -> (u8, u8, u8) {
@@ -669,6 +859,19 @@ pub fn shape_png(settings: &Settings, shape: &str, color: &str) -> Result<(PathB
         "lingkaran" => p.push_oval(Rect::from_xywh(0., 0., w, h).unwrap()),
         "segitiga" => poly(&mut p, &[(0.5, 0.), (1., 1.), (0., 1.)]),
         "panah" => poly(&mut p, &[(0., 0.32), (0.62, 0.32), (0.62, 0.), (1., 0.5), (0.62, 1.), (0.62, 0.68), (0., 0.68)]),
+        "ketupat" => poly(&mut p, &[(0.5, 0.), (1., 0.5), (0.5, 1.), (0., 0.5)]),
+        "segienam" => poly(&mut p, &[(0.25, 0.), (0.75, 0.), (1., 0.5), (0.75, 1.), (0.25, 1.), (0., 0.5)]),
+        "kilat" => poly(&mut p, &[(0.62, 0.), (0.05, 0.56), (0.45, 0.56), (0.3, 1.), (0.97, 0.38), (0.56, 0.38), (0.88, 0.)]),
+        "centang" => poly(&mut p, &[(0., 0.55), (0.14, 0.38), (0.36, 0.62), (0.86, 0.02), (1., 0.18), (0.37, 0.98)]),
+        "silang" => poly(&mut p, &[(0.18, 0.), (0.5, 0.32), (0.82, 0.), (1., 0.18), (0.68, 0.5), (1., 0.82), (0.82, 1.), (0.5, 0.68), (0.18, 1.), (0., 0.82), (0.32, 0.5), (0., 0.18)]),
+        "ledakan" => {
+            // Panjang duri bergantian tidak sama supaya tampak seperti ledakan komik.
+            let pts: Vec<(f32, f32)> = (0..24).map(|i| {
+                let (a, r) = (std::f32::consts::PI * (i as f32 / 12.0 - 0.5), if i % 2 == 1 { 0.33 } else { [0.5, 0.43, 0.49, 0.41][i / 2 % 4] });
+                (0.5 + r * a.cos(), 0.5 + r * a.sin())
+            }).collect();
+            poly(&mut p, &pts)
+        }
         "bintang" => {
             let pts: Vec<(f32, f32)> = (0..10)
                 .map(|i| {
@@ -699,6 +902,15 @@ pub fn shape_png(settings: &Settings, shape: &str, color: &str) -> Result<(PathB
     Ok((out, aspect))
 }
 
+/// Emoji sebagai gambar transparan.
+pub fn emoji_png(settings: &Settings, e: &str) -> Result<PathBuf> {
+    let out = cache(settings, &(e, "emoji1"), "", "png")?;
+    if !out.exists() {
+        crate::emoji::png(e, &out)?;
+    }
+    Ok(out)
+}
+
 /// Topeng hitam putih untuk sudut membulat atau lingkaran.
 pub fn mask_png(settings: &Settings, kind: &str, w: u32, h: u32) -> Result<PathBuf> {
     let out = cache(settings, &(kind, w, h, "topeng"), "", "png")?;
@@ -724,7 +936,7 @@ mod tests {
     #[test]
     fn checks_values() {
         assert!(Fx { look: "x".into(), ..Default::default() }.checked().is_err());
-        assert_eq!(Fx { speed: 99.0, ..Default::default() }.checked().unwrap().speed, 4.0);
+        assert_eq!(Fx { speed: 99.0, ..Default::default() }.checked().unwrap().speed, 10.0);
         assert!(Transition { kind: "custom".into(), dur: 1.0 }.checked().is_err());
         assert_eq!(atempo(4.0), "atempo=2,atempo=2.00000");
         assert_eq!(numbers_after("silence_start: -0.02\nx silence_start: 4.5 |", "silence_start:"), [-0.02, 4.5]);

@@ -44,6 +44,7 @@ fn settings(root: &Path) -> Settings {
         work_dir: root.join("kerja"),
         media_library_dir: root.join("media"),
         renderer: "bawaan".into(),
+        posting_engine: "openpost".into(),
         openpost_workspace_id: "w1".into(),
         ..Settings::default()
     };
@@ -318,4 +319,27 @@ async fn publications_are_independent_and_never_resent() {
     assert_eq!(m.log.len(), n);
     assert_eq!(m.log.iter().filter(|l| l.ends_with("/upload-session")).count(), 1);
     assert_eq!(m.log.iter().filter(|l| l.ends_with("/publish-now")).count(), 3);
+}
+
+#[tokio::test]
+async fn long_video_is_made_by_itself_and_reaches_its_length() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = ctx(d.path());
+    (c.settings.long_every, c.settings.long_minutes, c.settings.publishing_enabled) = (2, 3, true);
+    for id in ["baru2", "arsip1"] {
+        make_media(&c.settings.media_library_dir, id, 200);
+    }
+    let long = |c: &Ctx| c.db.lock().unwrap().conn.query_row("SELECT id FROM clips WHERE kind='long'", [], |r| r.get::<_, i64>(0)).ok();
+    assert!(matches!(pipeline::run_auto(&c, "auto").await.unwrap(), Outcome::Clip(_)));
+    assert!(long(&c).is_none());
+    assert!(matches!(pipeline::run_auto(&c, "auto").await.unwrap(), Outcome::Clip(_)));
+    let id = long(&c).expect("video panjang tidak dibuat");
+    let db = c.db.lock().unwrap();
+    let r = db.clip(id).unwrap().unwrap();
+    assert_eq!(r.status, ClipStatus::Queued.code(), "{:?}", r.output_path);
+    assert_eq!(db.publications_for_clip(id).unwrap().iter().map(|p| p.platform.as_str()).collect::<Vec<_>>(), ["youtube"]);
+    drop(db);
+    let i = render::probe(&c.settings, Path::new(r.output_path.as_deref().unwrap())).await.unwrap();
+    assert_eq!((i.width, i.height), (1920, 1080));
+    assert!(i.duration >= 180.0 && i.duration < 260.0, "{}", i.duration);
 }

@@ -26,9 +26,14 @@ pub async fn run(mut c: Command, timeout: Duration, what: &str) -> Result<Output
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let tail: String = err.lines().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-        bail!("{what}: keluar dengan {} — {}", out.status, tail);
+        bail!("{what}: keluar dengan {} — {}", out.status, tidy(&tail));
     }
     Ok(out)
+}
+
+/// Tautan panjang disembunyikan: tidak terbaca orang, dan tautan unduhan YouTube memuat alamat IP pengguna.
+fn tidy(s: &str) -> String {
+    s.lines().map(|l| l.split(' ').map(|w| if w.contains("://") && w.len() > 90 { "(tautan)" } else { w }).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n")
 }
 
 /// Seperti `run`, dengan teks dikirim lewat stdin.
@@ -47,7 +52,7 @@ pub async fn run_with_input(mut c: Command, input: &str, timeout: Duration, what
         let raw = if out.stderr.is_empty() { &out.stdout } else { &out.stderr };
         let t = String::from_utf8_lossy(raw);
         let tail: String = t.chars().rev().take(500).collect::<Vec<_>>().into_iter().rev().collect();
-        bail!("{what}: keluar dengan {} — {tail}", out.status);
+        bail!("{what}: keluar dengan {} — {}", out.status, tidy(&tail));
     }
     Ok(out)
 }
@@ -110,6 +115,13 @@ pub fn template_command(template: &str, vars: &[(&str, &str)]) -> Result<Command
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn errors_hide_long_links() {
+        let l = format!("Error opening https://x.googlevideo.com/videoplayback?ip=1.2.3.4&{}\nHTTP 403", "a".repeat(90));
+        assert_eq!(tidy(&l), "Error opening (tautan)\nHTTP 403");
+        assert_eq!(tidy("lihat https://github.com/yt-dlp"), "lihat https://github.com/yt-dlp");
+    }
+
     #[test]
     fn template_split() {
         let a = expand_template(r#"python "C:\Vox CPM\run.py" --text-file {text_file} --out={output}"#, &[

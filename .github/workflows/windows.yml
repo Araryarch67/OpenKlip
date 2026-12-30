@@ -24,7 +24,20 @@ jobs:
           copy target\release\openklip.exe OpenKlip\
           copy target\release\openklip-cli.exe OpenKlip\
           copy README.md OpenKlip\
-          windeployqt --release --qmldir crates\app\qml OpenKlip\openklip.exe
+          windeployqt --release --no-compiler-runtime --qmldir crates\app\qml OpenKlip\openklip.exe
+          $crt = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\14*\x64\Microsoft.VC143.CRT" -Directory | Select-Object -Last 1
+          copy "$($crt.FullName)\*.dll" OpenKlip\
+      - name: Coba jalankan
+        run: |
+          $env:OPENKLIP_HOME = "$env:RUNNER_TEMP\rumah"
+          $env:QT_FORCE_STDERR_LOGGING = "1"
+          $env:PATH = "C:\Windows\System32;C:\Windows"
+          $p = Start-Process OpenKlip\openklip.exe -ArgumentList "--uji", "$PWD\packaging\cek.qml" -RedirectStandardError cek.log -RedirectStandardOutput cek.txt -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill() }
+          $log = Get-Content cek.log -Raw
+          echo $log
+          if ($log -notmatch "CEK SELESAI 1 1") { exit 1 }
+          if ($log -match "qrc:.*(Error|is not|Unable|unavailable|Cannot)|is not installed") { exit 1 }
       - uses: actions/upload-artifact@v4
         with:
           name: OpenKlip-Windows

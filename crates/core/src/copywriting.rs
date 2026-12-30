@@ -39,7 +39,7 @@ fn truncate_chars(s: &str, n: usize) -> String {
     }
 }
 
-fn tag(s: &str) -> String {
+pub(crate) fn tag(s: &str) -> String {
     let t: String = s.trim_start_matches('#').chars().filter(|c| c.is_alphanumeric()).collect();
     format!("#{}", t.to_lowercase())
 }

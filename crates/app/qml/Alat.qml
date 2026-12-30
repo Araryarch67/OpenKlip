@@ -10,7 +10,7 @@ Kartu {
     aksi: [ Btn { text: "Periksa ulang"; ikon: "segar"; onClicked: Store.call("tools.check") } ]
     Txt { visible: !Store.tools.length; text: "Memeriksa…"; dim: true }
     Repeater {
-        model: Store.tools.filter(t => !root.wajib || t.required || t.id === "docker" || t.id === "whisper")
+        model: Store.tools.filter(t => !(Store.sendiri && t.id === "docker") && (!root.wajib || t.required || t.id === "whisper"))
         delegate: RowLayout {
             id: al
             required property var modelData

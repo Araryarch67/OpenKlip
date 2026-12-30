@@ -25,6 +25,27 @@ pub struct Ctx {
     pub discovery: Discovery,
 }
 
+impl Ctx {
+    /// Catatan alur kerja; kegagalan mencatat tidak boleh menghentikan pekerjaan.
+    pub(crate) fn say(&self, cycle: &str, step: &str, level: &str, m: impl AsRef<str>) {
+        let r = self.db.lock().unwrap().flow(cycle, step, level, m.as_ref());
+        if let Err(e) = r {
+            tracing::warn!("alur kerja: {e:#}");
+        }
+    }
+}
+
+/// Lama proses yang enak dibaca.
+pub(crate) fn took(t: std::time::Instant) -> String {
+    let s = t.elapsed().as_secs_f64();
+    if s < 60.0 { format!("{s:.1} detik").replace('.', ",") } else { format!("{} menit {} detik", s as u64 / 60, s as u64 % 60) }
+}
+
+pub(crate) fn clock(s: f64) -> String {
+    let s = s.max(0.0) as u64;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     Clip(i64),
@@ -59,7 +80,15 @@ pub fn clip_dir(s: &Settings, clip: i64) -> PathBuf {
 /// Jalankan satu putaran otomatis dan catat hasilnya. Kesalahan ikut tersimpan sebagai status putaran.
 pub async fn run_auto(ctx: &Ctx, kind: &str) -> Result<Outcome> {
     let run = db!(ctx).create_run(kind)?;
-    match auto(ctx, run).await {
+    let (c, t) = (format!("r{run}"), std::time::Instant::now());
+    ctx.say(&c, "mulai", "ok", format!("Putaran {run} dimulai {}", if kind == "auto" { "oleh jadwal otomatis" } else { "karena tombol Jalankan sekarang" }));
+    let r = auto(ctx, run).await;
+    match &r {
+        Ok(Outcome::Clip(k)) => ctx.say(&c, "selesai", "ok", format!("Putaran selesai dalam {}. Klip {k} siap.", took(t))),
+        Ok(Outcome::Exhausted) => ctx.say(&c, "selesai", "ok", format!("Putaran selesai dalam {} tanpa klip", took(t))),
+        Err(e) => ctx.say(&c, "selesai", "salah", format!("Putaran berhenti setelah {}: {e:#}", took(t))),
+    }
+    match r {
         Ok(o) => Ok(o),
         Err(e) => {
             db!(ctx).set_run_status(run, RunStatus::Failed, &format!("{e:#}"))?;
@@ -75,7 +104,10 @@ async fn scan(ctx: &Ctx, run: i64) -> Result<()> {
         bail!("belum ada kanal yang aktif");
     }
     let mut failed = vec![];
+    let cy = format!("r{run}");
+    ctx.say(&cy, "pindai", "mulai", format!("Memeriksa {} kanal, sampai {} live terakhir tiap kanal", chans.len(), s.entries_per_channel));
     for ch in &chans {
+        let t = std::time::Instant::now();
         db!(ctx).run_event(run, RunStatus::Scanning, &format!("Memindai {}", ch.name))?;
         match ctx.discovery.list_lives(ch, s.entries_per_channel).await {
             Ok(list) => {
@@ -84,12 +116,14 @@ async fn scan(ctx: &Ctx, run: i64) -> Result<()> {
                     db.upsert_source(e)?;
                 }
                 db.mark_channel_scan(&ch.id, None)?;
+                db.flow(&cy, "pindai", "info", &format!("{}: {} live ditemukan ({})", ch.name, list.len(), took(t)))?;
             }
             Err(e) => {
                 let m = format!("{e:#}");
                 let db = db!(ctx);
                 db.mark_channel_scan(&ch.id, Some(&m))?;
                 db.run_event(run, RunStatus::Scanning, &format!("{} gagal dipindai: {m}", ch.name))?;
+                db.flow(&cy, "pindai", "salah", &format!("{} gagal diperiksa: {m}", ch.name))?;
                 failed.push(m);
                 continue;
             }
@@ -99,13 +133,18 @@ async fn scan(ctx: &Ctx, run: i64) -> Result<()> {
     if failed.len() == chans.len() {
         bail!("semua kanal gagal dipindai: {}", failed[0]);
     }
+    ctx.say(&cy, "pindai", "ok", format!("{} dari {} kanal berhasil diperiksa", chans.len() - failed.len(), chans.len()));
     Ok(())
 }
 
 async fn verify(ctx: &Ctx, run: i64, e: &SourceEntry) -> Result<Option<SourceEntry>> {
     match ctx.discovery.verify(e).await {
         Ok(v) => {
-            db!(ctx).upsert_source(&v)?;
+            let db = db!(ctx);
+            db.upsert_source(&v)?;
+            let ended = v.ended_at.map(|t| t.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string());
+            db.flow(&format!("r{run}"), "pindai", "info", &format!("Detail dibaca: {} (selesai {}, subtitle {})", v.title,
+                ended.as_deref().unwrap_or("belum diketahui"), if v.has_transcript == Some(true) { "ada" } else { "belum ada" }))?;
             Ok(Some(v))
         }
         Err(err) => {
@@ -185,6 +224,8 @@ pub fn candidates(ctx: &Ctx) -> Result<(Vec<Candidate>, Vec<Candidate>, Vec<crat
 async fn auto(ctx: &Ctx, run: i64) -> Result<Outcome> {
     let s = &ctx.settings;
     scan(ctx, run).await?;
+    let cy = format!("r{run}");
+    ctx.say(&cy, "pilih", "mulai", format!("Mengurutkan live: {} jam terakhir dulu, lalu arsip yang belum pernah dipakai", s.recent_window_hours));
     let (recent, archive, skipped) = candidates(ctx)?;
     let access = MediaAccess::new(s);
     let cooldown = db!(ctx).recently_rejected(Utc::now() - Duration::hours(REJECT_COOLDOWN_H))?;
@@ -207,7 +248,15 @@ async fn auto(ctx: &Ctx, run: i64) -> Result<Outcome> {
         // Riwayat pemakaian lama tidak perlu dicatat ulang tiap putaran.
         for (i, k) in skipped.iter().filter(|k| !k.reason.starts_with("ID sumber")).take(20).enumerate() {
             db.add_candidate(run, &k.entry, Pool::Recent, i, "skipped", &k.reason)?;
+            db.flow(&cy, "pilih", "info", &format!("Dilewati: {} ({})", k.entry.title, k.reason))?;
         }
+        if cooling + no_media > 0 {
+            db.flow(&cy, "pilih", "info", &format!("{cooling} live baru saja gagal dan diistirahatkan {REJECT_COOLDOWN_H} jam, {no_media} tidak punya izin atau berkas video"))?;
+        }
+        for (i, c) in list.iter().take(5).enumerate() {
+            db.flow(&cy, "pilih", "info", &format!("Urutan {}: {} ({})", i + 1, c.entry.title, c.reason))?;
+        }
+        db.flow(&cy, "pilih", if list.is_empty() { "salah" } else { "ok" }, &format!("{} live siap dicoba, paling banyak {} percobaan", list.len(), s.max_attempts_per_run))?;
     }
     let mut tries = 0;
     for (rank, c) in list.iter().enumerate() {
@@ -237,9 +286,13 @@ async fn auto(ctx: &Ctx, run: i64) -> Result<Outcome> {
                     db.add_candidate(run, &c.entry, c.pool, rank, "rejected", &format!("Render gagal: {e:#}"))?;
                     return Err(e.context("render klip"));
                 }
+                compile(ctx).await;
                 return Ok(Outcome::Clip(clip));
             }
-            Err(e) => db!(ctx).add_candidate(run, &c.entry, c.pool, rank, "rejected", &format!("{e:#}"))?,
+            Err(e) => {
+                ctx.say(&cy, "momen", "info", format!("Ditolak: {e:#}. Lanjut ke live berikutnya."));
+                db!(ctx).add_candidate(run, &c.entry, c.pool, rank, "rejected", &format!("{e:#}"))?
+            }
         }
     }
     let why = if list.is_empty() && no_media > 0 {
@@ -247,8 +300,37 @@ async fn auto(ctx: &Ctx, run: i64) -> Result<Outcome> {
     } else {
         format!("{tries} kandidat dicoba, belum ada momen yang lolos; {cooling} sedang jeda")
     };
+    ctx.say(&cy, "momen", "salah", &why);
     db!(ctx).set_run_status(run, RunStatus::Exhausted, &why)?;
     Ok(Outcome::Exhausted)
+}
+
+/// Buat video panjang bila klip otomatis yang belum tergabung sudah cukup. Kegagalannya tidak membatalkan klip yang baru jadi.
+async fn compile(ctx: &Ctx) {
+    let id = {
+        let db = db!(ctx);
+        crate::long::due(&db, ctx.settings.long_every, ctx.settings.long_minutes).and_then(|l| l.map(|l| crate::long::create(&db, &l, "", true)).transpose())
+    };
+    match id {
+        Ok(None) => {}
+        Ok(Some(id)) => {
+            if let Err(e) = finish(ctx, id).await {
+                tracing::warn!("video panjang: {e:#}");
+            }
+        }
+        Err(e) => tracing::warn!("video panjang: {e:#}"),
+    }
+}
+
+/// Kerjakan klip yang sudah tercatat; bila gagal, alasannya tersimpan di klip dan alur kerja.
+pub async fn finish(ctx: &Ctx, clip: i64) -> Result<()> {
+    let r = produce(ctx, clip).await;
+    if let Err(e) = &r {
+        let db = db!(ctx);
+        db.set_clip_status(clip, ClipStatus::Failed, &format!("{e:#}"))?;
+        db.flow(&crate::db::cycle(None, clip), "selesai", "salah", &format!("{e:#}"))?;
+    }
+    r
 }
 
 /// Periksa satu kandidat sampai punya rencana cerita yang lolos validasi.
@@ -256,6 +338,8 @@ async fn prepare(ctx: &Ctx, run: i64, c: &Candidate) -> Result<i64> {
     let s = &ctx.settings;
     let ch = s.channel(&c.entry.channel_id).context("kanal tidak dikenal")?;
     db!(ctx).set_run_status(run, RunStatus::Planning, &format!("Memeriksa: {}", c.entry.title))?;
+    let cy = format!("r{run}");
+    ctx.say(&cy, "momen", "mulai", format!("Mencoba: {} ({})", c.entry.title, ch.name));
     let entry = if c.entry.verified {
         c.entry.clone()
     } else {
@@ -277,6 +361,9 @@ async fn prepare(ctx: &Ctx, run: i64, c: &Candidate) -> Result<i64> {
         (Err(_), MediaSource::Local(p)) => listen(s, p, 0.0, f64::INFINITY).await.context("video ini belum punya transkrip")?,
         (Err(e), _) => return Err(e),
     };
+    ctx.say(&cy, "momen", "info", format!("Transkrip dibaca: {} kalimat, {} kata", transcript.cues.len(), transcript.words.len()));
+    let t = std::time::Instant::now();
+    ctx.say(&cy, "momen", "info", if s.ai_planner { "AI membaca transkrip dan mencari satu momen utuh: awal, kejadian, penyelesaian, reaksi" } else { "Mencari momen dengan cara bawaan, tanpa AI" });
     let media_duration = match &source {
         MediaSource::Local(p) => Some(render::probe(s, p).await?.duration),
         MediaSource::Remote { .. } => entry.duration_s,
@@ -292,6 +379,10 @@ async fn prepare(ctx: &Ctx, run: i64, c: &Candidate) -> Result<i64> {
     let id = {
         let db = db!(ctx);
         db.run_event(run, RunStatus::Planning, &format!("Timeline disusun: {note}"))?;
+        for g in &plan.segments {
+            db.flow(&cy, "momen", "info", &format!("{} {}–{}", g.role.label(), clock(g.start), clock(g.end)))?;
+        }
+        db.flow(&cy, "momen", "ok", &format!("Momen ditemukan dalam {} ({note}). Judul di video: \"{}\"", took(t), plan.hook))?;
         db.create_clip(Some(run), "auto", Some(&entry.id), Some(&ch.id), path.as_deref(), &serde_json::to_string(&plan)?)?
     };
     save_transcript(s, id, &transcript)?;
@@ -305,10 +396,72 @@ fn save_transcript(s: &Settings, clip: i64, t: &Transcript) -> Result<()> {
     Ok(())
 }
 
+/// Letak kamera wajah: dicari AI sekali per klip, lalu sudut dari pengaturan kanal sebagai cadangan.
+pub(crate) async fn face(ctx: &Ctx, clip: i64, video: &Path, plan: &Plan, corner: &str, dir: &Path) -> Result<Option<crate::facecam::Cam>> {
+    let known = dir.join("wajah.json");
+    if let Some(c) = std::fs::read(&known).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+        return Ok(c);
+    }
+    let fallback = crate::facecam::from_corner(corner);
+    if !ctx.settings.ai_planner {
+        return Ok(fallback);
+    }
+    let n = plan.segments.len();
+    let mut at: Vec<f64> = [0, n / 2, n.saturating_sub(1)].iter().filter_map(|i| plan.segments.get(*i)).map(|g| (g.start + g.end) / 2.0).collect();
+    at.dedup();
+    match crate::facecam::detect(&ctx.settings, video, &at, &dir.join("wajah")).await {
+        Ok(c) => {
+            std::fs::write(known, serde_json::to_vec(&c)?)?;
+            Ok(c)
+        }
+        Err(e) => {
+            db!(ctx).set_clip_status(clip, ClipStatus::Rendering, &format!("Letak wajah memakai pengaturan kanal: {e:#}"))?;
+            Ok(fallback)
+        }
+    }
+}
+
+/// Potongan rekaman asli untuk satu klip dan detik awalnya di live. Unduhan yang sudah lengkap dipakai lagi.
+pub(crate) async fn source_video(ctx: &Ctx, cy: &str, row: &crate::db::ClipRow, plan: &Plan, source: Option<&crate::model::SourceEntry>, ch: Option<&crate::config::ChannelConfig>, video: PathBuf) -> Result<(PathBuf, f64)> {
+    let s = &ctx.settings;
+    let t = std::time::Instant::now();
+    let (a, b) = plan.span().context("rencana kosong")?;
+    let from = (a - 1.0).max(0.0);
+    // Potongan yang sudah lengkap dipakai lagi, supaya melanjutkan klip tidak mengunduh ulang.
+    let ready = render::probe(s, &video).await.is_ok_and(|i| (i.duration - (b + 1.0 - from)).abs() < 0.5);
+    ctx.say(cy, "unduh", "mulai", if ready { "Potongan video sudah ada, dipakai lagi".into() } else {
+        format!("Mengambil bagian {}–{} saja, bukan seluruh live", clock(from), clock(b + 1.0))
+    });
+    match &row.source_path {
+        _ if ready => {}
+        Some(p) => render::normalize_span(s, Path::new(p), from, b + 1.0, &video).await?,
+        None => {
+            let (e, ch) = (source.context("sumber hilang")?, ch.context("kanal hilang")?);
+            let raw = video.with_file_name(if video.ends_with("sumber.mp4") { "unduhan.mp4".into() } else { format!("unduhan-{}.mp4", row.id) });
+            let access = MediaAccess::new(s);
+            match access.media_for(&e.id, ch).context("media tidak lagi diizinkan")? {
+                MediaSource::Local(p) => render::normalize_span(s, &p, from, b + 1.0, &video).await?,
+                MediaSource::Remote { url } => {
+                    let _ = std::fs::remove_file(&raw);
+                    access.fetch_section(&url, from, b + 1.0, &raw).await?;
+                    render::normalize_span(s, &raw, 0.0, b + 1.0 - from, &video).await?;
+                }
+            }
+        }
+    }
+
+    let mb = std::fs::metadata(&video).map(|m| m.len() / 1_000_000).unwrap_or(0);
+    ctx.say(cy, "unduh", "ok", format!("Video siap, {mb} MB ({})", took(t)));
+    Ok((video, from))
+}
+
 /// Render klip yang rencananya sudah tersimpan. Dipakai untuk putaran baru, klip manual, dan pemulihan.
 pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
     let s = &ctx.settings;
     let row = db!(ctx).clip(clip)?.context("klip tidak ditemukan")?;
+    if row.kind == crate::long::KIND {
+        return crate::long::produce(ctx, &row).await;
+    }
     let manual = row.kind == "manual";
     let plan: Plan = serde_json::from_str(row.plan_json.as_deref().context("rencana klip hilang")?)?;
     let dir = clip_dir(s, clip);
@@ -323,30 +476,21 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
     };
     let note = |st: ClipStatus, m: &str| db!(ctx).set_clip_status(clip, st, m);
     note(ClipStatus::Rendering, "Menyiapkan media")?;
+    let cy = crate::db::cycle(row.run_id, clip);
 
     let (a, b) = plan.span().context("rencana kosong")?;
-    let from = (a - 1.0).max(0.0);
-    let video = dir.join("sumber.mp4");
-    match &row.source_path {
-        Some(p) => render::normalize_span(s, Path::new(p), from, b + 1.0, &video).await?,
-        None => {
-            let (e, ch) = (source.as_ref().context("sumber hilang")?, ch.as_ref().context("kanal hilang")?);
-            let raw = dir.join("unduhan.mp4");
-            let access = MediaAccess::new(s);
-            match access.media_for(&e.id, ch).context("media tidak lagi diizinkan")? {
-                MediaSource::Local(p) => render::normalize_span(s, &p, from, b + 1.0, &video).await?,
-                MediaSource::Remote { url } => {
-                    let _ = std::fs::remove_file(&raw);
-                    access.fetch_section(&url, from, b + 1.0, &raw).await?;
-                    render::normalize_span(s, &raw, 0.0, b + 1.0 - from, &video).await?;
-                }
-            }
-        }
-    }
+    let (video, from) = source_video(ctx, &cy, &row, &plan, source.as_ref(), ch.as_ref(), dir.join("sumber.mp4")).await?;
 
+    ctx.say(&cy, "teks", "mulai", "Menyusun judul, deskripsi, dan tagar");
     let hook_voice = match voice::synthesize_hook(s, &plan.hook, &dir).await {
-        Ok(v) => v,
+        Ok(v) => {
+            if v.is_some() {
+                ctx.say(&cy, "teks", "info", "Suara pembuka dibuat dengan VoxCPM2");
+            }
+            v
+        }
         Err(e) => {
+            ctx.say(&cy, "teks", "info", format!("Pembuka memakai teks saja: {e:#}"));
             note(ClipStatus::Rendering, &format!("Hook memakai teks saja: {e:#}"))?;
             None
         }
@@ -370,13 +514,16 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
         }
     }
 
+    ctx.say(&cy, "teks", "ok", format!("{} {}{}", copy.title, copy.hashtags.join(" "), if research.is_some() { " (dibantu riset kata kunci YouTube)" } else { "" }));
     note(ClipStatus::Rendering, "Merender")?;
     let mut local = plan.shifted(from);
     let words = transcript.shifted(from).words;
     // Tanpa transkrip tidak diketahui mana yang penting, jadi klip dibiarkan utuh.
     if !words.is_empty() {
         let quiet = crate::fx::silences(s, &video.to_string_lossy(), 0.0, b + 1.0 - from, 0.8).await.unwrap_or_default();
+        let before = local.content_seconds();
         timeline::tighten(&mut local, &words, &quiet, s.min_content_seconds);
+        ctx.say(&cy, "sunting", "mulai", format!("Memotong jeda kosong: {:.0} jadi {:.0} detik, {} potongan", before, local.content_seconds(), local.segments.len()));
         // Beri napas setelah kata terakhir, selama belum masuk kalimat berikutnya.
         if let Some(l) = local.segments.last_mut() {
             let next = words.iter().map(|w| w.start).find(|w| *w >= l.end - 0.05).unwrap_or(f64::INFINITY);
@@ -384,26 +531,49 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
         }
     }
     let path = |p: &str| Some(PathBuf::from(p)).filter(|p| !p.as_os_str().is_empty() && p.exists());
+    let cam = face(ctx, clip, &video, &local, ch.as_ref().map(|c| c.facecam.as_str()).unwrap_or(""), &dir).await?;
+    ctx.say(&cy, "sunting", "info", match cam {
+        Some(_) => "Wajah ditemukan: ditaruh di atas, gameplay di bawah",
+        None => "Kamera wajah tidak ada, gambar dipakai penuh",
+    });
+    let end_sfx = match crate::sfx::resolve(s, clip as u64).await {
+        Ok(x) => x,
+        Err(e) => {
+            note(ClipStatus::Rendering, &format!("Tanpa efek suara penutup: {e:#}"))?;
+            None
+        }
+    };
     let job = render::RenderJob {
         video,
         plan: local,
         words,
-        facecam: ch.as_ref().map(|c| c.facecam.clone()).unwrap_or_default(),
+        cam,
+        end_sfx,
         hook_voice,
         watermark_text: s.watermark_text.clone(),
         watermark_image: path(&s.watermark_path),
-        outro_text: s.outro_text.clone(),
+        seed: clip as u64,
         outro_video: path(&s.outro_path),
         output: output_path(s, &copy.title, clip),
         work: dir,
     };
+    ctx.say(&cy, "sunting", "info", format!("Efek suara penutup: {}", job.end_sfx.as_ref().and_then(|x| x.0.file_stem()).map(|x| {
+        // Nama berkas olahan memuat ukuran dan waktu; pengguna cukup melihat nama suaranya.
+        x.to_string_lossy().split('-').filter(|p| !p.chars().all(|c| c.is_ascii_digit()) && !["m4a", "mp3", "wav", "ogg"].contains(p)).collect::<Vec<_>>().join(" ")
+    }).unwrap_or_else(|| "tidak dipakai".into())));
+    let t = std::time::Instant::now();
+    ctx.say(&cy, "sunting", "info", "Merender judul, subtitle kinetik, zoom, dan penutup");
     let (info, engine, doc) = render::render(s, &job).await?;
+    ctx.say(&cy, "sunting", "ok", format!("{} potongan video, {} teks, {} suara, selesai dalam {} ({engine})", doc.video.len(), doc.text.len(), doc.audio.len(), took(t)));
+    ctx.say(&cy, "cek", "ok", format!("Lolos: {}×{}, {:.0} fps, {} dan {}, {:.0} detik", info.width, info.height, info.fps, info.video_codec.to_uppercase(),
+        info.audio_codec.as_deref().unwrap_or("tanpa suara").to_uppercase(), info.duration));
     let report = seo::score(&copy.title, &plan.hook, &copy.description, &copy.hashtags, info.duration, research.as_ref());
 
     let db = db!(ctx);
     db.set_clip_output(clip, &job.output.to_string_lossy(), info.duration, &copy.title, &copy.description, &copy.hashtags.join(" "))?;
     db.set_clip_doc(clip, &doc)?;
     db.set_clip_seo(clip, &report)?;
+    db.flow(&cy, "cek", "ok", &format!("Disimpan: {}", job.output.display()))?;
     if manual {
         db.set_clip_status(clip, ClipStatus::Exported, &format!("Diekspor lokal ({engine}, {:.0} dtk)", info.duration))?;
         return Ok(());
@@ -413,8 +583,10 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
         db.mark_channel_turn(&e.channel_id)?;
     }
     db.set_clip_status(clip, ClipStatus::Ready, &format!("Lolos pemeriksaan ({engine}, {:.0} dtk)", info.duration))?;
+    db.flow(&cy, "posting", "mulai", if s.publishing_enabled { "Memasukkan klip ke antrean posting" } else { "Posting otomatis dimatikan, klip hanya disimpan di komputer" })?;
     let queued = if s.publishing_enabled { publish::enqueue(&db, s, clip)? } else { vec![] };
     if !queued.is_empty() {
+        db.flow(&cy, "posting", "info", &format!("Tujuan: {}", queued.iter().map(|p| publish::platform_label(p)).collect::<Vec<_>>().join(", ")))?;
         db.set_clip_status(clip, ClipStatus::Queued, &format!("Diantrekan ke {} tujuan", queued.len()))?;
     }
     if let Some(r) = row.run_id {
@@ -545,7 +717,7 @@ pub async fn recover(ctx: &Ctx) -> Result<Vec<i64>> {
     }
     let mut done = vec![];
     for c in clips {
-        if !matches!(c.kind.as_str(), "auto" | "manual") {
+        if !matches!(c.kind.as_str(), "auto" | "manual" | crate::long::KIND) {
             db!(ctx).set_clip_status(c.id, ClipStatus::Failed, "Terputus saat aplikasi ditutup. Buat atau ekspor lagi.")?;
             continue;
         }
@@ -571,10 +743,12 @@ pub fn mark_stopped(db: &SharedDb) -> Result<()> {
     for st in [ClipStatus::Planned, ClipStatus::Rendering] {
         for c in db.clips_with_status(st)? {
             db.set_clip_status(c.id, ClipStatus::Failed, "Dihentikan pengguna")?;
+            db.flow(&crate::db::cycle(c.run_id, c.id), "selesai", "salah", "Dihentikan pengguna")?;
         }
     }
     for (id, _) in db.unfinished_runs()? {
         db.set_run_status(id, RunStatus::Interrupted, "Dihentikan pengguna")?;
+        db.flow(&format!("r{id}"), "selesai", "salah", "Dihentikan pengguna")?;
     }
     Ok(())
 }

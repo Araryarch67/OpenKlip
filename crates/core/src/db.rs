@@ -171,6 +171,35 @@ CREATE TABLE designs (
     updated_at TEXT NOT NULL
 );
 "#,
+    // Catatan rinci alur kerja. `cycle`: r<putaran> atau k<klip> untuk klip tanpa putaran.
+    r#"
+CREATE TABLE flow (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cycle TEXT NOT NULL,
+    at TEXT NOT NULL,
+    step TEXT NOT NULL,
+    level TEXT NOT NULL,
+    message TEXT NOT NULL
+);
+CREATE INDEX flow_cycle ON flow(cycle, id);
+"#,
+    // Mesin posting sendiri: akun, jadwal rutin, ide, pustaka. Token tidak disimpan di sini.
+    r#"
+CREATE TABLE accounts (
+    id TEXT PRIMARY KEY,             -- yt:<kanal> | fb:<halaman> | ig:<akun>
+    platform TEXT NOT NULL,
+    name TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    error TEXT,
+    followers INTEGER,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE slots (id INTEGER PRIMARY KEY AUTOINCREMENT, day INTEGER NOT NULL, hour INTEGER NOT NULL, minute INTEGER NOT NULL, UNIQUE(day,hour,minute));
+CREATE TABLE ideas (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE library (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, created_at TEXT NOT NULL);
+-- Diminta langsung oleh pengguna, jadi tetap dikirim walau posting otomatis mati.
+ALTER TABLE publications ADD COLUMN by_user INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 pub struct Db {
@@ -179,6 +208,10 @@ pub struct Db {
 
 fn now() -> DateTime<Utc> {
     Utc::now()
+}
+
+pub fn cycle(run: Option<i64>, clip: i64) -> String {
+    run.map(|r| format!("r{r}")).unwrap_or_else(|| format!("k{clip}"))
 }
 
 pub fn normalize_title(t: &str) -> String {
@@ -232,6 +265,19 @@ pub struct PublicationRow {
     pub last_error: Option<String>,
     pub notified_at: Option<String>,
     pub submitted_at: Option<DateTime<Utc>>,
+    pub platform_post_id: Option<String>,
+    pub by_user: bool,
+}
+
+/// Akun medsos yang tersambung langsung. Tokennya hanya ada di penyimpanan kredensial.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AccountRow {
+    pub id: String,
+    pub platform: String,
+    pub name: String,
+    pub active: bool,
+    pub error: Option<String>,
+    pub followers: Option<i64>,
 }
 
 impl Db {
@@ -425,6 +471,16 @@ impl Db {
         self.run_event(run_id, status, reason)
     }
 
+    /// Catat satu baris alur kerja. `level`: mulai, info, ok, salah.
+    pub fn flow(&self, cycle: &str, step: &str, level: &str, message: &str) -> Result<()> {
+        self.conn.execute("INSERT INTO flow(cycle,at,step,level,message) VALUES(?1,?2,?3,?4,?5)", params![cycle, now(), step, level, message])?;
+        // Cukup untuk ratusan putaran terakhir.
+        if self.conn.last_insert_rowid() % 500 == 0 {
+            self.conn.execute("DELETE FROM flow WHERE id < (SELECT MAX(id) FROM flow) - 40000", [])?;
+        }
+        Ok(())
+    }
+
     pub fn run_event(&self, run_id: i64, status: RunStatus, message: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO run_events(run_id,at,status,message) VALUES(?1,?2,?3,?4)",
@@ -496,7 +552,7 @@ impl Db {
         &self, clip_id: i64, path: &str, duration: f64, title: &str, description: &str, hashtags: &str,
     ) -> Result<()> {
         self.conn.execute(
-            "UPDATE clips SET output_path=?2, duration_s=?3, title=?4, description=?5, hashtags=?6, updated_at=?7 WHERE id=?1",
+            "UPDATE clips SET error=NULL, output_path=?2, duration_s=?3, title=?4, description=?5, hashtags=?6, updated_at=?7 WHERE id=?1",
             params![clip_id, path, duration, title, description, hashtags, now()],
         )?;
         Ok(())
@@ -515,6 +571,10 @@ impl Db {
             .conn
             .query_row(&format!("{CLIP_SELECT} WHERE id=?1"), [id], row_to_clip)
             .optional()?)
+    }
+
+    pub fn last_clip(&self) -> Result<i64> {
+        Ok(self.conn.query_row("SELECT COALESCE(MAX(id), 0) FROM clips", [], |r| r.get(0))?)
     }
 
     pub fn clips_with_status(&self, status: ClipStatus) -> Result<Vec<ClipRow>> {
@@ -593,6 +653,15 @@ impl Db {
         )?;
         if changed > 0 {
             self.publication_event(id, u.status, &u.message)?;
+            let (run, clip, platform): (Option<i64>, i64, String) = self.conn.query_row(
+                "SELECT c.run_id, c.id, p.platform FROM publications p JOIN clips c ON c.id=p.clip_id WHERE p.id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            let level = match u.status {
+                PublicationStatus::Published => "ok",
+                PublicationStatus::Failed | PublicationStatus::NeedsCheck => "salah",
+                _ => "info",
+            };
+            let link = u.post_url.as_deref().map(|l| format!(" {l}")).unwrap_or_default();
+            self.flow(&cycle(run, clip), "posting", level, &format!("{}: {}{link}", crate::publish::platform_label(&platform), u.message))?;
         }
         Ok(changed > 0)
     }
@@ -621,6 +690,43 @@ impl Db {
             params![id, now(), status.code(), message],
         )?;
         Ok(())
+    }
+
+    // ---------- akun ----------
+
+    pub fn accounts(&self) -> Result<Vec<AccountRow>> {
+        let mut st = self.conn.prepare("SELECT id,platform,name,active,error,followers FROM accounts ORDER BY CASE platform WHEN 'youtube' THEN 0 WHEN 'facebook' THEN 1 ELSE 2 END, name")?;
+        let rows = st.query_map([], |r| Ok(AccountRow { id: r.get(0)?, platform: r.get(1)?, name: r.get(2)?, active: r.get(3)?, error: r.get(4)?, followers: r.get(5)? }))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn account(&self, id: &str) -> Result<Option<AccountRow>> {
+        Ok(self.accounts()?.into_iter().find(|a| a.id == id))
+    }
+
+    /// Simpan akun yang baru (disambung ulang) dan lepaskan kirimannya yang tertahan.
+    pub fn save_account(&self, a: &AccountRow) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO accounts(id,platform,name,active,error,followers,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(id) DO UPDATE SET name=?3, active=?4, error=?5, followers=COALESCE(?6,followers), updated_at=?7",
+            params![a.id, a.platform, a.name, a.active, a.error, a.followers, now()],
+        )?;
+        self.conn.execute("UPDATE publications SET retry_at=NULL WHERE account=?1 AND last_error IS NOT NULL AND status IN ('queued','submitting','submitted')", [&a.id])?;
+        Ok(())
+    }
+
+    pub fn account_error(&self, id: &str, e: &str) -> Result<()> {
+        self.conn.execute("UPDATE accounts SET active=0, error=?2, updated_at=?3 WHERE id=?1", params![id, e, now()])?;
+        Ok(())
+    }
+
+    pub fn delete_account(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM accounts WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    pub fn post_known(&self, platform_id: &str) -> Result<bool> {
+        Ok(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM publications WHERE platform_post_id=?1)", [platform_id], |r| r.get(0))?)
     }
 
     /// Jadwalkan pemeriksaan berikutnya tanpa mencatat perubahan status.
@@ -661,7 +767,12 @@ impl Db {
     pub fn requeue_publication(&self, id: &str) -> Result<bool> {
         let t = now();
         let n = self.conn.execute(
-            "UPDATE publications SET status=CASE WHEN request_id IS NULL THEN 'queued' ELSE 'retry_scheduled' END,
+            "UPDATE publications SET
+               -- Yang ditolak dikirim dari awal; yang belum pasti tetap dicocokkan dulu dengan penandanya.
+               request_id=CASE WHEN (status='failed' AND substr(account,1,3) IN ('yt:','fb:','ig:')) OR request_id='sekali' THEN NULL ELSE request_id END,
+               platform_post_id=CASE WHEN status='failed' AND substr(account,1,3) IN ('yt:','fb:','ig:') THEN NULL ELSE platform_post_id END,
+               submitted_at=CASE WHEN status='failed' THEN NULL ELSE submitted_at END,
+               status=CASE WHEN request_id IS NULL THEN 'queued' ELSE 'retry_scheduled' END,
                attempts=0, retry_at=NULL, last_error=NULL, updated_at=?2
              WHERE id=?1 AND status IN ('failed','waiting_quota','retry_scheduled','needs_check')",
             params![id, t],
@@ -797,7 +908,7 @@ impl PubUpdate {
 }
 
 const CLIP_SELECT: &str = "SELECT id,run_id,kind,source_id,channel_id,source_path,status,plan_json,output_path,duration_s,title,description,hashtags,error,created_at FROM clips";
-const PUB_SELECT: &str = "SELECT id,clip_id,platform,account,status,request_id,post_url,retry_at,attempts,last_error,notified_at,submitted_at FROM publications";
+const PUB_SELECT: &str = "SELECT id,clip_id,platform,account,status,request_id,post_url,retry_at,attempts,last_error,notified_at,submitted_at,platform_post_id,by_user FROM publications";
 
 fn row_to_source(r: &rusqlite::Row) -> rusqlite::Result<SourceEntry> {
     Ok(SourceEntry {
@@ -849,6 +960,8 @@ fn row_to_pub(r: &rusqlite::Row) -> rusqlite::Result<PublicationRow> {
         last_error: r.get(9)?,
         notified_at: r.get(10)?,
         submitted_at: r.get(11)?,
+        platform_post_id: r.get(12)?,
+        by_user: r.get(13)?,
     })
 }
 

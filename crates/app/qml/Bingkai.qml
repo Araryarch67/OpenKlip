@@ -12,7 +12,7 @@ Item {
     signal putar(real a)
     readonly property real s: 1 / k
     anchors.fill: parent
-    visible: ed.sel === m.id
+    visible: ed.sel === m.id && !ed.terkunci(m.id)
     z: 5
     Rectangle { anchors.fill: parent; color: "transparent"; border { color: Theme.accent; width: 2 * root.s } }
     Repeater {

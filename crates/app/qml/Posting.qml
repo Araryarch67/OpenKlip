@@ -5,75 +5,55 @@ import openklip
 ColumnLayout {
     id: root
     spacing: 16
-    readonly property var c: Store.openpost
-    readonly property bool docker: Store.tools.some(t => t.id === "docker" && t.ok)
-    Kartu {
-        judul: root.c.connected ? "OpenPost terhubung" : "Hubungkan medsos lewat OpenPost"
-        info: root.c.connected ? Store.settings.openpost_url : "OpenPost menyimpan sambungan ke akunmu. OpenKlip tidak pernah melihat kata sandi medsos."
-        aksi: [ Btn { text: "Putuskan"; visible: root.c.connected; onClicked: Store.call("openpost.logout") } ]
-        ColumnLayout {
-            visible: !root.c.connected && root.c.login !== "waiting"
-            spacing: 12; Layout.fillWidth: true
-            Rectangle {
-                Layout.fillWidth: true; implicitHeight: g.implicitHeight + 28; radius: 10; color: Theme.bg; border.color: Theme.line
-                ColumnLayout {
-                    id: g; x: 14; y: 14; width: parent.width - 28; spacing: 8
-                    Txt { text: "Gratis, di komputer ini"; bold: true }
-                    Txt { dim: true; font.pixelSize: 13; Layout.fillWidth: true; text: "OpenPost dijalankan di komputermu memakai Docker. Komputer harus menyala saat post terbit.\n\nCara termudah menyambungkan akun adalah Zernio: tanpa aplikasi pengembang, dan dua akun medsos pertama gratis. Facebook dan Instagram sebaiknya lewat sini, karena Meta tidak bisa mengambil video langsung dari komputermu.\n\nYouTube juga bisa memakai aplikasi Google buatanmu sendiri, gratis, tetapi videonya terkunci pribadi sampai Google menyetujui aplikasi itu." }
-                    Row {
-                        spacing: 8
-                        Btn { text: root.c.local === "starting" ? "Menyiapkan…" : "Siapkan OpenPost"; primary: true; enabled: root.docker && root.c.local !== "starting"; onClicked: Store.call("openpost.local") }
-                        Btn { text: "Pasang Docker dulu"; visible: !root.docker; onClicked: { const t = Store.tools.find(t => t.id === "docker"); if (t && t.can_install) Store.call("tools.install", {id: "docker"}); else Qt.openUrlExternally("https://www.docker.com/products/docker-desktop/") } }
-                    }
-                }
-            }
-            Isian { id: alamat; label: "Atau pakai OpenPost yang sudah ada"; bantu: "Versi hosted di https://app.openpo.st berbayar"; text: Store.settings.openpost_url || ""
-                pilihan: Btn { text: "Masuk"; onClicked: { if (alamat.text !== Store.settings.openpost_url && !Store.simpan({openpost_url: alamat.text})) return; Store.call("openpost.login") } } }
-            Txt { visible: !!root.c.message; text: root.c.message || ""; color: root.c.login === "error" ? Theme.bad : Theme.dim; Layout.fillWidth: true }
-        }
-        ColumnLayout {
-            visible: root.c.login === "waiting"
-            spacing: 10; Layout.fillWidth: true
-            Txt { text: "Setujui di browser, lalu kembali ke sini"; Layout.fillWidth: true }
-            Txt { text: root.c.code || ""; font.pixelSize: 30; bold: true; font.letterSpacing: 4 }
-            Txt { text: "Pastikan kode di halaman itu sama."; dim: true; font.pixelSize: 13 }
-            Row { spacing: 8
-                Btn { text: "Buka halaman masuk"; primary: true; ikon: "tautan"; onClicked: Qt.openUrlExternally(root.c.url) }
-                Btn { text: "Batal"; onClicked: Store.call("openpost.cancel") } }
-        }
-        ColumnLayout {
-            visible: root.c.connected
-            spacing: 12; Layout.fillWidth: true
-            RowLayout {
-                visible: root.c.workspaces.length > 1
-                Txt { text: "Workspace"; dim: true; Layout.preferredWidth: 150 }
-                Pilih { implicitWidth: 260; value: Store.settings.openpost_workspace_id; opsi: root.c.workspaces; onDipilih: i => { if (Store.simpan({openpost_workspace_id: i, openpost_accounts: {}})) Store.call("openpost.refresh") } }
-            }
-            Repeater {
-                model: ["youtube", "facebook", "instagram"]
-                delegate: RowLayout {
-                    id: pl
-                    required property string modelData
-                    readonly property var ada: root.c.accounts.filter(a => a.platform === modelData && a.is_active && !a.messaging_only)
-                    Txt { text: ({youtube: "YouTube Shorts", facebook: "Facebook Reels", instagram: "Instagram Reels"})[pl.modelData]; Layout.preferredWidth: 150 }
-                    Pilih { visible: pl.ada.length > 0; implicitWidth: 260; value: Store.settings.openpost_accounts[pl.modelData] || ""
-                        opsi: [{id: "", name: "Tidak dipakai"}].concat(pl.ada.map(a => ({id: a.id, name: "@" + a.account_username})))
-                        onDipilih: i => { const m = Object.assign({}, Store.settings.openpost_accounts); if (i) m[pl.modelData] = i; else delete m[pl.modelData]; Store.simpan({openpost_accounts: m}) } }
-                    Txt { visible: !pl.ada.length; text: "Belum ada akun"; dim: true }
-                }
-            }
-            Row { spacing: 8
-                Btn { text: "Tambah akun medsos"; ikon: "tambah"; onClicked: Qt.openUrlExternally(Store.settings.openpost_url + "/accounts") }
-                Btn { text: "Muat ulang akun"; ikon: "segar"; onClicked: Store.call("openpost.refresh") } }
-        }
+    PilihBerkas { id: klien; jenis: "data"; onDipilih: p => { if (Store.call("accounts.google_app", {path: p}) !== undefined) { yt.ulangi = false; yt.sambung() } } }
+    AkunLangsung {
+        id: yt
+        visible: Store.sendiri
+        aplikasi: "google"; platform: ["youtube"]
+        judul: "YouTube"
+        info: "Gratis. Video dikirim langsung dari komputer ini ke kanalmu, tanpa server perantara."
+        siapkan: "Google meminta tiap pengunggah memakai aplikasi terdaftar. Buat sekali saja, gratis, sekitar sepuluh menit."
+        langkah: [
+            {t: "Buat proyek baru di Google Cloud. Namanya bebas.", url: "https://console.cloud.google.com/projectcreate"},
+            {t: "Nyalakan YouTube Data API v3 di proyek itu.", url: "https://console.cloud.google.com/apis/library/youtube.googleapis.com"},
+            {t: "Isi nama aplikasi dan email, pilih External, lalu tekan Publish app. Tanpa Publish app, sambungannya putus tiap 7 hari.", url: "https://console.cloud.google.com/auth/audience"},
+            {t: "Buat klien dengan jenis Desktop app, lalu unduh berkas JSON-nya.", url: "https://console.cloud.google.com/auth/clients"},
+            {t: "Pilih berkas JSON tadi di bawah. Saat masuk, Google memberi tahu aplikasinya belum diverifikasi. Itu aplikasi buatanmu sendiri, jadi tekan Advanced lalu lanjutkan."}
+        ]
+        Btn { text: "Pilih berkas JSON"; ikon: "unggah"; primary: true; onClicked: klien.open() }
+    }
+    AkunLangsung {
+        id: fb
+        visible: Store.sendiri
+        aplikasi: "meta"; platform: ["facebook", "instagram"]
+        judul: "Facebook dan Instagram"
+        info: "Untuk Halaman Facebook, dan akun Instagram profesional yang terhubung ke Halaman itu."
+        siapkan: "Meta juga meminta aplikasi terdaftar. Gratis, dan cukup dibuat sekali."
+        langkah: [
+            {t: "Buat aplikasi di Meta for Developers, lalu tambahkan Facebook Login dan izin untuk Halaman serta Instagram.", url: "https://developers.facebook.com/apps/"},
+            {t: "Ubah aplikasinya ke mode Live. Selama masih mode Development, postingannya hanya terlihat olehmu."},
+            {t: "Salin App ID dan App secret dari App settings, bagian Basic, ke sini."}
+        ]
+        Isian { id: mid; label: "App ID" }
+        Isian { id: mse; label: "App secret"; rahasia: true; bantu: "Disimpan di penyimpanan kredensial sistem, tidak di berkas aplikasi" }
+        Btn { text: "Simpan dan sambungkan"; primary: true; enabled: mid.text.trim() && mse.text.trim()
+            onClicked: if (Store.call("accounts.meta_app", {app_id: mid.text, secret: mse.text}) !== undefined) { mid.text = ""; mse.text = ""; fb.ulangi = false; fb.sambung() } }
     }
     Kartu {
         judul: "Posting otomatis"
-        Saklar { text: "Klip yang siap langsung diposting ke akun di atas"; checked: !!Store.settings.publishing_enabled; enabled: checked || Object.keys(Store.settings.openpost_accounts || {}).length > 0; Layout.fillWidth: true; onDiubah: on => { if (!Store.simpan({publishing_enabled: on})) checked = !on } }
-        Txt { text: "Biarkan mati dulu sampai kamu puas dengan hasil klipnya."; dim: true; font.pixelSize: 13; Layout.fillWidth: true }
+        readonly property int tujuan: Object.keys((Store.sendiri ? Store.settings.accounts : Store.settings.openpost_accounts) || {}).length
+        Saklar { text: "Klip yang jadi langsung diposting"; checked: !!Store.settings.publishing_enabled; enabled: checked || parent.parent.tujuan > 0; Layout.fillWidth: true; onDiubah: on => { if (!Store.simpan({publishing_enabled: on})) checked = !on } }
+        Txt { text: parent.parent.tujuan ? "Biarkan mati dulu sampai kamu puas dengan hasil klipnya. Selama mati, kamu tetap bisa memposting satu per satu dari halaman Klip." : "Sambungkan minimal satu akun dulu."; dim: true; font.pixelSize: 13; Layout.fillWidth: true }
         RowLayout {
             Txt { text: "Privasi YouTube"; dim: true; Layout.preferredWidth: 150 }
             Pilih { value: Store.settings.youtube_privacy; opsi: [{id: "public", name: "Publik"}, {id: "unlisted", name: "Tidak publik"}, {id: "private", name: "Pribadi"}]; onDipilih: i => Store.simpan({youtube_privacy: i}) }
         }
+        Txt { visible: Store.settings.youtube_privacy === "public"; text: "Untuk uji pertama, pilih Tidak publik supaya hanya orang yang punya link-nya yang bisa menonton."; dim: true; font.pixelSize: 13; Layout.fillWidth: true }
     }
+    Kartu {
+        judul: "Lewat server OpenPost"
+        info: "Tidak wajib. Hanya untuk yang sudah memakai OpenPost, misalnya demi inbox dan link pendek."
+        Saklar { text: "Pakai OpenPost untuk memposting"; checked: !Store.sendiri; Layout.fillWidth: true; onDiubah: on => { if (!Store.simpan({posting_engine: on ? "openpost" : "openklip"})) checked = !on } }
+    }
+    Loader { Layout.fillWidth: true; active: !Store.sendiri; visible: active; source: "LewatOpenPost.qml" }
 }

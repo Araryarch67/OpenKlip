@@ -6,6 +6,6 @@ Kosong {
     judul: "Hubungkan akun medsos dulu"
     isi: "Halaman ini mengambil data dari OpenPost. Cukup sekali masuk, setelah itu tersambung terus."
     tombol: "Hubungkan"
-    visible: !Store.openpost.connected || !Store.settings.openpost_workspace_id
+    visible: !Store.medsosSiap
     onKlik: Store.buka("Pengaturan", "Posting")
 }

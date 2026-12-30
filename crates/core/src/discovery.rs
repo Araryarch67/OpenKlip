@@ -112,7 +112,7 @@ pub fn parse_flat_playlist(v: &Value, channel_id: &str) -> Vec<SourceEntry> {
             views: e["view_count"].as_i64(),
             likes: e["like_count"].as_i64(),
             ended_at: None,
-            duration_s: e["duration"].as_f64(),
+            duration_s: seconds(&e["duration"]),
             live_status,
             has_transcript: None,
             verified: false,
@@ -123,7 +123,7 @@ pub fn parse_flat_playlist(v: &Value, channel_id: &str) -> Vec<SourceEntry> {
 }
 
 pub fn parse_video_info(v: &Value, base: &SourceEntry) -> SourceEntry {
-    let duration = v["duration"].as_f64().or(base.duration_s);
+    let duration = seconds(&v["duration"]).or(base.duration_s);
     let start = ts(&v["release_timestamp"]).or_else(|| ts(&v["timestamp"]));
     let ended_at = match (start, duration) {
         (Some(s), Some(d)) => Some(s + chrono::Duration::seconds(d as i64)),
@@ -151,10 +151,23 @@ pub fn parse_video_info(v: &Value, base: &SourceEntry) -> SourceEntry {
     }
 }
 
+/// Durasi dari yt-dlp. YouTube selalu memberi detik bulat; pecahan berarti "27.17" (27 menit 17 detik) yang salah terbaca.
+fn seconds(v: &Value) -> Option<f64> {
+    let d = v.as_f64()?;
+    Some(if d.fract().abs() < 1e-9 { d } else { d.trunc() * 60.0 + (d.fract() * 100.0).round() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn dotted_durations_are_minutes() {
+        assert_eq!(seconds(&json!(3600)), Some(3600.0));
+        assert_eq!(seconds(&json!(27.17)), Some(27.0 * 60.0 + 17.0));
+        assert_eq!(seconds(&json!(null)), None);
+    }
 
     #[test]
     fn parses_ytdlp_json() {

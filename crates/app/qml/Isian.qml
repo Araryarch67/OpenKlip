@@ -10,6 +10,7 @@ ColumnLayout {
     property string bantu
     property string placeholder
     property bool multi: false
+    property bool rahasia: false
     property int tinggi: 90
     property string text
     property alias pilihan: pick.data
@@ -28,6 +29,7 @@ ColumnLayout {
             Layout.fillWidth: true
             color: Theme.text; placeholderText: root.placeholder; placeholderTextColor: Theme.faint
             font.pixelSize: 14; selectByMouse: true; padding: 9
+            echoMode: root.rahasia ? TextInput.Password : TextInput.Normal
             Accessible.name: root.label
             selectionColor: Theme.accent
             background: Rectangle { color: Theme.bg; radius: Theme.r; border.color: field.activeFocus ? Theme.accent : Theme.line }

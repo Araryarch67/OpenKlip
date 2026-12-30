@@ -6,7 +6,7 @@ Laman {
     id: root
     judul: "Publikasi"
     info: "Tiap tujuan berjalan sendiri. Yang gagal tidak menahan yang lain."
-    readonly property var daftar: Store.clips.filter(c => c.publications.length)
+    readonly property var daftar: Store.clips.concat(Store.posts).filter(c => c.publications.length).sort((a, b) => a.created_at < b.created_at ? 1 : -1)
     Kosong { visible: !root.daftar.length; ikon: "kirim"; judul: "Belum ada yang diposting"; isi: "Tekan Posting pada klip yang siap, atau nyalakan posting otomatis di Pengaturan."; tombol: "Lihat klip"; onKlik: Store.page = "Klip" }
     Repeater {
         model: root.daftar

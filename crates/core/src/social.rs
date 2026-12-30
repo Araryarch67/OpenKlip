@@ -224,7 +224,7 @@ pub async fn call(api: &OpenPost, ws: &str, name: &str, a: &Value) -> Result<Val
         "links.create" => {
             let u = need(a, "url", "tempel tautannya dulu")?;
             if !u.starts_with("https://") && !u.starts_with("http://") {
-                bail!("tautan harus diawali https://");
+                bail!("link harus diawali https://");
             }
             let k = key.context("kunci aksi kosong")?;
             send(Method::POST, format!("/api/v1/workspaces/{}/links", enc(ws)), json!({"request_id":k,"links":[{"destination":u,"title":t(a, "title")}]})).await?

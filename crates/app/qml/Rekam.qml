@@ -38,7 +38,7 @@ ColumnLayout {
     VideoOutput { id: vo; visible: root.mode !== "suara"; Layout.fillWidth: true; Layout.preferredHeight: 150 }
     Txt { visible: root.mode === "kamera" && !alat.videoInputs.length; text: "Kamera tidak ditemukan"; color: Theme.warn; font.pixelSize: 13 }
     Txt { visible: !alat.audioInputs.length; text: "Mikrofon tidak ditemukan"; color: Theme.warn; font.pixelSize: 13 }
-    Txt { dim: true; font.pixelSize: 13; Layout.fillWidth: true; text: root.mode === "suara" ? "Video ikut diputar dari posisi jarum supaya kamu bisa menyesuaikan suara. Pakai earphone agar suaranya tidak ikut terekam." : root.mode === "kamera" ? "Hasilnya menumpuk di atas video, cocok untuk reaksi." : "Hasilnya masuk sebagai klip di posisi jarum." }
+    Txt { dim: true; font.pixelSize: 13; Layout.fillWidth: true; text: root.mode === "suara" ? "Video ikut diputar dari posisi playhead supaya kamu bisa menyesuaikan suara. Pakai earphone agar suaranya tidak ikut terekam." : root.mode === "kamera" ? "Hasilnya menumpuk di atas video, cocok untuk reaksi." : "Hasilnya masuk sebagai klip di posisi playhead." }
     Btn { text: root.jalan ? "Berhenti " + Theme.jam(rec.duration / 1000) : "Mulai merekam"; primary: !root.jalan; danger: root.jalan; ikon: root.jalan ? "jeda" : "mik"; Layout.fillWidth: true
         enabled: root.mode === "suara" ? alat.audioInputs.length > 0 : root.mode === "kamera" ? alat.videoInputs.length > 0 : true
         onClicked: {
