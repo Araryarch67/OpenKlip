@@ -206,22 +206,44 @@ pub async fn doc_from_job(settings: &Settings, job: &RenderJob) -> Result<Doc> {
         let id = d.id();
         d.audio.push(AudioItem { id, ..AudioItem::new(std::path::absolute(v)?.to_string_lossy().into_owned(), 0.0, len) });
     }
+    // Cuplikan puncak di awal, lalu cerita mulai dari depan.
+    let mut early = vec![];
+    if let Some((a, b)) = job.plan.teaser.filter(|(a, b)| b > a && *a >= 0.0 && *b <= info.duration) {
+        let at = d.video_end();
+        let mut v = VideoItem { zoom: 1.75, push_in: true, gain_db: 2.0, ..vid(a, b - a) };
+        if let Some([x, y, w, h]) = job.cam {
+            v.look = Look::Stacked;
+            v.cam = Some([x + w * 0.075, y, w * 0.85, h * 0.85]);
+            v.zoom = 1.25;
+        }
+        d.push_video(v);
+        let one = Plan { segments: vec![crate::timeline::Segment { start: a, end: b, role: crate::timeline::Role::Reaction, emphasis: true }], ..Default::default() };
+        early = subtitles(&one, &job.words).into_iter().map(|s| (at, s)).collect();
+    }
+    let back = d.video.len();
     let content = d.video_end();
     let mut starts = vec![];
+    let mut closer = false;
     for (i, s) in job.plan.segments.iter().enumerate() {
+        // Zoom hanya berganti di sambungan yang benar-benar melompat; bagian yang menyambung tetap mulus.
+        closer ^= i > 0 && s.start - job.plan.segments[i - 1].end > 0.05;
         starts.push(d.video_end());
         let dur = (s.end - s.start).min(info.duration - s.start);
-        // Zoom bergantian menyamarkan sambungan dan menjaga gambar tetap hidup.
-        let zoom = if s.emphasis { 1.75 } else if i % 2 == 0 { BASE_ZOOM } else { BASE_ZOOM + 0.25 };
+        let zoom = if s.emphasis { 1.75 } else if closer { BASE_ZOOM + 0.25 } else { BASE_ZOOM };
         let mut v = VideoItem { zoom, push_in: s.emphasis, gain_db: if s.emphasis { 3.0 } else { 0.0 }, ..vid(s.start, dur) };
         if let Some([x, y, w, h]) = job.cam {
             v.look = Look::Stacked;
             // Reaksi: wajah lebih dekat, gameplay ikut mendekat.
             let k = if s.emphasis { 0.85 } else { 1.0 };
             v.cam = Some([x + w * (1.0 - k) / 2.0, y, w * k, h * k]);
-            v.zoom = if s.emphasis { 1.25 } else if i % 2 == 0 { 1.0 } else { 1.12 };
+            v.zoom = if s.emphasis { 1.25 } else if closer { 1.12 } else { 1.0 };
         }
+        // Gambar bergerak pelan mendekat sejak detik pertama, supaya pembukanya tidak diam.
+        v.push_in |= i == 0 && job.plan.teaser.is_none();
         d.push_video(v);
+    }
+    if let Some(v) = back.checked_sub(1).and_then(|i| d.video.get_mut(i)).filter(|v| v.look != Look::Blur) {
+        v.transition = Some(fx::Transition { kind: "kilat".into(), dur: 0.25 });
     }
     if !hook.is_empty() {
         if simple {
@@ -238,7 +260,8 @@ pub async fn doc_from_job(settings: &Settings, job: &RenderJob) -> Result<Doc> {
             d.push_text(TextItem { style, ..text(&title, 0.0, d.video_end(), size, if job.cam.is_some() { 0.066 } else { 0.18 }) });
         }
     }
-    for (i, s) in subtitles(&job.plan, &job.words).into_iter().enumerate() {
+    let all = early.into_iter().chain(subtitles(&job.plan, &job.words).into_iter().map(|s| (content, s)));
+    for (i, (content, s)) in all.enumerate() {
         if !simple {
             let y = if job.cam.is_some() { BAND + CAM_PART } else { 0.74 };
             let style = TextStyle {
@@ -318,13 +341,13 @@ pub async fn render_doc(settings: &Settings, doc: &Doc, watermark: Option<&Path>
     }
     std::fs::create_dir_all(work)?;
     prepare_output(output)?;
+    let raw = doc;
     let doc = &doc.effective();
     let audible = !doc.audio.is_empty() || doc.video.iter().any(|v| v.has_audio && !v.muted) || doc.overlay.iter().any(|o| o.has_audio && !o.muted);
     let doc = &fx::flatten(settings, doc).await?;
-    let engine = if settings.renderer != "filmcraft" || doc.needs_ffmpeg() || !filmcraft_available(settings).await {
-        render_audio(settings, doc, work).await?;
-        render_ffmpeg(settings, &condense(settings, doc.clone(), work).await?, watermark, output, work).await?;
-        let _ = std::fs::remove_file(work.join("suara.wav"));
+    let engine = if settings.renderer != "filmcraft" || raw.needs_ffmpeg() || doc.needs_ffmpeg() || !filmcraft_available(settings).await {
+        let sound = crate::sound::mix(settings, raw).await?;
+        render_ffmpeg(settings, &condense(settings, doc.clone(), work).await?, &sound, watermark, output, work).await?;
         "mesin bawaan"
     } else {
         render_filmcraft(settings, doc, watermark, output).await?;
@@ -773,6 +796,9 @@ pub fn write_fonts(dir: &Path) -> Result<()> {
     for (name, data) in [
         ("Inter-Regular.ttf", include_bytes!("../assets/Inter-Regular.ttf").as_slice()),
         ("Inter-Bold.ttf", include_bytes!("../assets/Inter-Bold.ttf").as_slice()),
+        ("SpaceGrotesk-Regular.ttf", include_bytes!("../assets/SpaceGrotesk-Regular.ttf").as_slice()),
+        ("SpaceGrotesk-Bold.ttf", include_bytes!("../assets/SpaceGrotesk-Bold.ttf").as_slice()),
+        ("OFL-SpaceGrotesk.txt", include_bytes!("../assets/OFL-SpaceGrotesk.txt").as_slice()),
         ("Bangers-Regular.ttf", include_bytes!("../assets/Bangers-Regular.ttf").as_slice()),
         ("OFL-Bangers.txt", include_bytes!("../assets/OFL-Bangers.txt").as_slice()),
         ("campur.frag.qsb", include_bytes!("../assets/campur.frag.qsb").as_slice()),
@@ -823,40 +849,7 @@ async fn condense(settings: &Settings, mut doc: Doc, work: &Path) -> Result<Doc>
     Ok(doc)
 }
 
-/// Semua suara jadi satu berkas, tanpa membuka gambarnya. Kalau dicampur bersamaan dengan gambar, FFmpeg membaca
-/// semua potongan sekaligus dan gambar yang belum terpakai menumpuk di memori sampai beberapa GB.
-async fn render_audio(settings: &Settings, doc: &Doc, work: &Path) -> Result<()> {
-    let mut c = proc::cmd(&settings.ffmpeg_path);
-    c.current_dir(work).args(["-v", "error", "-y"]);
-    let total = doc.duration();
-    let (mut fc, mut voice, mut music, mut n) = (String::new(), vec![], vec![], 0);
-    let video = doc.video.iter().filter(|v| !v.src.is_empty() && v.has_audio && !v.muted).map(|v| (&v.src, v.inp, v.dur, v.gain_db, v.start, false));
-    let over = doc.overlay.iter().filter(|o| o.video && o.has_audio && !o.muted).map(|o| (&o.src, o.inp, o.dur, o.gain_db, o.start, false));
-    for (src, inp, dur, gain, start, duck) in video.chain(over).chain(doc.audio.iter().map(|a| (&a.src, a.inp, a.dur, a.gain_db, a.start, a.duck))) {
-        c.args(["-vn", "-ss", &format!("{inp:.4}"), "-t", &format!("{dur:.4}"), "-i"]).arg(std::path::absolute(src)?);
-        fc += &audio_chain(n, dur, gain, start, n);
-        if duck { &mut music } else { &mut voice }.push(format!("[m{n}]"));
-        n += 1;
-    }
-    let mix = |l: &[String], extra: &str| format!("{}{extra}amix=inputs={}:normalize=0:duration=longest", l.concat(), l.len() + usize::from(!extra.is_empty()));
-    fc += &format!("anullsrc=r=48000:cl=stereo,atrim=0:{total:.4}[sil];");
-    if music.is_empty() || voice.is_empty() {
-        voice.append(&mut music);
-        fc += &mix(&voice, "[sil]");
-    } else {
-        // Musik dipelankan mengikuti suara utama.
-        fc += &format!("{},asplit[vo1][vo2];{}[mu];", mix(&voice, "[sil]"), mix(&music, ""));
-        fc += "[mu][vo2]sidechaincompress=threshold=0.03:ratio=9:attack=60:release=500[mud];[vo1][mud]amix=inputs=2:normalize=0:duration=first";
-    }
-    fc += &if n > 0 { format!(",loudnorm=I=-14:TP=-1.5,aresample=48000,atrim=0:{total:.4}[ao]") } else { format!(",atrim=0:{total:.4}[ao]") };
-    std::fs::write(work.join("suara.txt"), &fc)?;
-    let flag = proc::filter_file(&settings.ffmpeg_path).await;
-    c.args([flag, "suara.txt", "-map", "[ao]", "-c:a", "pcm_s16le", "suara.wav"]);
-    proc::run(c, Duration::from_secs(3600), "FFmpeg suara").await?;
-    Ok(())
-}
-
-async fn render_ffmpeg(settings: &Settings, doc: &Doc, watermark: Option<&Path>, output: &Path, work: &Path) -> Result<()> {
+async fn render_ffmpeg(settings: &Settings, doc: &Doc, mixed: &Path, watermark: Option<&Path>, output: &Path, work: &Path) -> Result<()> {
     std::fs::write(work.join("klip.ass"), build_ass(doc))?;
     write_fonts(&work.join("font"))?;
     let mut c = proc::cmd(&settings.ffmpeg_path);
@@ -916,7 +909,7 @@ async fn render_ffmpeg(settings: &Settings, doc: &Doc, watermark: Option<&Path>,
         cur = "vw".into();
     }
     let sound = n_in + usize::from(watermark.is_some());
-    c.args(["-i", "suara.wav"]);
+    c.arg("-i").arg(mixed);
     fc += &format!("[{cur}]ass=klip.ass:fontsdir=font,format=yuv420p[vf]");
     // Banyak lapisan bisa melewati batas panjang perintah Windows, jadi filter ditulis ke berkas.
     std::fs::write(work.join("filter.txt"), &fc)?;
@@ -926,11 +919,6 @@ async fn render_ffmpeg(settings: &Settings, doc: &Doc, watermark: Option<&Path>,
         .arg(std::path::absolute(output)?);
     proc::run(c, Duration::from_secs(3600), "FFmpeg render").await?;
     Ok(())
-}
-
-fn audio_chain(input: usize, dur: f64, gain: f64, start: f64, n: usize) -> String {
-    let ms = (start * 1000.0).round() as u64;
-    format!("[{input}:a]aresample=48000,aformat=channel_layouts=stereo,atrim=0:{dur:.4},asetpts=PTS-STARTPTS,volume={gain}dB,adelay={ms}|{ms}[m{n}];")
 }
 
 #[cfg(test)]
@@ -995,5 +983,24 @@ mod tests {
     #[test]
     fn lanes_avoid_overlap() {
         assert_eq!(lanes(&[(0.0, 5.0), (0.0, 1.0), (1.0, 1.0), (5.0, 1.0)]), [0, 1, 1, 0]);
+    }
+
+    /// `KLIP` = folder kerja satu klip (sumber.mp4, transkrip.json, wajah.json), `MULAI` = detik awal sumber.
+    #[tokio::test]
+    #[ignore = "contoh dari klip asli"]
+    async fn sample_with_teaser() {
+        let dir = PathBuf::from(std::env::var("KLIP").unwrap());
+        let from: f64 = std::env::var("MULAI").unwrap().parse().unwrap();
+        let read = |n: &str| std::fs::read(dir.join(n)).unwrap();
+        let t: crate::media::Transcript = serde_json::from_slice(&read("transkrip.json")).unwrap();
+        let cam: Option<crate::facecam::Cam> = serde_json::from_slice(&read("wajah.json")).unwrap();
+        let seg = |a: f64, b: f64, role, emphasis| Segment { start: a, end: b, role, emphasis };
+        let plan = Plan { hook: "Kenapa syarat Pak RT ini bikin curiga?".into(), teaser: Some((33.5, 36.0)), segments: vec![seg(1.0, 27.8, Role::Setup, false), seg(32.1, 46.0, Role::Action, false), seg(46.0, 49.0, Role::Reaction, true)], ..Default::default() };
+        let work = dir.join("contoh");
+        let job = RenderJob { video: dir.join("sumber.mp4"), plan, words: t.shifted(from).words, cam, end_sfx: None, hook_voice: None, watermark_text: "OpenKlip".into(), watermark_image: None, seed: 1, outro_video: None, output: work.join("teaser.mp4"), work: work.clone() };
+        let s = Settings { work_dir: work, ..Default::default() };
+        let (i, _, d) = render(&s, &job).await.unwrap();
+        println!("{:.2} {:?}", i.duration, d.video.iter().take(3).map(|v| (v.start, v.dur, v.inp)).collect::<Vec<_>>());
+        assert!((i.duration - d.duration()).abs() < 0.2);
     }
 }

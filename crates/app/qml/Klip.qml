@@ -10,13 +10,21 @@ Laman {
     property bool panjang: false
     property bool rinci: false
     function terima() { const d = Store.draft; if (!visible || !d) return; if (d.panjang) panjang = true; else if (d.klip) pilihan = d.klip; else return; Store.draft = null }
-    onVisibleChanged: terima()
-    Component.onCompleted: terima()
+    onVisibleChanged: { terima(); ukur() }
+    Component.onCompleted: { terima(); ukur() }
     property var dipilih: []
+    property var ruang: ({total: 0, sizes: {}, excess: 0})
+    property bool hapus: false
+    function ukur() { if (visible) Store.ask("clip.storage", {}, r => ruang = r) }
+    readonly property var isiKlip: [Store.clips.map(c => c.id + c.status).join(), Store.settings.keep_clips].join("|")
+    onIsiKlipChanged: ukur()
+    function ukuran(n) { return n >= 1e9 ? (n / 1e9).toFixed(1).replace(".", ",") + " GB" : Math.ceil((n || 0) / 1e6) + " MB" }
     readonly property var bahan: Store.clips.filter(c => c.output_path && c.kind !== "long" && c.status !== "failed")
     readonly property bool landscape: !!k && k.kind === "long"
     function pilih(id) { dipilih = dipilih.includes(id) ? dipilih.filter(x => x !== id) : dipilih.concat([id]) }
     readonly property var k: Store.clips.find(c => c.id === pilihan) || Store.clips[0] || null
+    // Berubah hanya saat klipnya berganti, bukan tiap kali datanya disegarkan.
+    readonly property int idK: k ? k.id : 0
     readonly property bool terkunci: !!k && k.publications.length > 0
     aksi: [ Btn { text: root.panjang ? "Tutup formulir" : "Video panjang"; ikon: root.panjang ? "tutup" : "klip"; onClicked: { root.panjang = !root.panjang; root.manual = false } }, Btn { text: root.manual ? "Tutup formulir" : "Dari video di komputer"; ikon: root.manual ? "tutup" : "tambah"; onClicked: { root.manual = !root.manual; root.panjang = false } } ]
 
@@ -66,7 +74,17 @@ Laman {
         visible: !!root.k
         Layout.fillWidth: true
         spacing: 16
-        Kartu {
+        ColumnLayout {
+          Layout.preferredWidth: 270; Layout.fillWidth: false; Layout.alignment: Qt.AlignTop; spacing: 16
+          Kartu {
+            judul: "Penyimpanan"
+            info: root.ukuran(root.ruang.total) + " dipakai " + Object.keys(root.ruang.sizes).length + " klip"
+            Txt { text: "Simpan paling banyak"; dim: true; font.pixelSize: 13 }
+            Pilih { Layout.fillWidth: true; value: Store.settings.keep_clips; opsi: [{id: 0, name: "Semua klip"}].concat([3, 5, 10, 20, 50].map(i => ({id: i, name: i + " klip"}))); onDipilih: i => Store.simpan({keep_clips: i}) }
+            Txt { visible: Store.settings.keep_clips > 0; dim: true; font.pixelSize: 12; Layout.fillWidth: true; text: "Klip terlama dihapus sendiri setiap ada klip baru, termasuk yang belum diposting. Yang menunggu diunggah tidak ikut terhapus." }
+            Btn { visible: root.ruang.excess > 0; Layout.fillWidth: true; danger: true; ikon: "hapus"; enabled: !Store.job; text: "Hapus " + root.ruang.excess + " klip lama"; onClicked: { if (Store.call("clip.clean") !== undefined) root.ukur() } }
+          }
+          Kartu {
             Layout.preferredWidth: 270; Layout.fillWidth: false; Layout.alignment: Qt.AlignTop
             jarak: 4
             Repeater {
@@ -75,7 +93,7 @@ Laman {
                     required property var modelData
                     Layout.fillWidth: true
                     implicitHeight: cc.implicitHeight + 16
-                    radius: 8
+                    radius: Theme.r
                     color: root.k && root.k.id === modelData.id ? Theme.accentSoft : hh.hovered ? Theme.hover : "transparent"
                     HoverHandler { id: hh; cursorShape: Qt.PointingHandCursor }
                     TapHandler { onTapped: root.pilihan = modelData.id }
@@ -88,11 +106,12 @@ Laman {
                             Layout.fillWidth: true; spacing: 5
                             Pill { text: modelData.label; kind: dari(modelData.status) }
                             Pill { text: modelData.regular ? "Video YouTube" : "Shorts dan Reels" }
-                            Txt { text: Theme.waktu(modelData.created_at); dim: true; font.pixelSize: 12 }
+                            Txt { text: Theme.waktu(modelData.created_at) + (root.ruang.sizes[modelData.id] ? ", " + root.ukuran(root.ruang.sizes[modelData.id]) : ""); dim: true; font.pixelSize: 12 }
                         }
                     }
                 }
             }
+          }
         }
         Player { visible: !root.landscape; Layout.preferredWidth: 300; Layout.preferredHeight: 533; Layout.alignment: Qt.AlignTop; path: !root.landscape && root.k && root.k.output_path || "" }
         ColumnLayout {
@@ -100,27 +119,65 @@ Laman {
             spacing: 16
             Player { visible: root.landscape; Layout.fillWidth: true; Layout.preferredHeight: width * 9 / 16; path: root.landscape ? root.k.output_path || "" : "" }
             Kartu {
+                id: rev
+                readonly property var riwayat: root.k && root.k.revisions || []
+                readonly property bool jalan: riwayat.some(r => r.status === "running")
+                readonly property bool bisa: !!root.k && ["ready", "exported"].includes(root.k.status)
+                visible: bisa && !!root.k.editable && !root.terkunci
+                judul: "Ada yang mau direvisi?"
+                info: "Tulis maumu, agent AI yang mengerjakan. Atau edit sendiri. Versi lama tetap disimpan."
+                Isian { id: eRev; multi: true; tinggi: 76; enabled: !rev.jalan; placeholder: "Misalnya: buang 5 detik awal, kecilkan suara di akhir, judulnya bikin lebih penasaran" }
+                Flow { Layout.fillWidth: true; spacing: 8; visible: !rev.jalan
+                    Repeater { model: ["Buang bagian awal yang lambat", "Buat lebih singkat", "Judul lebih menarik", "Zoom ke wajah saat reaksi"]
+                        delegate: Btn { required property string modelData; text: modelData; ikon: "tambah"; onClicked: eRev.text = (eRev.text.trim() ? eRev.text.trim().replace(/[.,]?$/, ", ") : "") + (eRev.text.trim() ? modelData.toLowerCase() : modelData) } } }
+                Flow { Layout.fillWidth: true; spacing: 8
+                    Btn { primary: true; ikon: "kilau"; text: rev.jalan ? "Sedang direvisi…" : "Revisi pakai agent"; enabled: !Store.job && eRev.text.trim().length > 2; onClicked: if (Store.call("clip.revise", {id: root.k.id, note: eRev.text.trim()}) !== undefined) eRev.text = "" }
+                    Btn { ikon: "gunting"; text: "Edit sendiri"; enabled: !rev.jalan; onClicked: if (Store.call("editor.open", {id: root.k.id}) !== undefined) Store.page = "Editor" }
+                    Btn { visible: rev.riwayat.some(r => r.status === "done"); enabled: !Store.job; ikon: "urung"; text: "Kembalikan versi sebelumnya"; onClicked: Store.call("clip.revise_undo", {id: root.k.id}) } }
+                Repeater {
+                    model: rev.riwayat.slice(0, 4)
+                    delegate: RowLayout { id: rv; required property var modelData; Layout.fillWidth: true; spacing: 10
+                        Pill { Layout.alignment: Qt.AlignTop; text: ({running: "Dikerjakan", done: "Selesai", failed: "Belum jadi", undone: "Dikembalikan"})[rv.modelData.status] || rv.modelData.status; kind: ({running: "accent", done: "ok", failed: "bad"})[rv.modelData.status] || "" }
+                        ColumnLayout { spacing: 2; Layout.fillWidth: true
+                            Txt { visible: !!rv.modelData.note; text: rv.modelData.note; Layout.fillWidth: true; maximumLineCount: 3; elide: Text.ElideRight }
+                            Txt { visible: !!rv.modelData.reply; text: rv.modelData.reply; dim: true; font.pixelSize: 13; Layout.fillWidth: true } } } }
+            }
+            Kartu {
                 id: lanjut
                 property bool yakin: false
                 property bool lain: false
-                Connections { target: root; function onKChanged() { lanjut.yakin = false } }
+                // Pilihan akun untuk klip ini saja; null = ikut Pengaturan.
+                property var sendiri: null
+                readonly property var akun: Store.akunMedsos.filter(a => a.is_active && !a.messaging_only && (!root.landscape || a.platform === "youtube"))
+                readonly property var bawaan: { if (Store.sendiri && root.k && root.k.automation) { const au = (Store.settings.automations || []).find(a => a.id === root.k.automation); return au ? akun.filter(a => au.accounts.includes(a.id)).map(a => a.id) : [] }
+                    const m = (Store.sendiri ? Store.settings.accounts : Store.settings.openpost_accounts) || {}; return akun.filter(a => Store.settings.platforms.includes(a.platform) && [].concat(m[a.platform] || []).includes(a.id)).map(a => a.id) }
+                readonly property var tujuan: sendiri || bawaan
+                readonly property bool digilir: !(root.k && root.k.automation) && Store.sendiri && !sendiri && Store.settings.account_mode === "giliran" && akun.some((a, i) => bawaan.includes(a.id) && akun.some((b, j) => j > i && b.platform === a.platform && bawaan.includes(b.id)))
+                Connections { target: root; function onIdKChanged() { lanjut.yakin = false; lanjut.sendiri = null; root.hapus = false } }
                 readonly property bool bisa: !!root.k && root.k.kind !== "manual" && root.k.status === "ready"
-                judul: !root.k ? "" : root.terkunci ? "Sudah dikirim" : bisa ? "Sudah ditonton? Sekarang pilih" : root.k.label
-                RowLayout {
-                    Layout.fillWidth: true; spacing: 12
-                    Denyut { visible: lanjut.bisa && !lanjut.yakin; tunjuk: false; ikon: "kirim"; text: Store.adaAkun ? "Posting" : "Sambungkan akun dulu"; onClicked: { if (Store.adaAkun) lanjut.yakin = true; else if (Store.sendiri) Store.panduan = "youtube"; else Store.buka("Pengaturan", "Posting") } }
-                    Denyut { visible: lanjut.yakin; ikon: "cek"; text: "Ya, posting sekarang"; onClicked: { lanjut.yakin = false; Store.call("clip.post", {id: root.k.id}) } }
-                    Btn { visible: lanjut.yakin; text: "Batal"; font.pixelSize: 15; padding: 12; onClicked: lanjut.yakin = false }
-                    Btn { visible: !lanjut.yakin && !!root.k && !!root.k.editable; text: "Ubah videonya"; ikon: "gunting"; font.pixelSize: 15; padding: 12; onClicked: if (Store.call("editor.open", {id: root.k.id}) !== undefined) Store.page = "Editor" }
-                    Btn { visible: root.terkunci; text: "Lihat statusnya"; ikon: "kirim"; font.pixelSize: 15; padding: 12; onClicked: Store.page = "Publikasi" }
+                judul: !root.k ? "" : root.terkunci ? "Sudah dikirim" : bisa ? "Sudah cocok? Posting" : root.k.label
+                Flow {
+                    Layout.fillWidth: true; spacing: 8
+                    Denyut { visible: lanjut.bisa && !lanjut.yakin; tunjuk: false; enabled: !rev.jalan; ikon: "kirim"; text: Store.adaAkun ? "Posting" : "Sambungkan akun dulu"; onClicked: { if (Store.adaAkun) lanjut.yakin = true; else if (Store.sendiri) Store.panduan = "youtube"; else Store.buka("Pengaturan", "Posting") } }
+                    Denyut { visible: lanjut.yakin; ikon: "cek"; text: "Ya, posting sekarang"; enabled: lanjut.tujuan.length > 0; onClicked: { lanjut.yakin = false; Store.call("clip.post", lanjut.sendiri ? {id: root.k.id, accounts: lanjut.sendiri} : {id: root.k.id}); lanjut.sendiri = null } }
+                    Btn { visible: lanjut.yakin; text: "Batal"; onClicked: lanjut.yakin = false }
+                    Btn { visible: root.terkunci; text: "Lihat statusnya"; ikon: "kirim"; onClicked: Store.page = "Publikasi" }
+                    Btn { visible: !root.hapus && !lanjut.yakin && !!root.k; danger: true; ikon: "hapus"; text: "Hapus video"; enabled: !Store.job; tip: Store.job ? "Tunggu pekerjaan yang berjalan selesai" : ""; onClicked: root.hapus = true }
+                    Btn { flat2: true; leftPadding: 18; text: lanjut.lain ? "Tutup lainnya" : "Lainnya…"; onClicked: lanjut.lain = !lanjut.lain }
                 }
-                Txt { visible: lanjut.yakin; font.pixelSize: 14; Layout.fillWidth: true; text: { const peta = (Store.sendiri ? Store.settings.accounts : Store.settings.openpost_accounts) || {}
-                    const l = Store.settings.platforms.filter(p => peta[p] && (!root.landscape || p === "youtube")).map(p => { const a = Store.akunMedsos.find(a => a.id === peta[p]); return Theme.nama(p) + (a ? " (" + a.account_username + ")" : "") })
-                    return l.length ? "Klip ini dikirim ke " + l.join(", ") + "." : "Belum ada akun tujuan. Pilih dulu di Pengaturan." } }
-                Btn { flat2: true; leftPadding: 0; text: lanjut.lain ? "Tutup lainnya" : "Lainnya…"; onClicked: lanjut.lain = !lanjut.lain }
+                Txt { visible: lanjut.yakin; font.pixelSize: 14; Layout.fillWidth: true
+                    text: !lanjut.tujuan.length ? lanjut.akun.length ? "Pilih minimal satu akun." : "Belum ada akun tujuan. Sambungkan dulu di Pengaturan." : lanjut.digilir ? "Akunnya digilir otomatis. Mau tentukan sendiri? Pencet akunnya." : "Dikirim ke " + lanjut.akun.filter(a => lanjut.tujuan.includes(a.id)).map(a => Theme.nama(a.platform) + " (" + a.account_username + ")").join(", ") + "." }
+                GrupAlir { visible: lanjut.yakin && Store.sendiri && lanjut.akun.length > 1; Layout.fillWidth: true
+                    Repeater { model: lanjut.akun
+                        delegate: Btn { required property var modelData; on: !lanjut.digilir && lanjut.tujuan.includes(modelData.id); ikon: on ? "cek" : "tambah"; text: modelData.account_username; tip: Theme.nama(modelData.platform)
+                            onClicked: { const l = lanjut.digilir ? [] : lanjut.tujuan.filter(i => i !== modelData.id); if (!on) l.push(modelData.id); lanjut.sendiri = l } } } }
+                Flow { visible: root.hapus; spacing: 8; Layout.fillWidth: true
+                    Btn { primary: true; danger: true; ikon: "hapus"; text: "Ya, hapus selamanya"; onClicked: { root.hapus = false; const i = root.k.id; if (Store.call("clip.delete", {id: i}) !== undefined) root.ukur() } }
+                    Btn { text: "Batal"; onClicked: root.hapus = false } }
+                Txt { visible: root.hapus; dim: true; font.pixelSize: 13; Layout.fillWidth: true; text: "Video dan bahan editnya dihapus dari komputer ini dan tidak bisa dikembalikan. Yang sudah tayang di medsos tetap ada." }
                 Row { visible: lanjut.lain; spacing: 8
                     Btn { text: "Atur akun dan waktunya"; ikon: "pena"; visible: !!root.k && !!root.k.output_path && root.k.kind !== "manual"; onClicked: Store.tulis({text: [root.k.title, root.k.description, root.k.hashtags].filter(x => x).join("\n\n"), title: root.k.title, files: [root.k.output_path]}) }
-                    Btn { text: "Buka folder"; visible: !!root.k && !!root.k.output_path; onClicked: Qt.openUrlExternally(Theme.url(root.k.output_path.replace(/[\/\\][^\/\\]*$/, ""))) }
+                    Btn { text: "Buka folder"; visible: !!root.k && !!root.k.output_path; onClicked: Store.ask("link.open", {target: root.k.output_path.replace(/[\/\\][^\/\\]*$/, "")}) }
                 }
             }
             Kartu {

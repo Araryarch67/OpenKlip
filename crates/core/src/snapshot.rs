@@ -84,23 +84,27 @@ pub fn build(db: &Db, s: &Settings) -> Result<Value> {
          FROM publications WHERE clip_id IN (SELECT id FROM clips WHERE status<>'imported' ORDER BY id DESC LIMIT 120)",
         [],
     )?;
+    let names = db.accounts()?;
     for p in &mut pubs {
         label(p, |c| PublicationStatus::parse(c).map(|x| x.label()));
         p["platform_label"] = json!(platform_label(p["platform"].as_str().unwrap_or("")));
+        p["account_name"] = json!(names.iter().find(|a| p["account"] == a.id.as_str()).map(|a| &a.name));
     }
     let mut clips = rows(
         db,
-        "SELECT id,kind,source_id,channel_id,status,output_path,duration_s,title,description,hashtags,error,created_at,seo_json,
+        "SELECT id,kind,gone,automation,source_id,channel_id,status,output_path,duration_s,title,description,hashtags,error,created_at,seo_json,
            doc_json IS NOT NULL AS editable,
            (kind='long' OR json_extract(plan_json,'$.kind')='video' OR COALESCE(json_extract(doc_json,'$.w')>json_extract(doc_json,'$.h'),0) OR COALESCE(duration_s,0)>180.5) IS TRUE AS regular,
            json_extract(plan_json,'$.segments') AS segments_json, json_extract(plan_json,'$.hook') AS hook,
            (SELECT message FROM clip_events e WHERE e.clip_id=clips.id ORDER BY e.id DESC LIMIT 1) AS note
-         FROM clips WHERE status<>'imported' AND (kind<>'post' OR id IN (SELECT clip_id FROM publications)) ORDER BY id DESC LIMIT 120",
+         FROM clips WHERE status<>'imported' AND ((kind<>'post' AND gone=0) OR id IN (SELECT clip_id FROM publications)) ORDER BY id DESC LIMIT 120",
         [],
     )?;
+    let revisions = rows(db, "SELECT id,clip_id,at,by,status,note,reply FROM revisions ORDER BY id DESC LIMIT 200", [])?;
     for c in &mut clips {
         label(c, |x| ClipStatus::parse(x).map(|x| x.label()));
         let id = c["id"].clone();
+        c["revisions"] = revisions.iter().filter(|r| r["clip_id"] == id).cloned().collect();
         c["publications"] = pubs.iter().filter(|p| p["clip_id"] == id).cloned().map(|mut p| {
             if c["regular"] == 1 && p["platform"] == "youtube" {
                 p["platform_label"] = json!("YouTube");
@@ -108,7 +112,7 @@ pub fn build(db: &Db, s: &Settings) -> Result<Value> {
             p
         }).collect();
     }
-    let (posts, clips): (Vec<Value>, Vec<Value>) = clips.into_iter().partition(|c| c["kind"] == "post");
+    let (posts, clips): (Vec<Value>, Vec<Value>) = clips.into_iter().partition(|c| c["kind"] == "post" || c["gone"] == 1);
     let animations = rows(db, "SELECT id,idea,style,scenes,status,script_json,clip_id,error,created_at FROM animations ORDER BY id DESC LIMIT 20", [])?;
     let designs = rows(db, "SELECT id,title,thumb,template,updated_at FROM designs ORDER BY updated_at DESC LIMIT 60", [])?;
     let channels = rows(
@@ -143,7 +147,8 @@ pub fn catalog() -> Value {
     let three = |l: &[(&str, &str, &str)]| -> Value { l.iter().map(|x| json!({"id":x.0,"name":x.1})).collect() };
     json!({
         "fonts": crate::paths::data_dir().join("fonts"), "icon": crate::paths::data_dir().join("openklip.png"),
-        "looks": three(fx::LOOKS), "effects": three(fx::EFFECTS), "motions": two(fx::MOTIONS), "eqs": three(fx::EQS),
+        "looks": three(fx::LOOKS), "effects": three(fx::EFFECTS), "motions": two(fx::MOTIONS), "eqs": three(fx::EQS), "characters": three(crate::sound::CHARACTERS), "bands": crate::sound::BANDS,
+        "louds": crate::sound::LOUDS.iter().map(|x| json!({"id":x.0,"name":x.1})).collect::<Vec<_>>(),
         "transitions": two(fx::TRANSITIONS), "photo_looks": two(photo::LOOKS),
         "shapes": fx::SHAPES.iter().map(|x| json!({"id":x.0,"name":x.1,"aspect":x.2})).collect::<Vec<_>>(),
         "fx": fx::Fx::default(), "audio_fx": fx::AudioFx::default(), "adjust": photo::Adjust::default(),

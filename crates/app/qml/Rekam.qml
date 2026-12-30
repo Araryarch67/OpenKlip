@@ -14,7 +14,7 @@ ColumnLayout {
     signal berhenti()
     spacing: 10
     onAktifChanged: if (!aktif && jalan) rec.stop()
-    Row { spacing: 6
+    Grup {
         Repeater { model: [["suara", "Suara"], ["kamera", "Kamera"], ["layar", "Layar"]]; delegate: Btn { required property var modelData; text: modelData[1]; on: root.mode === modelData[0]; enabled: !root.jalan; onClicked: root.mode = modelData[0] } } }
     MediaDevices { id: alat }
     Pilih { Layout.fillWidth: true; visible: alat.audioInputs.length > 1; value: 0; id: mikrofon; opsi: alat.audioInputs.map((d, i) => ({id: i, name: d.description})); onDipilih: i => value = i }

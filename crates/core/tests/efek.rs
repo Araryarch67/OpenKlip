@@ -32,7 +32,6 @@ async fn every_effect_bakes_to_exact_length() {
     for l in fx::LOOKS { all.push((format!("look-{}", l.0), Fx { look: l.0.into(), ..Default::default() })) }
     for l in fx::EFFECTS { all.push((format!("efek-{}", l.0), Fx { effect: l.0.into(), ..Default::default() })) }
     for l in fx::MOTIONS { all.push((format!("gerak-{}", l.0), Fx { motion: l.0.into(), ..Default::default() })) }
-    for l in fx::EQS { all.push((format!("eq-{}", l.0), Fx { eq: l.0.into(), ..Default::default() })) }
     let cube = d.path().join("w.cube");
     std::fs::write(&cube, "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n").unwrap();
     all.push(("mundur-cepat".into(), Fx { reverse: true, speed: 2.0, fade_in: 0.3, fade_out: 0.3, ..Default::default() }));
@@ -409,4 +408,94 @@ async fn blend_modes_match_their_formula_and_gifs_loop() {
         assert_eq!(p[0] > p[1], red, "t={t} {p:?}");
     }
     assert!(pixel(&out, 3.8, 120, 120).iter().all(|c| *c < 30));
+}
+
+/// Kerasnya (dB) tiap kanal di satu rentang waktu.
+fn loud(p: &Path, from: f64, dur: f64, extra: &str) -> (f64, f64) {
+    let one = |c: usize| {
+        let o = Command::new("ffmpeg").args(["-hide_banner", "-ss", &from.to_string(), "-t", &dur.to_string(), "-i"]).arg(p)
+            .args(["-vn", "-af", &format!("pan=mono|c0=c{c}{extra},volumedetect"), "-f", "null", "-"]).output().unwrap();
+        let t = String::from_utf8_lossy(&o.stderr).into_owned();
+        t.split("mean_volume: ").nth(1).unwrap_or_else(|| panic!("{t}")).split(' ').next().unwrap().parse().unwrap()
+    };
+    (one(0), one(1))
+}
+
+fn sounds() -> Vec<(String, openklip_core::sound::Sound)> {
+    use openklip_core::sound::{CHARACTERS, Sound};
+    let d = Sound::default;
+    let mut l: Vec<(String, Sound)> = CHARACTERS.iter().map(|c| (format!("suara-{}", c.0), Sound { character: c.0.into(), ..d() })).collect();
+    for (n, s) in [
+        ("pan", Sound { pan: 1.0, ..d() }), ("eq", Sound { bands: [6.0, -6.0, 3.0, -3.0, 6.0, -12.0], ..d() }), ("gate", Sound { gate: 0.5, ..d() }), ("comp", Sound { comp: 1.0, ..d() }),
+        ("deess", Sound { deess: 0.8, ..d() }), ("dereverb", Sound { dereverb: 1.0, ..d() }), ("reverb", Sound { reverb: 1.0, ..d() }), ("delay", Sound { delay: 1.0, ..d() }),
+        ("limiter", Sound { limiter: true, ..d() }), ("naik", Sound { pitch: 12.0, ..d() }), ("turun", Sound { pitch: -12.0, ..d() }), ("lufs", Sound { lufs: -16.0, ..d() }),
+        ("vokal", Sound { stem: "vokal".into(), ..d() }), ("musik", Sound { stem: "musik".into(), ..d() }), ("kurva", Sound { curve: vec![[-1.0, 0.0], [1.0, -30.0], [2.0, 0.0]], ..d() }),
+    ] {
+        l.push((n.into(), s));
+    }
+    l
+}
+
+#[tokio::test]
+async fn every_sound_effect_mixes_to_exact_length() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, src) = setup(d.path());
+    let eqs = fx::EQS.iter().map(|e| (format!("eq-{}", e.0), AudioFx { eq: e.0.into(), denoise: true, voice: true, ..Default::default() }));
+    for (name, x) in sounds().into_iter().map(|(n, x)| (n, AudioFx { sound: x, ..Default::default() })).chain(eqs) {
+        let mut doc = Doc { loudness: "asli".into(), ..Default::default() };
+        doc.audio.push(AudioItem { id: 1, inp: 1.0, fx: x.checked().unwrap(), ..AudioItem::new(src.clone(), 0.0, 3.0) });
+        let p = openklip_core::sound::mix(&s, &doc).await.unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        let t = render::audio_duration(&s, &p).await.unwrap();
+        assert!((t - 3.0).abs() < 0.01, "{name}: {t}");
+        // Sinusnya mono, jadi memang tidak ada isi samping untuk "musik"; gema juga tidak boleh membuatnya diam.
+        if name != "musik" {
+            assert!(loud(&p, 0.2, 2.6, "").1 > -50.0, "{name} diam");
+        }
+        keep(&p, &format!("audio-{name}.flac"));
+    }
+}
+
+#[tokio::test]
+async fn mix_follows_pan_pitch_volume_tracks_and_speed() {
+    use openklip_core::sound::{self, Sound};
+    let d = tempfile::tempdir().unwrap();
+    let (s, src) = setup(d.path());
+    let base = |x: Sound| {
+        let mut doc = Doc { loudness: "asli".into(), ..Default::default() };
+        doc.audio.push(AudioItem { id: 1, fx: AudioFx { sound: x, ..Default::default() }, ..AudioItem::new(src.clone(), 0.0, 4.0) });
+        doc
+    };
+    let plain = sound::mix(&s, &base(Sound::default())).await.unwrap();
+    let p0 = loud(&plain, 0.5, 3.0, "");
+    let right = sound::mix(&s, &base(Sound { pan: 1.0, ..Default::default() })).await.unwrap();
+    let (l, r) = loud(&right, 0.5, 3.0, "");
+    assert!(l < -80.0 && (r - p0.1).abs() < 1.0, "pan {l} {r}");
+    let c = sound::mix(&s, &base(Sound { curve: vec![[1.0, 0.0], [2.0, -20.0]], ..Default::default() })).await.unwrap();
+    let (a, b) = (loud(&c, 0.2, 0.6, "").0, loud(&c, 2.5, 1.0, "").0);
+    assert!((a - b - 20.0).abs() < 1.0, "kurva {a} {b}");
+    // Satu oktaf naik: nadanya pindah dari 300 Hz ke 600 Hz.
+    let up = sound::mix(&s, &base(Sound { pitch: 12.0, ..Default::default() })).await.unwrap();
+    let (low, high) = (loud(&up, 0.5, 3.0, ",bandpass=f=300:w=40").0, loud(&up, 0.5, 3.0, ",bandpass=f=600:w=40").0);
+    assert!(high > low + 10.0, "nada {low} {high}");
+    let mut t = base(Sound::default());
+    t.tracks.audio.gain_db = -12.0;
+    let q = sound::mix(&s, &t).await.unwrap();
+    assert!((p0.0 - loud(&q, 0.5, 3.0, "").0 - 12.0).abs() < 0.5);
+    t.push_video(VideoItem { muted: true, ..VideoItem::new(src.clone(), 4.0, 12.0, Look::Cover, true) });
+    t.tracks.audio.mute = true;
+    assert!(loud(&sound::mix(&s, &t).await.unwrap(), 0.5, 3.0, "").0 < -80.0);
+    // Klip video cepat, mundur, dan ramp tetap tepat panjangnya.
+    let mut v = Doc::default();
+    for f in [Fx { speed: 2.0, ..Default::default() }, Fx { reverse: true, ..Default::default() }, Fx { ramp: vec![[0.0, 1.0], [1.0, 3.0]], speed: 2.0, ..Default::default() }] {
+        v.push_video(VideoItem { inp: 1.0, fx: f, transition: Some(Transition { kind: "fade".into(), dur: 0.5 }), ..VideoItem::new(src.clone(), 2.0, 12.0, Look::Cover, true) });
+    }
+    let m = sound::mix(&s, &v).await.unwrap();
+    assert!((render::audio_duration(&s, &m).await.unwrap() - 6.0).abs() < 0.01);
+    for at in [0.3, 1.9, 2.5, 3.9, 5.0] {
+        assert!(loud(&m, at, 0.2, "").0 > -40.0, "hilang di {at}");
+    }
+    // Hasil ekspor berisi campuran yang sama dengan pratinjau.
+    let out = d.path().join("x.mp4");
+    render::render_doc(&s, &v, None, &out, &d.path().join("r")).await.unwrap();
+    assert!((loud(&out, 1.0, 4.0, "").0 - loud(&m, 1.0, 4.0, "").0).abs() < 0.7);
 }

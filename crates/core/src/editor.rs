@@ -310,6 +310,9 @@ pub struct Doc {
     pub next_id: u32,
     #[serde(skip_serializing_if = "Tracks::is_default")]
     pub tracks: Tracks,
+    /// Kerasnya hasil akhir, lihat `sound::LOUDS`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub loudness: String,
     /// Garis bantu di pratinjau; tidak ikut dirender.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<Guide>,
@@ -323,6 +326,8 @@ pub struct Track {
     pub hide: bool,
     pub mute: bool,
     pub solo: bool,
+    /// Mixer: ditambahkan ke volume semua klip di track ini.
+    pub gain_db: f64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -386,7 +391,7 @@ fn none(g: &u32) -> bool {
 
 impl Default for Doc {
     fn default() -> Self {
-        Doc { video: vec![], overlay: vec![], audio: vec![], text: vec![], markers: vec![], w: 1080, h: 1920, next_id: 0, tracks: Tracks::default(), guides: vec![] }
+        Doc { video: vec![], overlay: vec![], audio: vec![], text: vec![], markers: vec![], w: 1080, h: 1920, next_id: 0, loudness: String::new(), tracks: Tracks::default(), guides: vec![] }
     }
 }
 
@@ -551,6 +556,7 @@ impl Doc {
             b.push_in = false;
             b.fx.fade_in = 0.0;
             motion::shift(&mut b.keys, -off);
+            b.fx.sound.shift(-off);
         }, |a, rest| {
             // Klip mundur memutar akhir sumber lebih dulu.
             let whole = a.fx.clone();
@@ -572,6 +578,7 @@ impl Doc {
         split!(audio, |b, off| {
             b.inp += off;
             b.fx.fade_in = 0.0;
+            b.fx.sound.shift(-off);
         }, |a, _r| a.fx.fade_out = 0.0);
         split!(text, |b, _off| { b.pop = false; b.style.times.clear() }, |_a, _r| ());
         bail!("klip tidak ditemukan")
@@ -615,6 +622,7 @@ impl Doc {
                 }
                 v.dur = e - n;
                 motion::shift(&mut v.keys, s - n);
+                v.fx.sound.shift(s - n);
                 (s, n)
             } else {
                 let n = t.clamp(s + MIN_LEN, e + tail);
@@ -637,6 +645,7 @@ impl Doc {
             if left {
                 let n = t.clamp((x.start - x.inp).max(0.0), e - MIN_LEN);
                 x.inp += n - x.start;
+                x.fx.sound.shift(x.start - n);
                 x.start = n;
                 x.dur = e - n;
             } else {
@@ -774,7 +783,7 @@ impl Doc {
 
     /// Fitur yang tidak punya padanan di jalur FilmCraft kita.
     pub fn needs_ffmpeg(&self) -> bool {
-        !self.tracks.is_default() || !self.overlay.is_empty() || self.video.iter().any(|v| v.look == Look::Stacked || motion::moves(v)) || self.text.iter().any(|t| !t.style.plain()) || self.audio.iter().any(|a| a.duck)
+        !self.tracks.is_default() || !self.overlay.is_empty() || self.video.iter().any(|v| v.look == Look::Stacked || motion::moves(v)) || self.text.iter().any(|t| !t.style.plain()) || self.audio.iter().any(|a| a.duck || !a.fx.is_default()) || !self.loudness.is_empty() || self.video.iter().any(|v| v.fx.picture() != v.fx)
     }
 
     /// Ubah properti yang boleh diedit pengguna.
@@ -799,8 +808,9 @@ impl Doc {
             }
             if let Some(x) = p.get("fx") {
                 let n: Fx = patch(&v.fx, x)?;
-                let n = n.checked()?;
+                let mut n = n.checked()?;
                 if n.speed != v.fx.speed {
+                    n.sound.curve.iter_mut().for_each(|k| k[0] *= v.fx.speed / n.speed);
                     v.keys.iter_mut().for_each(|k| k.t *= v.fx.speed / n.speed);
                     let (old, dur) = (v.dur, snap(v.span() / n.speed).max(MIN_LEN));
                     v.dur = dur;

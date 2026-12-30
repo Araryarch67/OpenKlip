@@ -40,7 +40,7 @@ Laman {
             Btn { text: "Buat naskah"; primary: true; ikon: "kilau"; enabled: root.ai && ide.text.trim().length > 4; onClicked: { const r = Store.call("anim.create", {idea: ide.text, style: gaya.value, scenes: jml.value}); if (r) { root.buka(r.id); ide.text = "" } } }
             Btn { text: "Tulis naskah sendiri"; onClicked: { const r = Store.call("anim.blank", {idea: ide.text, style: gaya.value}); if (r) root.buka(r.id) } }
         }
-        Txt { visible: !root.ai; dim: true; font.pixelSize: 13; Layout.fillWidth: true; text: "Naskah otomatis memakai Claude Code atau Codex di komputermu. Tanpa itu kamu tetap bisa menulis sendiri." }
+        Txt { visible: !root.ai; dim: true; font.pixelSize: 13; Layout.fillWidth: true; text: "Naskah otomatis memakai Claude Code, Codex, atau Antigravity CLI di komputermu. Tanpa itu kamu tetap bisa menulis sendiri." }
     }
     Kartu {
         visible: !root.a && Store.animations.length > 0

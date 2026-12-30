@@ -32,6 +32,66 @@ pub fn regular(m: &MediaInfo) -> bool {
     m.duration > 180.5 || m.width > m.height
 }
 
+/// Di bawah ini videonya dijadikan Shorts; YouTube sendiri hanya menerima Shorts sampai 3 menit, jadi yang lebih panjang dipecah.
+pub const SHORT_UNDER: f64 = 600.0;
+
+/// Jumlah Shorts dari video ini; 0 = biarkan apa adanya.
+fn parts(m: &MediaInfo) -> usize {
+    if !regular(m) || m.duration >= SHORT_UNDER || m.duration < 3.0 { 0 } else { (m.duration / if m.duration > 180.5 { 175.0 } else { 181.0 }).ceil() as usize }
+}
+
+/// Titik potong di dekat pembagian rata, digeser ke jeda bicara terdekat selama tiap bagian tetap di bawah 3 menit.
+fn cuts(total: f64, n: usize, quiet: &[(f64, f64)]) -> Vec<f64> {
+    let mut out = vec![0.0];
+    for i in 1..n {
+        let from = out[i - 1];
+        let left = (n - i) as f64;
+        let even = from + (total - from) / (left + 1.0);
+        let (lo, hi) = ((total - left * 179.0).max(from + 1.0), from + 179.0);
+        let near = quiet.iter().map(|(a, b)| (a + b) / 2.0).filter(|t| *t >= lo && *t <= hi && (t - even).abs() <= 25.0).min_by(|a, b| (a - even).abs().total_cmp(&(b - even).abs()));
+        out.push(near.unwrap_or(even.clamp(lo, hi)));
+    }
+    out.push(total);
+    out
+}
+
+/// Jadikan video di bawah 10 menit sebagai Shorts: dibuat tegak dengan latar buram, dan dipecah bila lewat 3 menit.
+pub async fn shorts(s: &Settings, path: &Path) -> Result<Vec<PathBuf>> {
+    let m = probe(s, path).await.context("videonya tidak bisa dibaca")?;
+    let n = parts(&m);
+    if n == 0 {
+        return Ok(vec![path.into()]);
+    }
+    let dir = s.output_dir.join("shorts");
+    std::fs::create_dir_all(&dir)?;
+    let quiet = if n > 1 && m.audio_codec.is_some() { crate::fx::silences(s, &path.to_string_lossy(), 0.0, m.duration, 0.35).await.unwrap_or_default() } else { vec![] };
+    let at = cuts(m.duration, n, &quiet);
+    // Nama ikut isi berkasnya, jadi video yang diganti tidak memakai hasil lama.
+    let key = crate::fx::cache(s, &"shorts", &path.to_string_lossy(), "mp4")?;
+    let key = key.file_stem().map(|x| x.to_string_lossy()[..8].to_string()).unwrap_or_default();
+    let stem: String = path.file_stem().map(|x| x.to_string_lossy().chars().take(60).collect()).unwrap_or_default();
+    let vf = if m.width > m.height {
+        "split[a][b];[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,gblur=sigma=12,eq=brightness=-0.12,scale=1080:1920,setsar=1[c];[b]scale=1080:-2,setsar=1[d];[c][d]overlay=(W-w)/2:(H-h)/2,format=yuv420p"
+    } else {
+        "scale=w='min(1080,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,format=yuv420p"
+    };
+    let mut out = vec![];
+    for (i, w) in at.windows(2).enumerate() {
+        let file = std::path::absolute(dir.join(format!("{stem}-{key}-{}.mp4", i + 1)))?;
+        if !file.exists() {
+            let part = file.with_extension("sebagian.mp4");
+            let mut c = proc::cmd(&s.ffmpeg_path);
+            c.args(["-v", "error", "-y", "-threads", "2", "-ss", &format!("{:.3}", w[0]), "-t", &format!("{:.3}", w[1] - w[0]), "-i"]).arg(path)
+                .args(["-filter_complex", &format!("[0:v:0]{}{vf}[v]", if m.fps > 60.5 { "fps=60," } else { "" }), "-map", "[v]", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-threads", "4"])
+                .args(["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart"]).arg(&part);
+            proc::run(c, Duration::from_secs(3600), "FFmpeg membuat Shorts").await?;
+            std::fs::rename(&part, &file)?;
+        }
+        out.push(file);
+    }
+    Ok(out)
+}
+
 /// Apa yang harus dirapikan supaya Facebook dan Instagram menerimanya; YouTube menerima hampir semua format.
 fn untidy(platform: &str, m: &MediaInfo, path: &Path, size: u64) -> bool {
     platform != "youtube"
@@ -52,7 +112,7 @@ pub async fn check(s: &Settings, path: &Path) -> Result<Value> {
     let problems: serde_json::Map<String, Value> = PLATFORMS.iter().filter_map(|p| Some((p.to_string(), json!(problem(p, &m)?)))).collect();
     let name = path.file_stem().map(|n| n.to_string_lossy().replace(['_', '-', '.'], " ")).unwrap_or_default();
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    Ok(json!({"path":path,"size":size,"duration":m.duration,"width":m.width,"height":m.height,"regular":regular(&m),"problems":problems,
+    Ok(json!({"path":path,"size":size,"duration":m.duration,"width":m.width,"height":m.height,"regular":regular(&m),"parts":parts(&m),"problems":problems,
         "tidy":PLATFORMS.iter().any(|p| untidy(p, &m, path, size)),"title":name.chars().take(100).collect::<String>()}))
 }
 
@@ -121,6 +181,36 @@ mod tests {
         assert!(problem("facebook", &m).unwrap().contains("2:00") && problem("instagram", &m).is_none() && problem("youtube", &m).is_none());
         assert!(problem("instagram", &info(2.0, 1, 1, "h264")).is_some() && problem("instagram", &info(1000.0, 1, 1, "h264")).is_some());
         assert!(!regular(&m) && regular(&info(60.0, 1920, 1080, "h264")) && regular(&info(200.0, 1080, 1920, "h264")));
+    }
+
+    #[test]
+    fn short_videos_become_shorts() {
+        let p = |d, w, h| parts(&info(d, w, h, "h264"));
+        assert_eq!((p(60.0, 1080, 1920), p(60.0, 1920, 1080), p(200.0, 1080, 1920), p(599.0, 1920, 1080), p(600.0, 1920, 1080)), (0, 1, 2, 4, 0));
+        for (d, q) in [(599.0, vec![]), (400.0, vec![(130.0, 131.0), (262.0, 263.0)]), (539.0, vec![(150.0, 151.0), (200.0, 201.0)])] {
+            let c = cuts(d, p(d, 1920, 1080), &q);
+            assert!(c.windows(2).all(|w| w[1] - w[0] > 1.0 && w[1] - w[0] < 180.0) && c[c.len() - 1] == d, "{c:?}");
+        }
+        assert_eq!(cuts(400.0, 3, &[(130.0, 131.0), (262.0, 263.0)])[1], 130.5);
+    }
+
+    #[tokio::test]
+    async fn splits_a_wide_video_into_vertical_parts() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Settings { work_dir: d.path().join("kerja"), output_dir: d.path().join("hasil"), ..Default::default() };
+        let src = d.path().join("lebar.mp4");
+        let mut c = proc::cmd(&s.ffmpeg_path);
+        c.args(["-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:r=5:d=200", "-f", "lavfi", "-i", "sine=d=200", "-shortest", "-c:v", "libx264", "-preset", "ultrafast"]).arg(&src);
+        proc::run(c, Duration::from_secs(120), "bahan uji").await.unwrap();
+        let l = shorts(&s, &src).await.unwrap();
+        assert_eq!(l.len(), 2);
+        let mut sum = 0.0;
+        for f in &l {
+            let m = probe(&s, f).await.unwrap();
+            assert!((m.width, m.height) == (1080, 1920) && !regular(&m) && m.audio_codec.is_some());
+            sum += m.duration;
+        }
+        assert!((sum - 200.0).abs() < 0.6, "{sum}");
     }
 
     #[test]

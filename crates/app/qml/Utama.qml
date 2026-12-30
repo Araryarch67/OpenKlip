@@ -10,7 +10,7 @@ ColumnLayout {
     property string kurang
     signal clicked()
     spacing: 10
-    Denyut { id: b; enabled: !root.kurang; font.pixelSize: 18; topPadding: 16; bottomPadding: 16; leftPadding: 30; rightPadding: 30; Layout.fillWidth: true; onClicked: root.clicked() }
+    Denyut { id: b; enabled: !root.kurang; Layout.fillWidth: true; onClicked: root.clicked() }
     RowLayout {
         visible: !!root.kurang; spacing: 8; Layout.fillWidth: true
         Ikon { name: "kurang"; size: 16; color: Theme.warn }

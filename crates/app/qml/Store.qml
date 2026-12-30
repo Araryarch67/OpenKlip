@@ -31,6 +31,10 @@ Item {
     property int kabarAkhir: -1
     signal adaKabar(var k)
     property bool paused: false
+    // Nama channel yang sedang diriset selama jeda.
+    property var learning: null
+    property var kataRiset: []
+    function muatRiset(jadi) { ask("learn.get", {}, r => { kataRiset = [].concat.apply([], r.channels.map(c => c.keywords.slice(0, 2))).slice(0, 8); if (jadi) jadi(r) }) }
     property var next_run: null
     property var job: null
     property var openpost: ({connected: false, login: "off", accounts: [], workspaces: []})
@@ -51,6 +55,10 @@ Item {
     property bool gantiKunci: false
     property var draft: null
     property var toast: null
+    property var jendela: null
+    // Pemilih berkas sistem pernah gagal muncul, jadi tidak dicoba lagi sampai aplikasi dibuka ulang.
+    property bool pilihSendiri: false
+    property string folderAkhir
     property int lastNotice: -1
     property var cache: ({})
     property var waiting: ({})
@@ -106,6 +114,14 @@ Item {
     }
     TextEdit { id: papanKlip; visible: false }
     function papan() { papanKlip.text = ""; papanKlip.paste(); const t = papanKlip.text.trim(); if (!t) gagal("Belum ada yang disalin. Salin dulu alamat videonya di YouTube."); return t }
+    function salin(t) { papanKlip.text = t; papanKlip.selectAll(); papanKlip.copy(); papanKlip.deselect() }
+    // Buka alamat di browser. Kalau tidak bisa, alamatnya sudah tersalin dan tinggal ditempel.
+    function web(u) {
+        toast = {kind: "ok", text: "Membuka browser…"}
+        ask("link.open", {target: u}, () => { toast = {kind: "ok", text: "Halaman dibuka di browser. Belum kelihatan? Cek jendela browser-mu."} },
+            () => { salin(u); toast = {kind: "error", text: "Browser tidak bisa dibuka otomatis. Alamatnya sudah disalin: buka browser-mu, lalu tempel di kolom alamat."} })
+    }
+    function salinAlamat(u) { salin(u); toast = {kind: "ok", text: "Alamat disalin. Buka browser-mu, lalu tempel di kolom alamat."} }
     function kunci() { return "ok-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10) }
     function simpan(patch) { return call("settings.save", patch) !== undefined }
     function buka(p, tab) { if (tab) settingTab = tab; page = p }

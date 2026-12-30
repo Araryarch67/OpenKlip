@@ -308,7 +308,7 @@ impl Hub {
         if google {
             redirect = format!("http://127.0.0.1:{port}");
             url = format!(
-                "{}/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&state={state}&code_challenge={}&code_challenge_method=S256&access_type=offline&prompt=consent",
+                "{}/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&state={state}&code_challenge={}&code_challenge_method=S256&access_type=offline&prompt=consent%20select_account",
                 self.hosts.google_auth, enc(&app.id), enc(&redirect), enc(GOOGLE_SCOPES), b64url(&Sha256::digest(verifier.as_bytes()))
             );
         } else {
@@ -659,6 +659,11 @@ impl Poster<'_> {
             let l: Vec<&PublicationRow> = due.iter().filter(|p| p.platform == pf).collect();
             async move {
                 for p in l {
+                    match crate::pace::held(&self.db.lock().unwrap(), self.settings, p) {
+                        Ok(true) => continue,
+                        Ok(false) => {}
+                        Err(e) => tracing::error!("jatah posting {}: {e:#}", p.id),
+                    }
                     if let Err(e) = self.step(p).await {
                         tracing::error!("publikasi {}: {e:#}", p.id);
                     }

@@ -19,7 +19,7 @@ Laman {
     readonly property bool youtube: pilih.some(a => a.platform === "youtube")
     readonly property bool lengkap: daftar.length > 0 && daftar.every(v => v.title.trim() !== "")
     // Alasan pertama kenapa salah satu video tidak cocok dengan akun yang dipilih.
-    readonly property string bentrok: { for (const v of daftar) for (const a of pilih) if (v.problems[a.platform]) return v.problems[a.platform] + ". Lepas akun itu atau pendekkan videonya."; return "" }
+    readonly property string bentrok: { for (const v of daftar) for (const a of pilih) if (!(v.shorts && a.platform === "instagram")) if (v.problems[a.platform]) return v.problems[a.platform] + ". Lepas akun itu atau pendekkan videonya."; return "" }
     readonly property var terakhir: Store.posts.filter(p => p.publications.length).slice(0, 4)
     // Akun yang tersambung langsung menyala, supaya tinggal pencet.
     function akunAwal() { const x = {}; for (const a of Store.akunMedsos) if (a.is_active && !a.messaging_only) x[a.id] = akun[a.id] !== false; akun = x }
@@ -30,11 +30,21 @@ Laman {
     function tambah(p) {
         if (!p || daftar.some(v => v.path === p)) return
         cek++
-        Store.ask("upload.check", {path: p}, r => { cek--; daftar = daftar.concat([Object.assign({thumb: ""}, r)]) }, e => { cek--; Store.gagal(e) })
+        Store.ask("upload.check", {path: p}, r => { cek--; daftar = daftar.concat([Object.assign({thumb: "", shorts: r.parts > 0}, r)]) }, e => { cek--; Store.gagal(e) })
     }
     function ubah(i, p) { const l = daftar.slice(); l[i] = Object.assign({}, l[i], p); daftar = l }
     function kirim() {
         sibuk = true
+        const jadi = daftar.find(v => v.shorts && v.parts > 0)
+        if (jadi) {
+            // Diganti dulu dengan bagian Shorts-nya, lalu diunggah seperti video lain.
+            Store.toast = {kind: "ok", text: "Membuat Shorts dari \"" + jadi.title + "\". Ini bisa beberapa menit."}
+            Store.ask("upload.shorts", {path: jadi.path}, l => {
+                const baru = l.map((p, i) => Object.assign({}, jadi, {path: p, parts: 0, shorts: false, regular: false, thumb: "", title: l.length > 1 ? jadi.title.slice(0, 90) + " (" + (i + 1) + "/" + l.length + ")" : jadi.title}))
+                const i = daftar.indexOf(jadi); daftar = i < 0 ? daftar : daftar.slice(0, i).concat(baru, daftar.slice(i + 1)); kirim()
+            }, e => { sibuk = false; Store.gagal(e) })
+            return
+        }
         const antre = daftar.slice(), awal = waktu === "schedule" ? pw.nilai.getTime() : Date.now(), jeda = antre.length > 1 ? sela.value * 60000 : 0
         let n = 0
         const lanjut = () => {
@@ -55,7 +65,7 @@ Laman {
         no: 1; judul: "Pilih videonya"; sudah: root.daftar.length > 0; giliran: !sudah
         Rectangle {
             id: kotak
-            Layout.fillWidth: true; implicitHeight: root.daftar.length ? 84 : 170; radius: 12
+            Layout.fillWidth: true; implicitHeight: root.daftar.length ? 84 : 170; radius: 16
             color: jatuh.containsDrag ? Theme.accentSoft : Theme.bg; border { width: 2; color: jatuh.containsDrag || ha.hovered ? Theme.accent : Theme.faint }
             activeFocusOnTab: true; Accessible.role: Accessible.Button; Accessible.name: "Pilih video"
             Keys.onReturnPressed: fd.open(); Keys.onSpacePressed: fd.open()
@@ -86,10 +96,12 @@ Laman {
                     Btn { ikon: "hapus"; tip: "Lepas video ini"; flat2: true; onClicked: root.daftar = root.daftar.filter((x, i) => i !== vd.index) } }
                 Flow { Layout.fillWidth: true; spacing: 10
                     Txt { dim: true; font.pixelSize: 13; text: Theme.jam(vd.v.duration) + ", " + Math.max(1, Math.round(vd.v.size / 1e6)) + " MB" }
-                    Pill { text: vd.v.regular ? "Masuk ke Video YouTube" : "Masuk ke Shorts dan Reels"; kind: "accent" }
+                    Pill { text: vd.v.regular && !vd.v.shorts ? "Masuk ke Video YouTube" : vd.v.shorts && vd.v.parts > 1 ? "Jadi " + vd.v.parts + " Shorts" : "Masuk ke Shorts dan Reels"; kind: "accent" }
                     Txt { visible: !!vd.v.tidy && root.pilih.some(a => a.platform !== "youtube"); dim: true; font.pixelSize: 13; text: "Formatnya dirapikan otomatis untuk Facebook dan Instagram" }
-                    Btn { visible: root.youtube && !!vd.v.regular; text: vd.v.thumb ? "Ganti thumbnail" : "Pasang thumbnail"; ikon: "gambar"; onClicked: { ft.ke = vd.index; ft.open() } } }
-                Image { visible: !!vd.v.thumb; source: vd.v.thumb ? Theme.url(vd.v.thumb) : ""; asynchronous: true; sourceSize.width: 320; fillMode: Image.PreserveAspectFit; Layout.preferredWidth: 160; Layout.preferredHeight: 90 }
+                    Btn { visible: root.youtube && !!vd.v.regular && !vd.v.shorts; text: vd.v.thumb ? "Ganti thumbnail" : "Pasang thumbnail"; ikon: "gambar"; onClicked: { ft.ke = vd.index; ft.open() } } }
+                Saklar { visible: !!vd.v.parts; Layout.fillWidth: true; checked: !!vd.v.shorts; onDiubah: on => root.ubah(vd.index, {shorts: on})
+                    text: vd.v.parts > 1 ? "Jadikan " + vd.v.parts + " Shorts bersambung. YouTube membatasi Shorts 3 menit, jadi videonya dipecah di jeda bicara" : "Jadikan Shorts. Videonya dibuat tegak dengan latar buram" }
+                Image { visible: !!vd.v.thumb && !vd.v.shorts; source: vd.v.thumb ? Theme.url(vd.v.thumb) : ""; asynchronous: true; sourceSize.width: 320; fillMode: Image.PreserveAspectFit; Layout.preferredWidth: 160; Layout.preferredHeight: 90 }
             }
         }
         Isian { id: isi; visible: root.daftar.length > 0; label: "Keterangan dan hashtag (boleh kosong)"; multi: true; tinggi: 80; placeholder: "Contoh: Momen paling lucu minggu ini #gaming" }
@@ -101,7 +113,7 @@ Laman {
         Flow { Layout.fillWidth: true; spacing: 10
             Repeater {
                 model: Store.akunMedsos.filter(a => !a.messaging_only)
-                delegate: Btn { required property var modelData; enabled: modelData.is_active; on: !!root.akun[modelData.id]; ikon: on ? "cek" : "tambah"; font.pixelSize: 15; padding: 11
+                delegate: Btn { required property var modelData; enabled: modelData.is_active; on: !!root.akun[modelData.id]; ikon: on ? "cek" : "tambah"
                     text: Theme.nama(modelData.platform) + "  " + modelData.account_username + (modelData.is_active ? "" : " (sambungkan ulang)")
                     onClicked: { const x = Object.assign({}, root.akun); x[modelData.id] = !on; root.akun = x } }
             } }
@@ -113,9 +125,9 @@ Laman {
     }
     Langkah {
         no: 4; judul: "Unggah"; giliran: root.lengkap && root.pilih.length > 0 && !root.bentrok
-        Row { spacing: 8
-            Btn { text: "Sekarang"; on: root.waktu === "now"; font.pixelSize: 15; padding: 11; onClicked: root.waktu = "now" }
-            Btn { text: "Nanti, pilih waktunya"; on: root.waktu === "schedule"; font.pixelSize: 15; padding: 11; onClicked: root.waktu = "schedule" } }
+        Grup {
+            Btn { text: "Sekarang"; on: root.waktu === "now"; onClicked: root.waktu = "now" }
+            Btn { text: "Nanti, pilih waktunya"; on: root.waktu === "schedule"; onClicked: root.waktu = "schedule" } }
         PilihWaktu { id: pw; visible: root.waktu === "schedule" }
         RowLayout { visible: root.daftar.length > 1; spacing: 10; Layout.fillWidth: true
             Txt { text: "Jarak antar video"; font.pixelSize: 14 }

@@ -52,7 +52,7 @@ Item {
         }
         Rectangle { width: parent.width; height: 16; color: Qt.darker(root.c, 1.25)
             Txt { x: 6; width: parent.width - 12; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: 11; elide: Text.ElideRight; wrapMode: Text.NoWrap
-                text: root.jenis === "text" ? (root.m.text || "").replace(/\n/g, " ") || "Penghitung" : (root.m.fx && root.m.fx.speed && root.m.fx.speed !== 1 ? root.m.fx.speed + "× " : "") + (root.m.shape ? "Bentuk" : root.jenis === "overlay" && !root.m.video ? "Gambar" : root.m.src ? decodeURIComponent(root.m.src.replace(/%(?![0-9a-fA-F]{2})/g, "%25")).split(/[\/\\]/).pop() : "Layar hitam") } }
+                text: root.jenis === "text" ? (root.m.text || "").replace(/\n/g, " ") || "Penghitung" : (root.m.fx && root.m.fx.speed && root.m.fx.speed !== 1 ? root.m.fx.speed + "× " : "") + (root.m.shape ? "Bentuk" : root.jenis === "overlay" && !root.m.video ? "Gambar" : root.m.src ? Theme.berkas(decodeURIComponent(root.m.src.replace(/%(?![0-9a-fA-F]{2})/g, "%25"))) : "Layar hitam") } }
         Rectangle { anchors.fill: parent; radius: 5; color: "transparent"; border { width: root.dipilih ? 2 : root.serumpun ? 1 : 0; color: Theme.accent } }
         Ikon { visible: !!root.m.group || root.terkunci; name: root.terkunci ? "kunci" : "tautan"; size: 11; color: "white"; anchors { right: parent.right; rightMargin: 5; top: parent.top; topMargin: 2 } }
     }

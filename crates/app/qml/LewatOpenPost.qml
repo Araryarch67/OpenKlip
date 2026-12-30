@@ -15,7 +15,7 @@ ColumnLayout {
             visible: !root.c.connected && root.c.login !== "waiting"
             spacing: 12; Layout.fillWidth: true
             Rectangle {
-                Layout.fillWidth: true; implicitHeight: g.implicitHeight + 28; radius: 10; color: Theme.bg; border.color: Theme.line
+                Layout.fillWidth: true; implicitHeight: g.implicitHeight + 28; radius: Theme.r; color: Theme.bg; border.color: Theme.line
                 ColumnLayout {
                     id: g; x: 14; y: 14; width: parent.width - 28; spacing: 8
                     Txt { text: "Gratis, di komputer ini"; bold: true }
@@ -23,7 +23,7 @@ ColumnLayout {
                     Row {
                         spacing: 8
                         Btn { text: root.c.local === "starting" ? "Menyiapkan…" : "Siapkan OpenPost"; primary: true; enabled: root.docker && root.c.local !== "starting"; onClicked: Store.call("openpost.local") }
-                        Btn { text: "Pasang Docker dulu"; visible: !root.docker; onClicked: { const t = Store.tools.find(t => t.id === "docker"); if (t && t.can_install) Store.call("tools.install", {id: "docker"}); else Qt.openUrlExternally("https://www.docker.com/products/docker-desktop/") } }
+                        Btn { text: "Pasang Docker dulu"; visible: !root.docker; onClicked: { const t = Store.tools.find(t => t.id === "docker"); if (t && t.can_install) Store.call("tools.install", {id: "docker"}); else Store.web("https://www.docker.com/products/docker-desktop/") } }
                     }
                 }
             }
@@ -38,7 +38,7 @@ ColumnLayout {
             Txt { text: root.c.code || ""; font.pixelSize: 30; bold: true; font.letterSpacing: 4 }
             Txt { text: "Pastikan kode di halaman itu sama."; dim: true; font.pixelSize: 13 }
             Row { spacing: 8
-                Btn { text: "Buka halaman masuk"; primary: true; ikon: "tautan"; onClicked: Qt.openUrlExternally(root.c.url) }
+                Btn { text: "Buka halaman masuk"; primary: true; ikon: "tautan"; onClicked: Store.web(root.c.url) }
                 Btn { text: "Batal"; onClicked: Store.call("openpost.cancel") } }
         }
         ColumnLayout {
@@ -63,7 +63,7 @@ ColumnLayout {
                 }
             }
             Row { spacing: 8
-                Btn { text: "Tambah akun medsos"; ikon: "tambah"; onClicked: Qt.openUrlExternally(Store.settings.openpost_url + "/accounts") }
+                Btn { text: "Tambah akun medsos"; ikon: "tambah"; onClicked: Store.web(Store.settings.openpost_url + "/accounts") }
                 Btn { text: "Muat ulang akun"; ikon: "segar"; onClicked: Store.call("openpost.refresh") } }
         }
     }

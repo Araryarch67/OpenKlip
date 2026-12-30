@@ -188,7 +188,7 @@ pub fn parse_script(v: &Value) -> Result<Script> {
 
 /// CLI AI yang dipakai: pilihan pengguna, atau yang pertama ditemukan.
 pub async fn find_ai(settings: &Settings) -> Option<(&'static str, String)> {
-    for (kind, path) in [("claude", &settings.claude_path), ("codex", &settings.codex_path)] {
+    for (kind, path) in [("claude", &settings.claude_path), ("codex", &settings.codex_path), ("antigravity", &settings.antigravity_path)] {
         if settings.ai_tool != "auto" && settings.ai_tool != kind {
             continue;
         }
@@ -201,7 +201,35 @@ pub async fn find_ai(settings: &Settings) -> Option<(&'static str, String)> {
     None
 }
 
-const NO_AI: &str = "AI belum terpasang. Pasang Claude Code atau Codex lalu masuk ke akunmu, atau tulis naskahnya sendiri.";
+pub fn ai_name(kind: &str) -> &'static str {
+    match kind {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        _ => "Antigravity",
+    }
+}
+
+/// Jawaban terstruktur dari keluaran `agy --output-format stream-json`.
+fn agy_answer(out: &str) -> Result<Value> {
+    let last = out.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).rfind(|v| v["event"] == "result" || v["type"] == "result" || !v["structured_output"].is_null() || !v["result"]["structured_output"].is_null())
+        .context("Antigravity tidak memberi jawaban")?;
+    let r = if last["result"].is_object() { &last["result"] } else { &last };
+    if let Some(e) = r["error"].as_str().filter(|e| !e.is_empty()) {
+        bail!("Antigravity: {}", e.chars().take(200).collect::<String>());
+    }
+    match &r["structured_output"] {
+        Value::Null => bail!("jawaban Antigravity tidak sesuai bentuknya"),
+        Value::String(s) => Ok(serde_json::from_str(s)?),
+        v => Ok(v.clone()),
+    }
+}
+
+/// Prompt panjang lewat stdin, bukan argumen, supaya tidak kena batas panjang perintah Windows.
+fn agy_input(text: &str) -> String {
+    format!("{}\n", json!({"event":"user","message":{"content":text}}))
+}
+
+const NO_AI: &str = "AI belum terpasang. Pasang Claude Code, Codex, atau Antigravity CLI lalu masuk ke akunmu, atau tulis naskahnya sendiri.";
 
 /// Tanya CLI AI milik pengguna tanpa alat apa pun; jawabannya JSON sesuai skema.
 pub async fn ask_json(settings: &Settings, work: &Path, schema: &Value, text: &str) -> Result<Value> {
@@ -228,6 +256,12 @@ pub async fn ask_json_images(settings: &Settings, work: &Path, schema: &Value, t
     let (sf, of) = (work.join("schema.json"), work.join("naskah.json"));
     std::fs::write(&sf, schema.to_string())?;
     let _ = std::fs::remove_file(&of);
+    if kind == "antigravity" {
+        // Mode plan: boleh membaca, tidak menulis atau menjalankan apa pun.
+        c.args(["-p", "--mode", "plan", "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json", "--json-schema"]).arg(&sf);
+        let out = proc::run_with_input(c, &agy_input(text), timeout, "Antigravity").await?;
+        return agy_answer(&String::from_utf8_lossy(&out.stdout));
+    }
     c.args(["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--output-schema"]).arg(&sf).arg("-o").arg(&of);
     for i in images {
         c.arg("-i").arg(i);
@@ -264,7 +298,11 @@ Jangan memuat sumber dari internet, jangan mengubah file lain, dan jangan merend
     let before = std::fs::read(dir.join("my-scene.html"))?;
     let mut c = proc::cmd(&path);
     c.current_dir(dir);
-    if kind == "claude" {
+    let mut text = text;
+    if kind == "antigravity" {
+        c.args(["-p", "--mode", "accept-edits", "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json"]);
+        text = agy_input(&text);
+    } else if kind == "claude" {
         c.args(["-p", "--tools", "Read,Edit,Write", "--permission-mode", "acceptEdits", "--strict-mcp-config", "--no-session-persistence", "--setting-sources", ""]);
     } else {
         c.args(["exec", "--sandbox", "workspace-write", "--skip-git-repo-check", "-"]);
@@ -392,6 +430,16 @@ pub async fn build(settings: &Settings, work: &Path, script: &Script, progress: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_antigravity_answers() {
+        let ok = "{\"event\":\"init\"}\n{\"event\":\"result\",\"status\":\"SUCCESS\",\"structured_output\":{\"a\":1}}\n";
+        assert_eq!(agy_answer(ok).unwrap(), json!({"a":1}));
+        assert_eq!(agy_answer("{\"event\":\"result\",\"result\":{\"structured_output\":{\"a\":2}}}").unwrap(), json!({"a":2}));
+        assert!(agy_answer("{\"event\":\"result\",\"status\":\"ERROR\",\"error\":\"authentication required\"}").unwrap_err().to_string().contains("authentication"));
+        assert!(agy_answer("halo").is_err());
+        assert_eq!(agy_input("a\nb").lines().count(), 1);
+    }
 
     #[test]
     fn default_specs_are_objects() {

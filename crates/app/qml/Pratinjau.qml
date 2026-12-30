@@ -10,6 +10,10 @@ Item {
     readonly property var hampa: ({id: -1, src: "", start: -9, dur: 0.01, inp: 0, src_dur: 1, x: 0, y: 0, w: 0.1, aspect: 1, opacity: 0, rotation: 0, gain_db: 0, zoom: 1, look: "", text: "", size: 20, color: "#fff"})
     readonly property real k: Math.min(width / doc.w, height / doc.h)
     clip: true
+    // Suara dicampur mesin yang sama dengan render. Selama campurannya disiapkan, suara mentah tiap klip yang terdengar.
+    readonly property string campuran: { ed.rev; return doc.video.length || doc.audio.length ? Store.coba("editor.mix", {}) || "" : "" }
+    readonly property bool tercampur: campuran !== "" && mx.siap
+    MediaKlip { id: mx; gambar: false; path: root.campuran; mulai: 0; dur: root.ed.durasi; t: root.ed.t; jalan: root.ed.main }
     // Topeng digambar mesin yang sama dengan render, jadi pratinjau dan hasil cocok.
     component Topeng: Item {
         property var item
@@ -60,7 +64,7 @@ Item {
                         anchors.fill: parent
                         path: vi.pakai ? vi.olah : vl.m.src
                         mulai: vl.m.start; dur: vl.m.dur; inp: vi.pakai ? 0 : vl.m.inp; t: root.ed.t; jalan: root.ed.main
-                        volume: vl.m.muted || root.ed.bisu("video") ? 0 : Math.pow(10, vl.m.gain_db / 20)
+                        volume: root.tercampur || vl.m.muted || root.ed.bisu("video") ? 0 : Math.pow(10, vl.m.gain_db / 20)
                         gambar: true
                         keluaran.visible: false
                     }
@@ -157,7 +161,7 @@ Item {
                     AnimatedImage { anchors.fill: parent; visible: !!ov.m.gif; source: ov.m.gif ? Theme.url(ov.m.src) : ""; playing: true; paused: true; smooth: true
                         readonly property int ke: frameCount > 0 && ov.u >= 0 ? Math.floor(ov.u * Store.catalog.gif_fps + 0.001) % frameCount : 0; onKeChanged: currentFrame = ke; onStatusChanged: if (status === AnimatedImage.Ready) currentFrame = ke }
                     Loader { anchors.fill: parent; active: ov.m.video && ov.u > -1.2 && ov.u < ov.m.dur + 0.2
-                        sourceComponent: MediaKlip { path: ov.m.src; mulai: ov.m.start; dur: ov.m.dur; inp: ov.m.inp; t: root.ed.t; jalan: root.ed.main; volume: ov.m.muted || root.ed.bisu("overlay") ? 0 : Math.pow(10, ov.m.gain_db / 20) } }
+                        sourceComponent: MediaKlip { path: ov.m.src; mulai: ov.m.start; dur: ov.m.dur; inp: ov.m.inp; t: root.ed.t; jalan: root.ed.main; volume: root.tercampur || ov.m.muted || root.ed.bisu("overlay") ? 0 : Math.pow(10, ov.m.gain_db / 20) } }
                     }
                 }
                 ShaderEffectSource { id: atasnya; sourceItem: ov.m.blend ? sumber : null; hideSource: true; live: true; visible: false; anchors.fill: parent }
@@ -236,8 +240,8 @@ Item {
         delegate: Loader {
             required property int index; readonly property var modelData: root.doc.audio[index] || root.hampa
             active: root.ed.t > modelData.start - 1.2 && root.ed.t < modelData.start + modelData.dur + 0.2
-            sourceComponent: MediaKlip { gambar: false; path: modelData.src; mulai: modelData.start; dur: modelData.dur; inp: modelData.inp; t: root.ed.t; jalan: root.ed.main; volume: root.ed.bisu("audio") ? 0 : Math.pow(10, modelData.gain_db / 20) }
+            sourceComponent: MediaKlip { gambar: false; path: modelData.src; mulai: modelData.start; dur: modelData.dur; inp: modelData.inp; t: root.ed.t; jalan: root.ed.main; volume: root.tercampur || root.ed.bisu("audio") ? 0 : Math.pow(10, modelData.gain_db / 20) }
         }
     }
-    Kosong { anchors.centerIn: parent; width: parent.width - 60; visible: !root.doc.video.length; ikon: "gambar"; judul: "Taruh video atau foto di sini"; isi: "Seret berkas ke jendela ini, atau pilih dari komputer."; tombol: "Pilih media"; onKlik: root.ed.pilihMedia() }
+    Kosong { anchors.centerIn: parent; width: parent.width - 60; visible: !root.doc.video.length && !root.doc.text.length && !root.doc.overlay.length; ikon: "gambar"; judul: "Taruh video atau foto di sini"; isi: "Seret berkas ke jendela ini, atau pilih dari komputer."; tombol: "Pilih media"; onKlik: root.ed.pilihMedia() }
 }

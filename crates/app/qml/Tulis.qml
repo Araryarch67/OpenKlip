@@ -75,7 +75,7 @@ Laman {
                         delegate: Rectangle {
                             required property string modelData
                             required property int index
-                            width: 110; height: 110; radius: 8; color: Theme.bg; clip: true; border.color: Theme.line
+                            width: 110; height: 110; radius: Theme.r; color: Theme.bg; clip: true; border.color: Theme.line
                             readonly property bool v: /\.(mp4|mov|mkv|webm|avi|m4v)$/i.test(modelData)
                             Image { anchors.fill: parent; source: parent.v ? "" : Theme.url(modelData); fillMode: Image.PreserveAspectCrop; asynchronous: true; sourceSize.width: 220 }
                             Ikon { visible: parent.v; anchors.centerIn: parent; name: "klip"; size: 30; color: Theme.dim }
@@ -118,8 +118,7 @@ Laman {
             }
             Kartu {
                 judul: "3. Kapan?"
-                Row {
-                    spacing: 6
+                Grup {
                     Btn { text: "Sekarang"; on: root.waktu === "now"; onClicked: root.waktu = "now" }
                     Btn { text: "Jadwalkan"; on: root.waktu === "schedule"; onClicked: root.waktu = "schedule" }
                 }

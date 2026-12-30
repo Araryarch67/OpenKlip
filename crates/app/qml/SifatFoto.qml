@@ -41,10 +41,10 @@ Rectangle {
                             Ikon { name: ({image: "gambar", text: "teks", shape: "bentuk", draw: "kuas"})[lb.modelData.type]; size: 15; color: Theme.dim; Layout.rightMargin: 8 }
                             Txt { Layout.fillWidth: true; font.pixelSize: 13; elide: Text.ElideRight; wrapMode: Text.NoWrap; dim: !!lb.modelData.hide
                                 text: lb.modelData.type === "text" ? lb.modelData.text.replace(/\n/g, " ") : lb.modelData.type === "image" ? lb.modelData.src.split(/[\/\\]/).pop() : lb.modelData.type === "draw" ? "Coretan" : (Store.catalog.shapes.find(s => s.id === lb.modelData.shape) || {name: "Bentuk"}).name }
-                            Btn { flat2: true; padding: 5; leftPadding: 5; visible: hv.hovered || root.ed.sel === lb.modelData.id; ikon: "atas"; tip: "Naikkan"; onClicked: root.ed.urutan(lb.modelData.id, 1) }
-                            Btn { flat2: true; padding: 5; leftPadding: 5; visible: hv.hovered || root.ed.sel === lb.modelData.id; ikon: "bawah"; tip: "Turunkan"; onClicked: root.ed.urutan(lb.modelData.id, -1) }
-                            Btn { flat2: true; padding: 5; leftPadding: 5; ikon: lb.modelData.lock ? "kunci" : "buka"; tip: "Lock"; visible: hv.hovered || !!lb.modelData.lock; onClicked: root.ed.set(lb.modelData.id, {lock: !lb.modelData.lock}) }
-                            Btn { flat2: true; padding: 5; leftPadding: 5; ikon: lb.modelData.hide ? "matatutup" : "mata"; tip: "Tampil atau sembunyi"; visible: hv.hovered || !!lb.modelData.hide; onClicked: root.ed.set(lb.modelData.id, {hide: !lb.modelData.hide}) }
+                            Btn { flat2: true; kecil: true; visible: hv.hovered || root.ed.sel === lb.modelData.id; ikon: "atas"; tip: "Naikkan"; onClicked: root.ed.urutan(lb.modelData.id, 1) }
+                            Btn { flat2: true; kecil: true; visible: hv.hovered || root.ed.sel === lb.modelData.id; ikon: "bawah"; tip: "Turunkan"; onClicked: root.ed.urutan(lb.modelData.id, -1) }
+                            Btn { flat2: true; kecil: true; ikon: lb.modelData.lock ? "kunci" : "buka"; tip: "Lock"; visible: hv.hovered || !!lb.modelData.lock; onClicked: root.ed.set(lb.modelData.id, {lock: !lb.modelData.lock}) }
+                            Btn { flat2: true; kecil: true; ikon: lb.modelData.hide ? "matatutup" : "mata"; tip: "Tampil atau sembunyi"; visible: hv.hovered || !!lb.modelData.hide; onClicked: root.ed.set(lb.modelData.id, {hide: !lb.modelData.hide}) }
                         }
                     }
                 }
@@ -86,7 +86,7 @@ Rectangle {
                     Baris { label: "Warna"; Warna { value: root.m.color; onDipasang: c => root.p({color: c}) } }
                     Baris { label: "Outline"; Warna { value: root.m.stroke || ""; bolehKosong: true; onDipasang: c => root.p({stroke: c}) } }
                     Baris { label: "Kotak latar"; Warna { value: root.m.box || ""; bolehKosong: true; onDipasang: c => root.p({box: c}) } }
-                    Flow { Layout.fillWidth: true; spacing: 6
+                    GrupAlir { Layout.fillWidth: true
                         Btn { text: "Tebal"; on: root.m.bold !== false; onClicked: root.p({bold: root.m.bold === false}) }
                         Btn { text: "Miring"; on: !!root.m.italic; onClicked: root.p({italic: !root.m.italic}) }
                         Btn { text: "KAPITAL"; on: !!root.m.caps; onClicked: root.p({caps: !root.m.caps}) }
@@ -113,14 +113,14 @@ Rectangle {
                     Geser { label: "Border"; to: 50; value: Math.round((root.m.bw || 0) * 1000); onDipasang: v => root.p({bw: v / 1000}) }
                     Baris { visible: !!root.m.bw; label: "Warna border"; Warna { value: root.m.bc || "#ffffff"; onDipasang: c => root.p({bc: c}) } }
                     Judul { text: "Tampilan cepat" }
-                    Flow { Layout.fillWidth: true; spacing: 6; Repeater { model: [{id: "", name: "Asli"}].concat(Store.catalog.photo_looks || []); delegate: Btn { required property var modelData; text: modelData.name; on: root.a.look === modelData.id; onClicked: root.ed.atur("look", modelData.id) } } }
+                    GrupAlir { Layout.fillWidth: true; Repeater { model: [{id: "", name: "Asli"}].concat(Store.catalog.photo_looks || []); delegate: Btn { required property var modelData; text: modelData.name; on: root.a.look === modelData.id; onClicked: root.ed.atur("look", modelData.id) } } }
                     Judul { text: "Latar belakang" }
                     Geser { label: "Hapus latar"; to: 100; value: root.a.cutout || 0; onDipasang: v => root.ed.atur("cutout", v) }
                     Txt { dim: true; font.pixelSize: 12; Layout.fillWidth: true; text: "Untuk latar polos seperti studio atau layar warna. Naikkan sampai latarnya hilang." }
                     Judul { text: "Potong dan arah" }
                     Repeater { model: ["Kiri", "Atas", "Kanan", "Bawah"]; delegate: Geser { required property string modelData; required property int index; label: modelData; to: 90; satuan: "%"; value: Math.round((root.a.crop || [0, 0, 0, 0])[index] * 100)
                         onDipasang: v => { const c = root.a.crop.slice(); c[index] = v / 100; if (c[0] + c[2] < 0.92 && c[1] + c[3] < 0.92) root.ed.atur("crop", c) } } }
-                    Flow { Layout.fillWidth: true; spacing: 6
+                    GrupAlir { Layout.fillWidth: true
                         Btn { text: "Putar 90°"; onClicked: root.ed.ubah((d, h) => { const l = h.layers.find(l => l.id === root.ed.sel); l.adj = Object.assign({}, l.adj || {}, {rotate: ((root.a.rotate || 0) + 90) % 360}); [l.w, l.h] = [l.h, l.w] }) }
                         Btn { text: "Flip horizontal"; on: !!root.a.flip_h; onClicked: root.ed.atur("flip_h", !root.a.flip_h) }
                         Btn { text: "Flip vertikal"; on: !!root.a.flip_v; onClicked: root.ed.atur("flip_v", !root.a.flip_v) } }

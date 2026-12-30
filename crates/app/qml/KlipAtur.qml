@@ -18,6 +18,18 @@ ColumnLayout {
         RowLayout { Txt { text: "Setiap"; dim: true } Pilih { value: Store.settings.schedule_minutes; opsi: [15, 30, 60, 120, 240, 720].map(i => ({id: i, name: i < 60 ? i + " menit" : i / 60 + " jam"})); onDipilih: i => root.s("schedule_minutes", i) } }
     }
     Kartu {
+        judul: "Jarak posting"
+        info: "Supaya akunmu tidak terlihat seperti spam. Platform tidak mengumumkan angka amannya, jadi ini jaga-jaga"
+        GridLayout { columns: 2; columnSpacing: 16; rowSpacing: 10
+            Txt { text: "Paling banyak per jam"; dim: true }
+            Pilih { value: Store.settings.posts_per_hour; opsi: [1, 2, 3, 4, 6].map(i => ({id: i, name: i + " video"})).concat([{id: 0, name: "Tanpa batas"}]); onDipilih: i => root.s("posts_per_hour", i) }
+            Txt { text: "Paling banyak per hari"; dim: true }
+            Pilih { value: Store.settings.posts_per_day; opsi: [3, 5, 10, 20].map(i => ({id: i, name: i + " video"})).concat([{id: 0, name: "Tanpa batas"}]); onDipilih: i => root.s("posts_per_day", i) }
+            Txt { text: "Putaran khusus riset"; dim: true }
+            Pilih { Layout.preferredWidth: 240; value: Store.settings.rest_every; opsi: [1, 2, 3, 5].map(i => ({id: i, name: "setelah " + i + " putaran klip"})).concat([{id: 0, name: "Tidak ada"}]); onDipilih: i => root.s("rest_every", i) } }
+        Txt { Layout.fillWidth: true; dim: true; font.pixelSize: 13; text: "Dihitung per akun. Yang melewati batas menunggu giliran, tidak dibuang. Di putaran riset tidak ada klip otomatis yang dibuat atau diposting." }
+    }
+    Kartu {
         judul: "Gaya klip"
         Jalur { label: "Watermark"; kunci2: "watermark_text" }
         Jalur { id: wm; label: "Gambar watermark (boleh kosong)"; kunci2: "watermark_path"; pilihan: Btn { text: "Pilih"; onClicked: { fd.kunci = "watermark_path"; fd.open() } } }
@@ -28,8 +40,9 @@ ColumnLayout {
         }
         PilihBerkas { id: fs; jenis: "suara"; onDipilih: p => { Store.call("sfx.add", {path: p}); sfx.rev++ } }
         RowLayout { Txt { text: "Panjang klip"; dim: true } Pilih { value: Store.settings.target_content_seconds; opsi: [40, 60, 80].map(i => ({id: i, name: "sekitar " + i + " detik"})); onDipilih: i => root.s("target_content_seconds", i) } }
-        Saklar { text: "Pilih momen dengan AI (memakai kuota Claude atau Codex milikmu)"; Layout.fillWidth: true; checked: !!Store.settings.ai_planner; onDiubah: on => root.s("ai_planner", on) }
-        Saklar { text: "Riset kata kunci dari video YouTube serupa untuk judul dan hashtag"; Layout.fillWidth: true; checked: !!Store.settings.seo_research_enabled; onDiubah: on => root.s("seo_research_enabled", on) }
+        Saklar { text: "Pilih momen dengan AI (memakai kuota akun AI-mu)"; Layout.fillWidth: true; checked: !!Store.settings.ai_planner; onDiubah: on => root.s("ai_planner", on) }
+        RowLayout { Txt { text: "AI yang dipakai"; dim: true } Pilih { value: Store.settings.ai_tool; opsi: [{id: "auto", name: "Pilih otomatis"}, {id: "claude", name: "Claude Code"}, {id: "codex", name: "Codex"}, {id: "antigravity", name: "Antigravity CLI"}]; onDipilih: i => root.s("ai_tool", i) } }
+        Saklar { text: "Riset SEO dan video ramai selama menunggu putaran berikutnya, lalu pakai hasilnya untuk judul, tagar, dan pilihan momen"; Layout.fillWidth: true; checked: !!Store.settings.seo_research_enabled; onDiubah: on => root.s("seo_research_enabled", on) }
         PilihBerkas { id: fd; property string kunci; jenis: "foto"; onDipilih: p => root.s(kunci, p) }
     }
     Kartu {
@@ -42,7 +55,7 @@ ColumnLayout {
                 Jalur { label: "Ajakan"; kunci2: "outro_text"; bantu: "Kosongkan bila tidak perlu" }
                 Jalur { label: "Nama di label"; kunci2: "outro_brand"; bantu: "Misalnya nama akunmu. Kosongkan untuk menghilangkan labelnya" }
                 Txt { text: "Animasi"; dim: true }
-                Flow { Layout.fillWidth: true; spacing: 6
+                GrupAlir { Layout.fillWidth: true
                     Repeater { model: Store.coba("outro.list", {}) || []; delegate: Btn { required property var modelData; text: modelData.name; on: Store.settings.outro_style === modelData.id; onClicked: { root.s("outro_style", modelData.id); Store.call("outro.preview", {}) } } } }
                 Jalur { label: "Pakai gambar atau video sendiri (boleh kosong)"; kunci2: "outro_path"; bantu: "Kalau diisi, animasi di atas tidak dipakai"; pilihan: Btn { text: "Pilih"; onClicked: fo.open() } }
                 PilihBerkas { id: fo; onDipilih: p => root.s("outro_path", p) }
@@ -63,7 +76,7 @@ ColumnLayout {
         }
         RowLayout {
             Txt { text: "Panjang minimal"; dim: true }
-            Pilih { value: Store.settings.long_minutes; opsi: [5, 10, 15, 20, 30].map(i => ({id: i, name: i + " menit"})); onDipilih: i => root.s("long_minutes", i) }
+            Pilih { value: Store.settings.long_minutes; opsi: [10, 15, 20, 30].map(i => ({id: i, name: i + " menit"})); onDipilih: i => root.s("long_minutes", i) }
         }
         Txt { text: "Tiap momen ditayangkan paling lama 3 menit, jadi butuh minimal " + Math.ceil(Store.settings.long_minutes / 3) + " klip. Pembuatan otomatis menunggu sampai klipnya cukup."; dim: true; font.pixelSize: 13; wrapMode: Text.WordWrap; Layout.fillWidth: true }
         RowLayout {

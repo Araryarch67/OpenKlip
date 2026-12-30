@@ -95,6 +95,17 @@ pub fn settle(p: &mut Plan, l: &[Stop], lo: f64, hi: f64) {
     }
 }
 
+/// Momen yang berhenti tepat sebelum kalimatnya habis diteruskan sampai selesai, selama rekamannya masih ada.
+pub fn finish(p: &mut Plan, l: &[Stop], len: f64) {
+    let Some(s) = p.segments.last_mut() else { return };
+    if l.iter().any(|x| s.end >= x.end - 0.01 && s.end <= x.next + 0.01) {
+        return;
+    }
+    if let Some(x) = l.iter().find(|x| x.end > s.end && x.weight >= 0.65).filter(|x| x.end <= (s.end + 4.0).min(len)) {
+        s.end = (x.end + ((x.next - x.end) * 0.6).min(0.4)).min(len);
+    }
+}
+
 /// Pecah bagian yang panjang di akhir kalimat, supaya bidikannya berganti tanpa membuang isi.
 pub fn pace(p: &mut Plan, l: &[Stop], shot: f64) {
     let mut out = vec![];
@@ -218,6 +229,15 @@ mod tests {
         assert!(on(q.segments[0].end) && q.segments[0].end <= 21.2, "{:?}", q.segments);
         pace(&mut p, &l, 5.0);
         assert!(p.segments.len() > 3 && p.segments.iter().all(|s| s.end > s.start));
+    }
+
+    #[test]
+    fn last_sentence_is_heard_to_the_end() {
+        let l = stops(&words(&"satu dua tiga empat lima. ".repeat(10)));
+        let last = |end: f64, len: f64| { let mut p = Plan { segments: vec![seg(4.0, end)], ..Default::default() }; finish(&mut p, &l, len); p.segments[0].end };
+        assert!((last(19.1, 20.3) - 20.0).abs() < 0.35 && last(19.1, 20.3) >= 19.9);
+        assert_eq!(last(19.1, 19.3), 19.1, "rekamannya habis");
+        assert_eq!(last(18.0, 20.0), 18.0, "sudah di akhir kalimat");
     }
 
     #[test]

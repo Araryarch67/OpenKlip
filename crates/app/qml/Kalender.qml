@@ -26,9 +26,10 @@ Laman {
     onSiapChanged: muat()
     Component.onCompleted: muat()
     aksi: [
-        Btn { ikon: "kiri"; tip: "Bulan lalu"; onClicked: root.bulan = new Date(root.bulan.getFullYear(), root.bulan.getMonth() - 1, 1) },
-        Btn { text: "Hari ini"; onClicked: { const d = new Date(); root.bulan = new Date(d.getFullYear(), d.getMonth(), 1) } },
-        Btn { ikon: "kanan"; tip: "Bulan depan"; onClicked: root.bulan = new Date(root.bulan.getFullYear(), root.bulan.getMonth() + 1, 1) },
+        Grup {
+        Btn { ikon: "kiri"; tip: "Bulan lalu"; onClicked: root.bulan = new Date(root.bulan.getFullYear(), root.bulan.getMonth() - 1, 1) }
+        Btn { text: "Hari ini"; onClicked: { const d = new Date(); root.bulan = new Date(d.getFullYear(), d.getMonth(), 1) } }
+        Btn { ikon: "kanan"; tip: "Bulan depan"; onClicked: root.bulan = new Date(root.bulan.getFullYear(), root.bulan.getMonth() + 1, 1) } },
         Btn { text: "Jadwal rutin"; on: root.jadwal; onClicked: root.jadwal = !root.jadwal },
         Btn { text: "Tulis post"; primary: true; ikon: "pena"; onClicked: Store.tulis({}) }
     ]
@@ -73,7 +74,7 @@ Laman {
                 readonly property var isi: root.posts.filter(p => new Date(root.kapan(p)).toDateString() === tgl.toDateString())
                 readonly property bool kini: tgl.toDateString() === new Date().toDateString()
                 Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.preferredHeight: 104
-                radius: 8
+                radius: Theme.r
                 color: root.hari && root.hari.toDateString() === tgl.toDateString() ? Theme.accentSoft : hv.hovered ? Theme.raised : Theme.panel
                 border.color: kini ? Theme.accent : Theme.line
                 opacity: tgl.getMonth() === root.bulan.getMonth() ? 1 : 0.45

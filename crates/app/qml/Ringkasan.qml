@@ -17,7 +17,7 @@ Laman {
     readonly property var catatan: Store.flow.rows.length ? Store.flow.rows[Store.flow.rows.length - 1] : null
     readonly property var berikut: {
         if (!Store.tools.length || Store.job) return null
-        if (!alat) return {t: "Pasang alatnya dulu", k: "Tanpa alat ini OpenKlip belum bisa membuat klip. Pencet tombol oranye.", b: "Pasang alatnya", f: () => Store.buka("Pengaturan", "Alat")}
+        if (!alat) return {t: "Pasang alatnya dulu", k: "Tanpa alat ini OpenKlip belum bisa membuat klip. Pencet tombol di sebelahnya.", b: "Pasang alatnya", f: () => Store.buka("Pengaturan", "Alat")}
         if (Store.clips.length && !Store.adaAkun && !cara) return {t: "Mau klipnya tayang di YouTube?", k: "Kupandu satu per satu sampai tersambung.", b: "Pandu aku", f: () => { if (Store.sendiri) Store.panduan = "youtube"; else Store.buka("Pengaturan", "Posting") }}
         return null
     }
@@ -26,12 +26,12 @@ Laman {
         if (Store.call("clip.url", {url: url.text, at: menit.text, allowed: boleh.checked}) === undefined) return
         url.text = ""; menit.text = ""; boleh.checked = false; cara = ""; lain = false
     }
-    aksi: Btn { visible: !!root.cara && !Store.job; text: "Kembali"; ikon: "kiri"; font.pixelSize: 15; padding: 11; onClicked: { root.cara = ""; root.lain = false } }
+    aksi: Btn { visible: !!root.cara && !Store.job; text: "Kembali"; ikon: "kiri"; onClicked: { root.cara = ""; root.lain = false } }
 
     Rectangle {
         visible: !!root.berikut
         Layout.fillWidth: true
-        implicitHeight: 104; radius: 14; color: Theme.accentSoft; border { width: 2; color: Theme.accent }
+        implicitHeight: 104; radius: 28; color: Theme.accentSoft; border { width: 2; color: Theme.accent }
         RowLayout {
             anchors { fill: parent; leftMargin: 22; rightMargin: 30 }
             spacing: 16
@@ -48,15 +48,15 @@ Laman {
         ColumnLayout {
             Layout.fillWidth: true; Layout.margins: 14; spacing: 16
             RowLayout { spacing: 16
-                Rectangle { implicitWidth: 56; implicitHeight: 56; radius: 28; color: Theme.accentSoft
-                    Ikon { anchors.centerIn: parent; name: "ulang"; size: 28; color: Theme.accent
+                Bunga { implicitWidth: 60; implicitHeight: 60; kelopak: 7; putar: !!Store.job; color: Theme.accentSoft
+                    Ikon { anchors.centerIn: parent; name: "putar"; size: 28; color: Theme.accent
                         RotationAnimation on rotation { running: !!Store.job && root.visible; loops: Animation.Infinite; from: 0; to: 360; duration: 2400 } } }
                 ColumnLayout { spacing: 4; Layout.fillWidth: true
                     Txt { text: Store.job ? Store.job.label : ""; bold: true; font.pixelSize: 20; Layout.fillWidth: true }
                     Txt { text: root.catatan ? root.catatan.message : ""; dim: true; font.pixelSize: 14; Layout.fillWidth: true; maximumLineCount: 2; elide: Text.ElideRight } } }
             Txt { text: "Kamu tidak perlu pencet apa-apa. Tunggu saja, nanti klipnya muncul di sini."; font.pixelSize: 15; Layout.fillWidth: true }
             Row { spacing: 8
-                Btn { text: "Lihat langkahnya"; ikon: "ulang"; onClicked: Store.page = "Alur" }
+                Btn { text: "Lihat langkahnya"; ikon: "putar"; onClicked: Store.page = "Alur" }
                 Btn { text: "Hentikan"; ikon: "tutup"; danger: true; onClicked: Store.call("run.stop") } }
         }
     }
@@ -92,11 +92,11 @@ Laman {
     ColumnLayout {
         visible: root.cara === "kanal" && !Store.job
         Layout.fillWidth: true; spacing: 14
-        Langkah { no: 1; judul: "Pilih channelnya"; bantu: "Pencet namanya. Yang menyala oranye yang dipakai."; sudah: root.adaKanal; giliran: root.alat && !root.adaKanal
+        Langkah { no: 1; judul: "Pilih channelnya"; bantu: "Pencet namanya. Yang menyala yang dipakai."; sudah: root.adaKanal; giliran: root.alat && !root.adaKanal
             Flow { Layout.fillWidth: true; spacing: 10
                 Repeater { model: Store.settings.channels
-                    delegate: Btn { required property var modelData; required property int index; font.pixelSize: 15; topPadding: 11; bottomPadding: 11; text: modelData.name; ikon: modelData.enabled ? "cek" : "tambah"; on: modelData.enabled; onClicked: root.ubahKanal(index, {enabled: !modelData.enabled}) } }
-                Btn { font.pixelSize: 15; topPadding: 11; bottomPadding: 11; flat2: true; text: "Channel lain…"; onClicked: Store.buka("Pengaturan", "Kanal") } } }
+                    delegate: Btn { required property var modelData; required property int index; text: modelData.name; ikon: modelData.enabled ? "cek" : "tambah"; on: modelData.enabled; onClicked: root.ubahKanal(index, {enabled: !modelData.enabled}) } }
+                Btn { flat2: true; text: "Channel lain…"; onClicked: Store.buka("Pengaturan", "Kanal") } } }
         Langkah { no: 2; judul: "Channel mana yang membolehkan?"; bantu: "Nyalakan hanya channel yang memang mengizinkan videonya dijadikan klip."; sudah: root.izin; giliran: root.alat && root.adaKanal && !root.izin
             Repeater { model: Store.settings.channels.length
                 delegate: Saklar { required property int index; readonly property var c: Store.settings.channels[index] || ({}); visible: !!c.enabled; Layout.fillWidth: true; font.pixelSize: 16; text: c.name || ""; checked: c.media_policy === "yt_dlp_allowed"; onDiubah: on => root.ubahKanal(index, {media_policy: on ? "yt_dlp_allowed" : "local_only"}) } } }
@@ -143,7 +143,7 @@ Laman {
                 HoverHandler { id: hl; cursorShape: Qt.PointingHandCursor }
                 TapHandler { onTapped: kl.buka() }
                 RowLayout { anchors { fill: parent; leftMargin: 8; rightMargin: 8 } spacing: 12
-                    Rectangle { implicitWidth: 34; implicitHeight: 34; radius: 17; color: Theme.accentSoft; Ikon { anchors.centerIn: parent; name: "main"; size: 16; color: Theme.accent } }
+                    Bunga { implicitWidth: 38; implicitHeight: 38; color: Theme.accentSoft; Ikon { anchors.centerIn: parent; name: "main"; size: 16; color: Theme.accent } }
                     Txt { id: judulnya; text: kl.modelData.title || "Tanpa judul"; font.pixelSize: 14; Layout.fillWidth: true; elide: Text.ElideRight; wrapMode: Text.NoWrap }
                     Txt { text: Theme.waktu(kl.modelData.created_at); dim: true; font.pixelSize: 12 }
                     Pill { text: kl.modelData.label; kind: dari(kl.modelData.status) } }

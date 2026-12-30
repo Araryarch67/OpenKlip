@@ -39,6 +39,28 @@ pub struct ChannelConfig {
     pub facecam: String,
 }
 
+/// Satu automation: ambil dari channel ini, kirim ke akun ini. Putaran berjalan bergantian antar-automation.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Automation {
+    pub id: String,
+    pub name: String,
+    pub channels: Vec<String>,
+    pub accounts: Vec<String>,
+    pub enabled: bool,
+}
+
+/// Versi lama menyimpan satu akun per platform sebagai teks.
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Vec<String>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Ids {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(BTreeMap::<String, Ids>::deserialize(d)?.into_iter().map(|(k, v)| (k, match v { Ids::One(s) => vec![s], Ids::Many(l) => l })).collect())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -65,10 +87,12 @@ pub struct Settings {
     pub etaklip_renderer_command: String,
     /// Minta CLI AI memilih momen; tanpa AI dipakai perencana heuristik.
     pub ai_planner: bool,
-    /// CLI AI untuk naskah dan adegan: `auto`, `claude`, `codex`.
+    /// CLI AI untuk naskah dan adegan: `auto`, `claude`, `codex`, `antigravity`.
     pub ai_tool: String,
     pub claude_path: String,
     pub codex_path: String,
+    /// CLI Antigravity.
+    pub antigravity_path: String,
     pub skills_dir: PathBuf,
     /// `whisper-cli` dari whisper.cpp untuk teks otomatis.
     pub whisper_path: String,
@@ -90,8 +114,16 @@ pub struct Settings {
     pub outro_path: String,
     /// `openklip` = posting langsung dari komputer ini; `openpost` = lewat server OpenPost.
     pub posting_engine: String,
-    /// Akun mesin sendiri yang dipakai klip otomatis: `youtube` → ID akun.
-    pub accounts: BTreeMap<String, String>,
+    /// Akun mesin sendiri yang dipakai klip otomatis: `youtube` → daftar ID akun.
+    #[serde(deserialize_with = "one_or_many")]
+    pub accounts: BTreeMap<String, Vec<String>>,
+    /// Bila satu platform punya beberapa akun: `semua` mendapat klipnya, atau `giliran` satu klip satu akun.
+    pub account_mode: String,
+    /// Kosong = satu automation: semua channel aktif ke akun di atas.
+    pub automations: Vec<Automation>,
+    /// Automation yang sedang memakai pengaturan ini; tidak pernah disimpan.
+    #[serde(skip)]
+    pub automation: String,
     /// Alamat instance OpenPost (lokal atau hosted), tanpa garis miring di akhir.
     pub openpost_url: String,
     pub openpost_workspace_id: String,
@@ -102,7 +134,7 @@ pub struct Settings {
     /// Kategori YouTube (20 = Gaming).
     pub youtube_category_id: String,
     pub platforms: Vec<String>,
-    /// Uji dulu dengan `false`: klip dibuat tetapi tidak diantrekan ke OpenPost.
+    /// Lewati revisi: klip yang selesai langsung diposting. `false` = klip menunggu ditonton dan disetujui dulu.
     pub publishing_enabled: bool,
     pub max_attempts_per_run: u32,
     pub recent_window_hours: i64,
@@ -117,6 +149,8 @@ pub struct Settings {
     pub seo_research_enabled: bool,
     /// Menutup jendela hanya menyembunyikannya ke area ikon sistem.
     pub tray: bool,
+    /// Remote dari HP lewat jaringan rumah.
+    pub phone: bool,
     pub tray_told: bool,
     /// Ucapan selamat dan peringatan soal views dan SEO.
     pub news: bool,
@@ -124,6 +158,15 @@ pub struct Settings {
     pub text_styles: Vec<serde_json::Value>,
     /// Panduan awal sudah selesai.
     pub setup_done: bool,
+    /// Batas video per akun; 0 = tanpa batas.
+    pub posts_per_hour: u32,
+    pub posts_per_day: u32,
+    /// Setelah sekian putaran membuat klip, satu putaran dipakai untuk riset saja; 0 = tidak pernah.
+    pub rest_every: u32,
+    /// Video klip yang disimpan; yang lebih lama dihapus otomatis. 0 = simpan semua.
+    pub keep_clips: u32,
+    /// Warna utama tampilan (id dari Theme.qml).
+    pub accent: String,
 }
 
 impl Default for Settings {
@@ -148,6 +191,7 @@ impl Default for Settings {
             ai_tool: "auto".into(),
             claude_path: "claude".into(),
             codex_path: "codex".into(),
+            antigravity_path: "agy".into(),
             skills_dir: base.join("animation-skills"),
             whisper_path: "whisper-cli".into(),
             watermark_text: "OpenKlip".into(),
@@ -165,10 +209,13 @@ impl Default for Settings {
             openpost_url: "http://localhost:8095".into(),
             openpost_workspace_id: String::new(),
             openpost_accounts: BTreeMap::new(),
+            account_mode: "semua".into(),
+            automations: vec![],
+            automation: String::new(),
             youtube_privacy: "public".into(),
             youtube_category_id: "20".into(),
             platforms: vec!["youtube".into(), "facebook".into(), "instagram".into()],
-            publishing_enabled: false,
+            publishing_enabled: true,
             max_attempts_per_run: 12,
             recent_window_hours: 72,
             entries_per_channel: 100,
@@ -180,10 +227,16 @@ impl Default for Settings {
             analytics_min_sample: 5,
             seo_research_enabled: true,
             tray: true,
+            phone: false,
             tray_told: false,
             news: true,
             text_styles: vec![],
             setup_done: false,
+            accent: String::new(),
+            posts_per_hour: 2,
+            posts_per_day: 10,
+            rest_every: 2,
+            keep_clips: 0,
         }
     }
 }
@@ -221,6 +274,7 @@ impl Settings {
     pub fn validate(&self) -> anyhow::Result<()> {
         use anyhow::ensure;
         ensure!((5..=1440).contains(&self.schedule_minutes), "jadwal harus 5–1440 menit");
+        ensure!(["semua", "giliran"].contains(&self.account_mode.as_str()), "pembagian akun harus semua atau giliran");
         ensure!((1..=50).contains(&self.max_attempts_per_run), "percobaan per putaran harus 1–50");
         ensure!((1..=100).contains(&self.entries_per_channel), "entri per channel harus 1–100");
         ensure!(
@@ -233,6 +287,11 @@ impl Settings {
         ensure!(["public", "unlisted", "private"].contains(&self.youtube_privacy.as_str()), "privasi YouTube tidak valid");
         ensure!(["openklip", "openpost"].contains(&self.posting_engine.as_str()), "mesin posting tidak dikenal");
         crate::openpost::parse_base(&self.openpost_url)?;
+        let mut seen = std::collections::HashSet::new();
+        for a in &self.automations {
+            ensure!(!a.id.is_empty() && seen.insert(&a.id), "ID automation harus unik");
+            ensure!(!a.name.trim().is_empty(), "nama automation masih kosong");
+        }
         let mut ids = std::collections::HashSet::new();
         for c in &self.channels {
             ensure!(!c.id.is_empty() && ids.insert(&c.id), "ID channel harus unik");
@@ -246,8 +305,40 @@ impl Settings {
     }
 
     /// Akun tujuan klip otomatis menurut mesin posting yang dipakai.
-    pub fn targets(&self) -> &BTreeMap<String, String> {
-        if self.own_posting() { &self.accounts } else { &self.openpost_accounts }
+    pub fn targets(&self) -> BTreeMap<String, Vec<String>> {
+        let mut m = if self.own_posting() { self.accounts.clone() } else { self.openpost_accounts.iter().map(|(k, v)| (k.clone(), vec![v.clone()])).collect() };
+        m.values_mut().for_each(|l| l.retain(|a| !a.is_empty()));
+        m.retain(|_, l| !l.is_empty());
+        m
+    }
+
+    /// Pengaturan khusus satu automation. Automation yang sudah dihapus tidak punya akun tujuan,
+    /// supaya klipnya tidak nyasar ke akun lain.
+    pub fn for_automation(&self, id: &str) -> Settings {
+        let mut s = self.clone();
+        if id.is_empty() {
+            return s;
+        }
+        let a = self.automations.iter().find(|a| a.id == id).cloned().unwrap_or_default();
+        s.automation = id.into();
+        s.channels.iter_mut().for_each(|c| c.enabled = a.channels.contains(&c.id));
+        if s.own_posting() {
+            s.account_mode = "semua".into();
+            s.accounts.clear();
+            for acc in a.accounts {
+                let p = match acc.split(':').next() { Some("yt") => "youtube", Some("fb") => "facebook", Some("ig") => "instagram", _ => continue };
+                s.accounts.entry(p.into()).or_default().push(acc);
+            }
+        }
+        s
+    }
+
+    /// Automation berikutnya setelah `last`. `None` bila tidak ada yang siap jalan.
+    pub fn next_automation(&self, last: &str) -> Option<&Automation> {
+        let l: Vec<&Automation> = self.automations.iter().filter(|a| a.enabled && a.channels.iter().any(|c| self.channel(c).is_some())).collect();
+        // Urutannya mengikuti daftar, walau yang terakhir jalan sudah dimatikan.
+        let from = self.automations.iter().position(|a| a.id == last).map_or(0, |i| i + 1);
+        l.iter().find(|a| self.automations.iter().position(|x| x.id == a.id) >= Some(from)).or(l.first()).copied()
     }
 
     pub fn channel(&self, id: &str) -> Option<&ChannelConfig> {

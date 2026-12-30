@@ -4,6 +4,7 @@
 use crate::config::Settings;
 use crate::editor::{Doc, Look, VideoItem, snap};
 use crate::render::{self, FPS};
+use crate::sound::Sound;
 use crate::{media, proc};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -51,6 +52,8 @@ pub struct Fx {
     pub denoise: bool,
     pub voice: bool,
     pub eq: String,
+    #[serde(flatten)]
+    pub sound: Sound,
 }
 
 impl Default for Fx {
@@ -59,7 +62,7 @@ impl Default for Fx {
             speed: 1.0, ramp: vec![], reverse: false, fade_in: 0.0, fade_out: 0.0, crop: [0.0; 4], flip_h: false, flip_v: false, rotate: 0, brightness: 0.0,
             contrast: 0.0, saturation: 0.0, temperature: 0.0, hue: 0.0, sharpen: 0.0, blur: 0.0, grain: 0.0, vignette: 0.0, auto_color: false,
             look: String::new(), lut: String::new(), effect: String::new(), effect_amount: 1.0, glow: 0.0, rgb: 0.0, shake: 0.0, zoom_blur: 0.0, motion_blur: 0.0, motion: String::new(), stabilize: false, denoise: false, voice: false,
-            eq: String::new(),
+            eq: String::new(), sound: Sound::default(),
         }
     }
 }
@@ -72,6 +75,8 @@ pub struct AudioFx {
     pub denoise: bool,
     pub voice: bool,
     pub eq: String,
+    #[serde(flatten)]
+    pub sound: Sound,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -184,7 +189,12 @@ impl Fx {
 
     /// Bagian suara saja, dipakai ketika suara dipisahkan dari videonya.
     pub fn audio(&self) -> AudioFx {
-        AudioFx { fade_in: self.fade_in, fade_out: self.fade_out, denoise: self.denoise, voice: self.voice, eq: self.eq.clone() }
+        AudioFx { fade_in: self.fade_in, fade_out: self.fade_out, denoise: self.denoise, voice: self.voice, eq: self.eq.clone(), sound: self.sound.clone() }
+    }
+
+    /// Bagian gambar saja. Suara dicampur terpisah, jadi mengubahnya tidak mengolah ulang gambar.
+    pub fn picture(&self) -> Fx {
+        Fx { denoise: false, voice: false, eq: String::new(), sound: Sound::default(), ..self.clone() }
     }
 
     pub fn checked(mut self) -> Result<Self> {
@@ -219,6 +229,7 @@ impl Fx {
         known(&self.effect, EFFECTS.iter().map(|x| x.0), "efek")?;
         known(&self.motion, MOTIONS.iter().map(|x| x.0), "gerakan")?;
         known(&self.eq, EQS.iter().map(|x| x.0), "equalizer")?;
+        self.sound = self.sound.checked()?;
         Ok(self)
     }
 }
@@ -232,12 +243,13 @@ impl AudioFx {
         self.fade_in = self.fade_in.clamp(0.0, 30.0);
         self.fade_out = self.fade_out.clamp(0.0, 30.0);
         known(&self.eq, EQS.iter().map(|x| x.0), "equalizer")?;
+        self.sound = self.sound.checked()?;
         Ok(self)
     }
 
     /// Rantai filter FFmpeg tanpa koma di akhir; `anull` bila kosong.
     pub fn chain(&self, dur: f64) -> String {
-        let mut f = vec![];
+        let (mut f, after) = self.sound.filters();
         if self.denoise {
             f.push("afftdn=nr=14:nf=-32".to_string());
         }
@@ -247,6 +259,7 @@ impl AudioFx {
         if let Some(e) = EQS.iter().find(|e| e.0 == self.eq) {
             f.push(e.2.into());
         }
+        f.extend(after);
         if self.fade_in > 0.0 {
             f.push(format!("afade=t=in:d={:.3}", self.fade_in.min(dur)));
         }
@@ -269,7 +282,7 @@ impl Transition {
     }
 }
 
-fn atempo(mut s: f64) -> String {
+pub fn atempo(mut s: f64) -> String {
     let mut f = vec![];
     while s < 0.5 {
         f.push("atempo=0.5".to_string());
@@ -406,7 +419,7 @@ fn video_chain(fx: &Fx, iw: u32, ih: u32, dur: f64) -> String {
     f.join(",")
 }
 
-fn stamp(p: &str) -> u64 {
+pub fn stamp(p: &str) -> u64 {
     std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)
 }
 
@@ -420,13 +433,37 @@ pub fn cache(settings: &Settings, key: &impl Serialize, src: &str, ext: &str) ->
 
 /// Lokasi hasil olahan bila klip ini memang perlu diolah.
 pub fn baked_path(settings: &Settings, v: &VideoItem) -> Option<PathBuf> {
-    if v.src.is_empty() || v.fx.is_default() {
+    if v.src.is_empty() || v.fx.picture().is_default() {
         return None;
     }
-    cache(settings, &(&v.src, v.inp, v.dur, &v.fx, v.has_audio), &v.src, "mp4").ok()
+    cache(settings, &(&v.src, v.inp, v.dur, &v.fx.picture(), v.has_audio), &v.src, "mp4").ok()
 }
 
 const VENC: &[&str] = &["-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"];
+
+/// Titik (waktu sumber, waktu klip) yang mengikuti kurva speed ramp; kosong bila kecepatannya rata.
+pub fn knots(fx: &Fx, span: f64, dur: f64) -> Vec<(f64, f64)> {
+    if fx.ramp.len() < 2 {
+        return vec![];
+    }
+    let n = ((dur / 0.2).round() as usize).clamp(4, 40);
+    (0..=n).map(|i| (span * fx.warp(i as f64 / n as f64), dur * i as f64 / n as f64)).collect()
+}
+
+/// Filter perubahan kecepatan suara. `tag` membedakan label bila dipakai beberapa kali dalam satu grafik.
+pub fn tempo(speed: f64, knots: &[(f64, f64)], tag: &str) -> String {
+    if knots.is_empty() {
+        return atempo(speed);
+    }
+    // Suara diolah per ruas; tiap ruas dipaskan supaya tidak bergeser dari gambarnya.
+    let n = knots.len() - 1;
+    let mut s = format!("asplit={n}{};", (0..n).map(|i| format!("[{tag}a{i}]")).collect::<String>());
+    for (i, w) in knots.windows(2).enumerate() {
+        let (src, dst) = ((w[1].0 - w[0].0).max(1e-4), w[1].1 - w[0].1);
+        s += &format!("[{tag}a{i}]atrim={:.5}:{:.5},asetpts=PTS-STARTPTS,{},apad,atrim=0:{dst:.5},afade=t=in:d=0.004,afade=t=out:st={:.5}:d=0.004[{tag}b{i}];", w[0].0, w[1].0, atempo(src / dst), dst - 0.004);
+    }
+    s + &format!("{}concat=n={n}:v=0:a=1", (0..n).map(|i| format!("[{tag}b{i}]")).collect::<String>())
+}
 
 /// Olah satu klip: hasilnya tepat sepanjang `v.dur` dan sudah berisi semua efeknya.
 pub async fn bake(settings: &Settings, v: &VideoItem) -> Result<PathBuf> {
@@ -467,12 +504,7 @@ pub async fn bake(settings: &Settings, v: &VideoItem) -> Result<PathBuf> {
     }
     let mut vf = format!("fps={FPS},setpts=PTS-STARTPTS,{}", video_chain(&v.fx, info.width, info.height, span));
     // Waktu berjalan mengikuti kurva: jumlah ruas lurus dari waktu sumber ke waktu klip.
-    let knots: Vec<(f64, f64)> = if v.fx.ramp.len() < 2 {
-        vec![]
-    } else {
-        let n = ((v.dur / 0.2).round() as usize).clamp(4, 40);
-        (0..=n).map(|i| (span * v.fx.warp(i as f64 / n as f64), v.dur * i as f64 / n as f64)).collect()
-    };
+    let knots = knots(&v.fx, span, v.dur);
     let pts = if knots.is_empty() {
         format!("PTS/{:.6}", v.fx.speed)
     } else {
@@ -491,19 +523,8 @@ pub async fn bake(settings: &Settings, v: &VideoItem) -> Result<PathBuf> {
     c.current_dir(&tmp.0).args(["-v", "error", "-y", "-ss", &format!("{inp:.4}"), "-t", &format!("{span:.4}"), "-i"]).arg(std::path::absolute(&src)?);
     let mut fc = format!("[0:v]{vf}[v]");
     if v.has_audio {
-        let tempo = if knots.is_empty() {
-            atempo(v.fx.speed)
-        } else {
-            // Suara diolah per ruas; tiap ruas dipaskan supaya tidak bergeser dari gambarnya.
-            let n = knots.len() - 1;
-            let mut s = format!("asplit={n}{};", (0..n).map(|i| format!("[ra{i}]")).collect::<String>());
-            for (i, w) in knots.windows(2).enumerate() {
-                let (src, dst) = ((w[1].0 - w[0].0).max(1e-4), w[1].1 - w[0].1);
-                s += &format!("[ra{i}]atrim={:.5}:{:.5},asetpts=PTS-STARTPTS,{},apad,atrim=0:{dst:.5},afade=t=in:d=0.004,afade=t=out:st={:.5}:d=0.004[rb{i}];", w[0].0, w[1].0, atempo(src / dst), dst - 0.004);
-            }
-            s + &format!("{}concat=n={n}:v=0:a=1", (0..n).map(|i| format!("[rb{i}]")).collect::<String>())
-        };
-        fc += &format!(";[0:a]aresample=48000,{tempo},{},apad,atrim=0:{:.4}[a]", v.fx.audio().chain(v.dur), v.dur);
+        let tempo = tempo(v.fx.speed, &knots, "r");
+        fc += &format!(";[0:a]aresample=48000,{tempo},{},apad,atrim=0:{:.4}[a]", v.fx.picture().audio().chain(v.dur), v.dur);
     }
     std::fs::write(tmp.0.join("filter.txt"), &fc)?;
     let flag = proc::filter_file(&settings.ffmpeg_path).await;
@@ -518,27 +539,21 @@ pub async fn bake(settings: &Settings, v: &VideoItem) -> Result<PathBuf> {
     Ok(out)
 }
 
-async fn bake_audio(settings: &Settings, src: &str, inp: f64, dur: f64, fx: &AudioFx) -> Result<PathBuf> {
-    let out = cache(settings, &(src, inp, dur, fx), src, "m4a")?;
-    if !out.exists() {
-        let tmp = out.with_extension("tmp.m4a");
-        let mut c = proc::cmd(&settings.ffmpeg_path);
-        c.args(["-v", "error", "-y", "-ss", &format!("{inp:.4}"), "-t", &format!("{dur:.4}"), "-i", src, "-vn", "-af", &fx.chain(dur)]);
-        c.args(["-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2"]).arg(&tmp);
-        proc::run(c, Duration::from_secs(900), "olah suara").await?;
-        std::fs::rename(tmp, &out)?;
+pub struct Tmp(PathBuf);
+
+impl Tmp {
+    pub fn path(&self) -> &Path {
+        &self.0
     }
-    Ok(out)
 }
 
-struct Tmp(PathBuf);
 impl Drop for Tmp {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-fn tempdir(settings: &Settings) -> Result<Tmp> {
+pub fn tempdir(settings: &Settings) -> Result<Tmp> {
     let d = std::path::absolute(settings.work_dir.join("olah").join(format!("tmp-{}", uuid::Uuid::new_v4())))?;
     std::fs::create_dir_all(&d)?;
     Ok(Tmp(d))
@@ -560,7 +575,7 @@ pub async fn flatten(settings: &Settings, doc: &Doc) -> Result<Doc> {
         v.inp -= pre * v.fx.speed;
         v.dur += pre + post;
         crate::motion::shift(&mut v.keys, pre);
-        if !v.fx.is_default() && !v.src.is_empty() {
+        if !v.fx.picture().is_default() && !v.src.is_empty() {
             v.src = bake(settings, v).await?.to_string_lossy().into_owned();
             (v.inp, v.src_dur, v.fx) = (0.0, v.dur, Fx::default());
         }
@@ -570,12 +585,6 @@ pub async fn flatten(settings: &Settings, doc: &Doc) -> Result<Doc> {
             (v.pose, v.keys, v.cut, v.anims) = (Default::default(), vec![], None, Default::default());
         }
         (v.inp, v.dur) = (v.inp + pre, dur);
-    }
-    for a in &mut d.audio {
-        if !a.fx.is_default() {
-            a.src = bake_audio(settings, &a.src, a.inp, a.dur, &a.fx).await?.to_string_lossy().into_owned();
-            (a.inp, a.src_dur, a.fx) = (0.0, a.dur, AudioFx::default());
-        }
     }
     let (mut i, mut n) = (0, 0);
     while i + 1 < d.video.len() {

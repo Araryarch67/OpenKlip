@@ -28,11 +28,11 @@ ColumnLayout {
             visible: !root.multi
             Layout.fillWidth: true
             color: Theme.text; placeholderText: root.placeholder; placeholderTextColor: Theme.faint
-            font.pixelSize: 14; selectByMouse: true; padding: 9
+            font.family: Theme.font; font.pixelSize: 14; selectByMouse: true; padding: 0; leftPadding: 14; rightPadding: 14; implicitHeight: Theme.tinggi; verticalAlignment: TextInput.AlignVCenter
             echoMode: root.rahasia ? TextInput.Password : TextInput.Normal
             Accessible.name: root.label
             selectionColor: Theme.accent
-            background: Rectangle { color: Theme.bg; radius: Theme.r; border.color: field.activeFocus ? Theme.accent : Theme.line }
+            background: Rectangle { color: Theme.bg; radius: Theme.r; border { width: field.activeFocus ? 2 : 1; color: field.activeFocus ? Theme.accent : Theme.line } }
             onTextEdited: { root.text = text; root.ubah(text) }
             onEditingFinished: root.selesai(text)
         }
@@ -43,10 +43,10 @@ ColumnLayout {
             TextArea {
                 id: area
                 color: Theme.text; placeholderText: root.placeholder; placeholderTextColor: Theme.faint
-                font.pixelSize: 14; wrapMode: TextArea.Wrap; selectByMouse: true; padding: 9
+                font.pixelSize: 14; font.family: Theme.font; wrapMode: TextArea.Wrap; selectByMouse: true; padding: 12
                 Accessible.name: root.label
                 selectionColor: Theme.accent
-                background: Rectangle { color: Theme.bg; radius: Theme.r; border.color: area.activeFocus ? Theme.accent : Theme.line }
+                background: Rectangle { color: Theme.bg; radius: Theme.r; border { width: area.activeFocus ? 2 : 1; color: area.activeFocus ? Theme.accent : Theme.line } }
                 onTextChanged: if (activeFocus && text !== root.text) { root.text = text; root.ubah(text) }
                 onEditingFinished: root.selesai(text)
             }

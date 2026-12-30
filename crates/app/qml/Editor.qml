@@ -23,7 +23,7 @@ FocusScope {
     property var pilih: []
     property int salinan: 0
     property bool areaAman: false
-    readonly property var trek: { const k = {lock: false, hide: false, mute: false, solo: false}, r = doc.tracks || {}, o = {}; for (const j of ["video", "overlay", "audio", "text"]) o[j] = Object.assign({}, k, r[j] || {}); return o }
+    readonly property var trek: { const k = {lock: false, hide: false, mute: false, solo: false, gain_db: 0}, r = doc.tracks || {}, o = {}; for (const j of ["video", "overlay", "audio", "text"]) o[j] = Object.assign({}, k, r[j] || {}); return o }
     readonly property var panduan: doc.guides || []
     readonly property var grupPilih: { const g = []; for (const l of [doc.video, doc.overlay, doc.audio, doc.text]) for (const x of l) if (x.group && pilih.includes(x.id)) g.push(x.group); return g }
     // Yang utama selalu di urutan pertama; memilih klip lain melepas pilihan lama.
@@ -168,14 +168,15 @@ FocusScope {
 
     component Menu2: Menu {
         id: mn
-        padding: 5
-        background: Rectangle { implicitWidth: 250; color: Theme.raised; radius: 9; border.color: Theme.line }
+        padding: 6
+        background: AlasMenu { implicitWidth: 280 }
+        enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 120 } }
         delegate: MenuItem {
             id: mi
-            implicitHeight: 32
-            contentItem: Text { text: mi.text; color: mi.enabled ? Theme.text : Theme.faint; font.pixelSize: 13; leftPadding: mi.checkable ? 20 : 6; verticalAlignment: Text.AlignVCenter }
-            indicator: Ikon { visible: mi.checked; name: "cek"; size: 13; x: 8; anchors.verticalCenter: parent.verticalCenter }
-            background: Rectangle { radius: 6; color: mi.highlighted ? Theme.hover : "transparent" }
+            implicitHeight: 40
+            contentItem: Text { text: mi.text; color: mi.enabled ? Theme.text : Theme.faint; font.family: Theme.font; font.pixelSize: 14; leftPadding: mi.checkable ? 28 : 8; rightPadding: 8; verticalAlignment: Text.AlignVCenter }
+            indicator: Ikon { visible: mi.checked; name: "cek"; size: 18; x: 10; color: Theme.accent; anchors.verticalCenter: parent.verticalCenter }
+            background: Rectangle { radius: Theme.r; color: mi.highlighted ? Theme.line : "transparent" }
         }
     }
     component MenuBtn: Btn { id: mb; flat2: true; property Menu isi; onClicked: isi.popup(mb, 0, mb.height + 4) }
@@ -194,6 +195,7 @@ FocusScope {
                     id: judul
                     Layout.preferredWidth: 210; placeholderText: "Judul video"; placeholderTextColor: Theme.faint; color: Theme.text; font.pixelSize: 15; font.weight: Font.DemiBold; selectByMouse: true
                     background: Rectangle { radius: 6; color: judul.activeFocus || judul.hovered ? Theme.bg : "transparent"; border.color: judul.activeFocus ? Theme.accent : "transparent" }
+                    onTextChanged: if (!activeFocus) cursorPosition = 0
                     onAccepted: root.forceActiveFocus()
                 }
                 MenuBtn { text: "Proyek"; isi: Menu2 {
@@ -258,10 +260,10 @@ FocusScope {
             RowLayout {
                 anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
                 spacing: 8
-                Rectangle { implicitWidth: 28; implicitHeight: 28; radius: 14; color: Theme.accent; Text { anchors.centerIn: parent; text: root.durasi <= 0 ? "1" : !root.sel ? "2" : "3"; color: "#1a0d05"; font.pixelSize: 15; font.weight: Font.Bold } }
+                Bunga { implicitWidth: 34; implicitHeight: 34; Text { anchors.centerIn: parent; text: root.durasi <= 0 ? "1" : !root.sel ? "2" : "3"; color: Theme.diAccent; font.pixelSize: 15; font.weight: Font.Bold } }
                 Txt { font.pixelSize: 15; Layout.fillWidth: true; wrapMode: Text.NoWrap; elide: Text.ElideRight
                     text: root.durasi <= 0 ? "Tambahkan videomu dulu" : !root.sel ? "Klik potongan video di timeline bawah" : "Potong, hapus, atau beri teks. Kalau sudah, pencet Ekspor" }
-                Btn { visible: root.durasi <= 0; text: "Tambah video"; ikon: "unggah"; primary: true; font.pixelSize: 15; padding: 10; onClicked: root.pilihMedia() }
+                Btn { visible: root.durasi <= 0; text: "Tambah video"; ikon: "unggah"; primary: true; onClicked: root.pilihMedia() }
                 Btn { visible: root.durasi > 0; text: "Potong di sini"; ikon: "gunting"; font.pixelSize: 14; tip: "Membelah video di posisi garis (S)"; onClicked: root.belah() }
                 Btn { visible: root.durasi > 0; text: "Hapus"; ikon: "hapus"; font.pixelSize: 14; enabled: root.sel > 0; tip: "Menghapus potongan yang dipilih (Delete)"; onClicked: root.hapus() }
                 Btn { visible: root.durasi > 0; text: "Tambah teks"; ikon: "teks"; font.pixelSize: 14; onClicked: root.panel = "Teks" }
@@ -289,7 +291,7 @@ FocusScope {
                                 Accessible.name: modelData[0]
                                 onClicked: root.panel = root.panel === modelData[0] ? "" : modelData[0]
                                 readonly property bool on: root.panel === modelData[0]
-                                background: Rectangle { radius: 8; color: rb.on ? Theme.accentSoft : rb.hovered ? Theme.hover : "transparent"; border.width: rb.visualFocus ? 2 : 0; border.color: Theme.accent }
+                                background: Rectangle { radius: Theme.r; color: rb.on ? Theme.accentSoft : rb.hovered ? Theme.hover : "transparent"; border.width: rb.visualFocus ? 2 : 0; border.color: Theme.accent }
                                 Ikon { name: rb.modelData[1]; anchors.horizontalCenter: parent.horizontalCenter; y: 8; color: rb.on ? Theme.accent : Theme.text }
                                 Txt { text: rb.modelData[0]; font.pixelSize: 11; dim: !rb.on; anchors.horizontalCenter: parent.horizontalCenter; y: 31 }
                             }
@@ -326,24 +328,25 @@ FocusScope {
                     RowLayout {
                         anchors { fill: parent; leftMargin: 8; rightMargin: 12 }
                         spacing: 2
-                        Btn { flat2: true; ikon: "tangan"; tip: "Select: pilih dan geser (V)"; on: root.alat === "pilih"; onClicked: root.alat = "pilih" }
-                        Btn { flat2: true; ikon: "gunting"; tip: "Cut: klik klip untuk memotong (C)"; on: root.gunting; onClicked: root.alat = "gunting" }
-                        Btn { flat2: true; text: "Slip"; tip: "Tarik klip untuk mengganti bagian rekaman yang tampil; letaknya tetap (Y)"; on: root.alat === "slip"; onClicked: root.alat = "slip" }
-                        Btn { flat2: true; text: "Slide"; tip: "Tarik klip di antara tetangganya; panjang video tetap (U)"; on: root.alat === "slide"; onClicked: root.alat = "slide" }
-                        Btn { flat2: true; text: "Roll"; tip: "Tarik sambungan dua klip; panjang video tetap (N)"; on: root.alat === "roll"; onClicked: root.alat = "roll" }
+                        Grup {
+                        Btn { kecil: true; ikon: "tangan"; tip: "Select: pilih dan geser (V)"; on: root.alat === "pilih"; onClicked: root.alat = "pilih" }
+                        Btn { kecil: true; ikon: "gunting"; tip: "Cut: klik klip untuk memotong (C)"; on: root.gunting; onClicked: root.alat = "gunting" }
+                        Btn { kecil: true; text: "Slip"; tip: "Tarik klip untuk mengganti bagian rekaman yang tampil; letaknya tetap (Y)"; on: root.alat === "slip"; onClicked: root.alat = "slip" }
+                        Btn { kecil: true; text: "Slide"; tip: "Tarik klip di antara tetangganya; panjang video tetap (U)"; on: root.alat === "slide"; onClicked: root.alat = "slide" }
+                        Btn { kecil: true; text: "Roll"; tip: "Tarik sambungan dua klip; panjang video tetap (N)"; on: root.alat === "roll"; onClicked: root.alat = "roll" } }
                         Rectangle { implicitWidth: 1; implicitHeight: 20; color: Theme.line }
-                        Btn { flat2: true; ikon: "belah"; tip: "Split di playhead (S)"; onClicked: root.belah() }
-                        Btn { flat2: true; ikon: "buangkiri"; tip: "Trim kiri sampai playhead (Q)"; onClicked: root.potongSisi(true) }
-                        Btn { flat2: true; ikon: "buangkanan"; tip: "Trim kanan sampai playhead (W)"; onClicked: root.potongSisi(false) }
-                        Btn { flat2: true; ikon: "tautan"; tip: root.grupPilih.length ? "Ungroup (Ctrl+Shift+G)" : "Group (Ctrl+G)"; on: root.grupPilih.length > 0; enabled: root.pilih.length > 1 || root.grupPilih.length > 0; onClicked: root.aksi("editor.group", {ids: root.pilih, on: !root.grupPilih.length}) }
-                        Btn { flat2: true; ikon: "salin"; tip: "Duplikat (Ctrl+D)"; enabled: root.sel > 0; onClicked: root.aksi("editor.duplicate", {id: root.sel}) }
-                        Btn { flat2: true; ikon: "hapus"; tip: "Hapus (Delete)"; enabled: root.sel > 0; onClicked: root.hapus() }
-                        Btn { flat2: true; ikon: "bendera"; tip: "Marker (M)"; onClicked: root.aksi("editor.marker", {t: root.t}) }
-                        Btn { flat2: true; text: "Magnet"; tip: "Klip nempel ke ujung klip lain, marker, dan playhead"; on: root.magnet; onClicked: root.magnet = !root.magnet }
+                        Btn { flat2: true; kecil: true; ikon: "belah"; tip: "Split di playhead (S)"; onClicked: root.belah() }
+                        Btn { flat2: true; kecil: true; ikon: "buangkiri"; tip: "Trim kiri sampai playhead (Q)"; onClicked: root.potongSisi(true) }
+                        Btn { flat2: true; kecil: true; ikon: "buangkanan"; tip: "Trim kanan sampai playhead (W)"; onClicked: root.potongSisi(false) }
+                        Btn { flat2: true; kecil: true; ikon: "tautan"; tip: root.grupPilih.length ? "Ungroup (Ctrl+Shift+G)" : "Group (Ctrl+G)"; on: root.grupPilih.length > 0; enabled: root.pilih.length > 1 || root.grupPilih.length > 0; onClicked: root.aksi("editor.group", {ids: root.pilih, on: !root.grupPilih.length}) }
+                        Btn { flat2: true; kecil: true; ikon: "salin"; tip: "Duplikat (Ctrl+D)"; enabled: root.sel > 0; onClicked: root.aksi("editor.duplicate", {id: root.sel}) }
+                        Btn { flat2: true; kecil: true; ikon: "hapus"; tip: "Hapus (Delete)"; enabled: root.sel > 0; onClicked: root.hapus() }
+                        Btn { flat2: true; kecil: true; ikon: "bendera"; tip: "Marker (M)"; onClicked: root.aksi("editor.marker", {t: root.t}) }
+                        Btn { flat2: true; kecil: true; text: "Magnet"; tip: "Klip nempel ke ujung klip lain, marker, dan playhead"; on: root.magnet; onClicked: root.magnet = !root.magnet }
                         Item { Layout.fillWidth: true }
-                        Btn { flat2: true; ikon: "kurang"; tip: "Perkecil"; onClicked: lin.perbesar(1 / 1.4, 100) }
-                        Btn { flat2: true; ikon: "tambah"; tip: "Perbesar"; onClicked: lin.perbesar(1.4, 100) }
-                        Btn { flat2: true; text: "Pas"; tip: "Tampilkan semua"; onClicked: lin.pas() }
+                        Btn { flat2: true; kecil: true; ikon: "kurang"; tip: "Perkecil"; onClicked: lin.perbesar(1 / 1.4, 100) }
+                        Btn { flat2: true; kecil: true; ikon: "tambah"; tip: "Perbesar"; onClicked: lin.perbesar(1.4, 100) }
+                        Btn { flat2: true; kecil: true; text: "Pas"; tip: "Tampilkan semua"; onClicked: lin.pas() }
                     }
                 }
                 Linimasa { id: lin; ed: root; Layout.fillWidth: true; Layout.fillHeight: true }

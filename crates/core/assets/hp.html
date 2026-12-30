@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#1b110e"><title>OpenKlip</title>
+<style>
+@font-face{font-family:SG;src:url(/huruf.ttf);font-weight:300 700}
+:root{--bg:#1b110e;--panel:#271d19;--raised:#362a26;--line:#54433e;--text:#f1dfd9;--dim:#cbb6af;--acc:#ffb596;--on:#542105;--soft:#5b3421;--ok:#7ddba0;--bad:#ffb4ab}
+*{box-sizing:border-box;margin:0}body{background:var(--bg);color:var(--text);font:16px/1.45 SG,system-ui,sans-serif;padding:20px 16px calc(32px + env(safe-area-inset-bottom));max-width:620px;margin:auto}
+h1{font-size:28px;font-weight:500}h2{font-size:18px;font-weight:600}.dim{color:var(--dim);font-size:14px}
+.card{background:var(--panel);border-radius:28px;padding:20px;margin-top:16px;display:grid;gap:14px}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button{font:600 15px SG,system-ui,sans-serif;height:48px;padding:0 22px;border:0;border-radius:24px;background:var(--raised);color:var(--text);transition:border-radius .15s}button:active{border-radius:12px}
+button.p{background:var(--acc);color:var(--on)}button.on{background:var(--soft)}button:disabled{opacity:.45}button:focus-visible,textarea:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+textarea,input{width:100%;font:16px SG,system-ui,sans-serif;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:16px;padding:14px}textarea{min-height:88px;resize:vertical}
+#pin{font-size:32px;letter-spacing:.3em;text-align:center}video{width:100%;max-height:70vh;background:#000;border-radius:20px}
+.pill{font-size:13px;padding:4px 12px;border-radius:12px;background:var(--raised);color:var(--dim)}.klip .pill{background:var(--panel)}.pill.ok{color:var(--ok)}.pill.bad{color:var(--bad)}
+.klip{all:unset;box-sizing:border-box;width:100%;display:grid;gap:6px;padding:14px;border-radius:18px;background:var(--raised);cursor:pointer}.klip:focus-visible{outline:3px solid var(--acc)}
+#toast{position:fixed;left:16px;right:16px;bottom:calc(20px + env(safe-area-inset-bottom));background:var(--soft);border-radius:18px;padding:16px;max-width:588px;margin:auto}[hidden]{display:none!important}
+</style></head><body><main id="app"></main><div id="toast" role="status" hidden></div>
+<script>
+"use strict";
+// Semua teks dipasang lewat textContent, jadi judul klip tidak pernah dibaca sebagai HTML.
+const app = document.getElementById("app"), toastEl = document.getElementById("toast");
+let d = null, buka = null, yakin = false, pilih = null, draf = "", tanda = "", waktu;
+function el(tag, o, ...anak) { const e = document.createElement(tag); for (const k in o || {}) k === "c" ? e.className = o[k] : k in e ? e[k] = o[k] : e.setAttribute(k, o[k]); e.append(...anak.filter(x => x)); return e; }
+function pesan(t) { toastEl.textContent = t; toastEl.hidden = false; clearTimeout(waktu); waktu = setTimeout(() => toastEl.hidden = true, 6000); }
+async function kirim(url, isi) {
+  const r = await fetch(url, isi ? {method: "POST", headers: {"content-type": "application/json", "x-openklip": "1"}, body: JSON.stringify(isi)} : {});
+  const v = await r.json().catch(() => ({}));
+  if (r.status === 401 && url !== "/masuk") { d = null; masuk(); }
+  if (!r.ok) throw new Error(v.error || "Tidak bisa tersambung");
+  return v;
+}
+async function jalan(name, args, ok) { try { await kirim("/perintah", {name, args}); if (ok) pesan(ok); await muat(true); return true; } catch (e) { pesan(e.message); return false; } }
+function masuk(isi) {
+  const i = el("input", {id: "pin", inputMode: "numeric", maxLength: 6, autocomplete: "one-time-code", "aria-label": "PIN enam angka", value: isi || ""});
+  const b = el("button", {c: "p", textContent: "Masuk", type: "submit"});
+  const f = el("form", {c: "card"}, el("h2", {textContent: "Masukkan PIN"}), el("p", {c: "dim", textContent: "PIN ada di OpenKlip di komputermu: Pengaturan, Alat, Remote dari HP."}), i, b);
+  f.onsubmit = async e => { e.preventDefault(); b.disabled = true; try { await kirim("/masuk", {pin: i.value.trim()}); await muat(true); } catch (x) { pesan(x.message); b.disabled = false; i.value = ""; i.focus(); } };
+  app.replaceChildren(el("h1", {textContent: "OpenKlip"}), f);
+}
+const pil = (t, k) => el("span", {c: "pill " + (k || ""), textContent: t});
+const jenis = s => ["ready", "exported", "published", "done"].includes(s) ? "ok" : ["failed", "exhausted"].includes(s) ? "bad" : "";
+function beranda() {
+  const l = [el("h1", {textContent: "OpenKlip"})], j = d.job;
+  const auto = d.automations.length > 1 ? d.automations : [{name: "Cari klip sekarang"}];
+  l.push(el("section", {c: "card"}, el("h2", {textContent: j ? j.label : d.learning ? "Sedang riset" : "Siap"}),
+    el("p", {c: "dim", textContent: j ? "Sedang dikerjakan di komputermu." : d.paused ? "Jadwal otomatis dijeda." : d.next_run && d.schedule ? "Putaran berikutnya " + new Date(d.next_run).toLocaleTimeString("id", {hour: "2-digit", minute: "2-digit"}) : "Tidak ada pekerjaan yang berjalan."}),
+    el("div", {c: "row"}, ...(j ? [el("button", {textContent: "Hentikan", onclick: () => jalan("run.stop", {}, "Dihentikan")})]
+      : auto.map(a => el("button", {c: "p", textContent: a.name, onclick: () => jalan("run.now", a.id ? {automation: a.id} : {}, "Mulai mencari momen")}))),
+      d.schedule && el("button", {textContent: d.paused ? "Lanjutkan jadwal" : "Jeda jadwal", onclick: () => jalan("run.pause", {paused: !d.paused})})),
+    !j && d.publishing && el("p", {c: "dim", textContent: "Posting otomatis menyala, jadi klip baru langsung diposting."})));
+  l.push(el("section", {c: "card"}, el("h2", {textContent: "Klip"}), !d.clips.length && el("p", {c: "dim", textContent: "Belum ada klip."}),
+    ...d.clips.map(c => el("button", {c: "klip", onclick: () => { buka = c.id; yakin = false; pilih = null; draf = ""; gambar(); scrollTo(0, 0); }}, el("span", {textContent: c.title || "Klip " + c.id}),
+      el("span", {c: "row"}, pil(c.label, jenis(c.status)), c.duration_s && pil(Math.round(c.duration_s) + " dtk"), ...c.publications.slice(0, 2).map(p => pil(p.label || p.status, jenis(p.status))))))));
+  return l;
+}
+function satu(c) {
+  const siap = ["ready", "exported"].includes(c.status), antre = c.publications.length > 0, sibuk = !!d.job;
+  const l = [el("button", {textContent: "Kembali", onclick: () => { buka = null; gambar(); }})];
+  if (c.video) l.push(el("section", {c: "card"}, el("video", {src: "/video/" + c.id + "?v=" + encodeURIComponent(c.revisions.length + "-" + c.duration_s), controls: true, playsInline: true, preload: "metadata"})));
+  l.push(el("section", {c: "card"}, el("h2", {textContent: c.title || "Klip " + c.id}), el("div", {c: "row"}, pil(c.label, jenis(c.status))), c.description && el("p", {c: "dim", textContent: c.description}), c.hashtags && el("p", {c: "dim", textContent: c.hashtags})));
+  if (siap && !antre && c.editable) {
+    const t = el("textarea", {placeholder: "Misalnya: buang 5 detik awal, judulnya bikin lebih penasaran", value: draf, "aria-label": "Permintaan revisi", oninput: () => { draf = t.value; b.disabled = sibuk || draf.trim().length < 3; }});
+    const b = el("button", {c: "p", textContent: sibuk ? "Sedang ada pekerjaan" : "Revisi pakai agent", disabled: sibuk || draf.trim().length < 3, onclick: async () => { b.disabled = true; if (await jalan("clip.revise", {id: c.id, note: draf.trim()}, "Agent mulai merevisi")) { draf = ""; gambar(); } else b.disabled = false; }});
+    l.push(el("section", {c: "card"}, el("h2", {textContent: "Ada yang mau direvisi?"}), t, el("div", {c: "row"}, b, c.revisions.some(r => r.status === "done") && el("button", {textContent: "Versi sebelumnya", disabled: sibuk, onclick: () => jalan("clip.revise_undo", {id: c.id}, "Versi sebelumnya dikembalikan")})),
+      ...c.revisions.map(r => el("div", {}, el("p", {textContent: r.note || "Diedit sendiri"}), el("p", {c: "dim", textContent: r.reply || ({running: "Sedang dikerjakan", undone: "Dikembalikan"})[r.status] || ""})))));
+  }
+  if (antre) l.push(el("section", {c: "card"}, el("h2", {textContent: "Posting"}), ...c.publications.map(p => el("div", {c: "row"}, pil(p.label || p.status, jenis(p.status)), el("span", {textContent: p.account_name || p.platform})))));
+  else if (siap) {
+    if (!pilih) pilih = new Set(d.accounts.length === 1 ? [d.accounts[0].id] : []);
+    l.push(el("section", {c: "card"}, el("h2", {textContent: yakin ? "Posting ke mana?" : "Sudah cocok?"}),
+      !d.accounts.length && el("p", {c: "dim", textContent: "Belum ada akun yang tersambung. Sambungkan dulu di komputer."}),
+      yakin && el("div", {c: "row"}, ...d.accounts.map(a => el("button", {c: pilih.has(a.id) ? "on" : "", "aria-pressed": pilih.has(a.id), textContent: (pilih.has(a.id) ? "✓ " : "") + a.name + " (" + a.platform + ")", onclick: () => { pilih.has(a.id) ? pilih.delete(a.id) : pilih.add(a.id); gambar(); }}))),
+      el("div", {c: "row"}, yakin ? el("button", {c: "p", textContent: "Ya, posting sekarang", disabled: !pilih.size, onclick: async () => { if (await jalan("clip.post", {id: c.id, accounts: [...pilih]}, "Masuk antrean posting")) yakin = false; gambar(); }}) : el("button", {c: "p", textContent: "Posting", disabled: !d.accounts.length || c.revisions.some(r => r.status === "running"), onclick: () => { yakin = true; gambar(); }}), yakin && el("button", {textContent: "Batal", onclick: () => { yakin = false; gambar(); }}))));
+  }
+  return l;
+}
+function gambar() { const c = d.clips.find(x => x.id === buka); app.replaceChildren(...(c ? satu(c) : beranda()).filter(x => x)); }
+async function muat(paksa) {
+  try {
+    const v = await kirim("/data"), t = JSON.stringify(v), n = v.notices[0];
+    if (d && n && !(d.notices || []).some(x => x.id === n.id)) pesan(n.text || n.message || "");
+    const beda = t !== tanda; d = v; tanda = t;
+    // Jangan menggambar ulang saat video diputar atau pengguna sedang mengetik.
+    const vid = app.querySelector("video"), ngetik = document.activeElement && document.activeElement.tagName === "TEXTAREA";
+    if (paksa || beda && !ngetik && !(vid && !vid.paused)) gambar();
+  } catch (e) { if (d) pesan("Komputermu tidak terjangkau. Pastikan OpenKlip terbuka dan WiFi-nya sama."); }
+}
+(async () => {
+  const pin = location.hash.slice(1); history.replaceState(null, "", "/");
+  if (/^\d{6}$/.test(pin)) { try { await kirim("/masuk", {pin}); } catch (e) { pesan(e.message); } }
+  await muat(true); if (!d && !app.children.length) masuk();
+  setInterval(() => { if (d && !document.hidden) muat(); }, 4000);
+})();
+</script></body></html>

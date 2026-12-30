@@ -49,11 +49,13 @@ Item {
             Txt { visible: Store.sendiri; Layout.fillWidth: true; dim: true; font.pixelSize: 13; text: "Komentar terbaru di channel YouTube-mu. Membalasnya di YouTube." }
             Row {
                 visible: !Store.sendiri
-                spacing: 6
+                spacing: 8
+                Grup {
                 Btn { text: "Komentar"; on: !root.dm; onClicked: root.tab = "komentar" }
-                Btn { text: "Pesan"; on: root.dm; onClicked: root.tab = "pesan" }
+                Btn { text: "Pesan"; on: root.dm; onClicked: root.tab = "pesan" } }
+                Grup {
                 Btn { text: "Belum dibaca"; on: root.belum; onClicked: { root.belum = !root.belum; root.muat() } }
-                Btn { text: "Arsip"; on: root.arsip === "arsip"; onClicked: { root.arsip = root.arsip ? "" : "arsip"; root.muat() } }
+                Btn { text: "Arsip"; on: root.arsip === "arsip"; onClicked: { root.arsip = root.arsip ? "" : "arsip"; root.muat() } } }
             }
             Isian { id: cari; placeholder: "Cari"; onSelesai: root.muat() }
             ListView {
@@ -90,7 +92,7 @@ Item {
             RowLayout {
                 visible: !!root.pilih
                 Txt { Layout.fillWidth: true; bold: true; font.pixelSize: 17; text: root.pilih ? (root.dm ? root.pilih.counterpart_name || root.pilih.counterpart_handle : root.pilih.author_name || root.pilih.author_handle) || "" : "" }
-                Btn { text: Store.sendiri ? "Balas di YouTube" : "Lihat post"; ikon: "tautan"; visible: !!root.pilih && /^https:\/\//.test(root.pilih.provider_post_url || ""); onClicked: Qt.openUrlExternally(root.pilih.provider_post_url) }
+                Btn { text: Store.sendiri ? "Balas di YouTube" : "Lihat post"; ikon: "tautan"; visible: !!root.pilih && /^https:\/\//.test(root.pilih.provider_post_url || ""); onClicked: Store.web(root.pilih.provider_post_url) }
                 Btn { ikon: "hati"; tip: root.pilih && root.pilih.liked ? "Batal suka" : "Suka"; on: !!root.pilih && !!root.pilih.liked; visible: !!root.pilih && !root.dm && !!(root.pilih.can_like || root.pilih.can_unlike)
                     onClicked: Store.ask("inbox.action", {id: root.pilih.id, action: root.pilih.liked ? "unlike" : "like", key: Store.kunci()}, () => root.muat()) }
                 Btn { text: "Sembunyikan"; visible: !!root.pilih && !root.dm && root.pilih.can_hide && !root.pilih.hidden; onClicked: Store.ask("inbox.action", {id: root.pilih.id, action: "hide", key: Store.kunci()}, () => root.muat()) }

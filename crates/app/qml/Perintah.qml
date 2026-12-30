@@ -20,7 +20,7 @@ ColumnLayout {
             readonly property bool kini: index === root.sampai
             Layout.fillWidth: true
             implicitHeight: rl.implicitHeight + 20
-            radius: 10
+            radius: Theme.r
             color: kini ? Theme.accentSoft : hv.hovered ? Theme.hover : "transparent"
             opacity: beres ? 0.55 : 1
             Accessible.role: Accessible.CheckBox
@@ -35,8 +35,8 @@ ColumnLayout {
                 Rectangle {
                     Layout.preferredWidth: 26; Layout.preferredHeight: 26; radius: 13
                     color: br.beres ? Theme.ok : br.kini ? Theme.accent : Theme.raised
-                    Ikon { visible: br.beres; anchors.centerIn: parent; name: "cek"; size: 15; color: "#0d1a12" }
-                    Text { visible: !br.beres; anchors.centerIn: parent; text: br.index + 1; font.pixelSize: 13; font.weight: Font.Bold; color: br.kini ? "#1a0d05" : Theme.dim }
+                    Ikon { visible: br.beres; anchors.centerIn: parent; name: "cek"; size: 15; color: Theme.diOk }
+                    Text { visible: !br.beres; anchors.centerIn: parent; text: br.index + 1; font.pixelSize: 13; font.weight: Font.Bold; color: br.kini ? Theme.diAccent : Theme.dim }
                 }
                 Flow {
                     Layout.fillWidth: true; spacing: 8

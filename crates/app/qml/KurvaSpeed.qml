@@ -8,7 +8,7 @@ Rectangle {
     // Letak playhead di klip, 0-1.
     property real jarum: -1
     signal jadi(var l)
-    implicitHeight: 120; radius: 8; color: Theme.bg; border.color: Theme.line
+    implicitHeight: 120; radius: Theme.r; color: Theme.bg; border.color: Theme.line
     property var l: titik
     onTitikChanged: l = titik
     readonly property real m: 10

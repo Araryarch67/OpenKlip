@@ -13,6 +13,9 @@ Flickable {
     default property alias isi: col.data
     contentHeight: col.y + col.implicitHeight + 40
     clip: true
+    // Laman yang baru dibuka muncul sambil naik sedikit.
+    onVisibleChanged: if (visible) masuk.restart()
+    NumberAnimation { id: masuk; target: root; property: "opacity"; from: 0; to: 1; duration: 180; easing.type: Easing.OutCubic }
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: ScrollBar {}
     RowLayout {
@@ -20,7 +23,7 @@ Flickable {
         x: col.x; y: 26; width: col.width
         ColumnLayout {
             spacing: 3
-            Txt { text: root.judul; bold: true; font.pixelSize: 23; Layout.fillWidth: true }
+            Txt { text: root.judul; bold: true; font.pixelSize: 28; Layout.fillWidth: true }
             Txt { visible: root.info; text: root.info; dim: true; Layout.fillWidth: true }
         }
         Row { id: act; spacing: 8 }

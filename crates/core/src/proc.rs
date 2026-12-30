@@ -20,22 +20,24 @@ pub fn cmd(program: &str) -> Command {
     c
 }
 
+/// Versi utama FFmpeg ini; `None` bila tidak terbaca atau bangunan harian, yang dianggap terbaru.
+pub async fn ffmpeg_major(ffmpeg: &str) -> Option<u32> {
+    static KNOWN: Mutex<BTreeMap<String, Option<u32>>> = Mutex::new(BTreeMap::new());
+    let seen = KNOWN.lock().unwrap().get(ffmpeg).copied();
+    if let Some(x) = seen {
+        return x;
+    }
+    let mut c = cmd(ffmpeg);
+    c.arg("-version");
+    let o = run(c, Duration::from_secs(20), "ffmpeg").await.ok()?;
+    let x = major(&String::from_utf8_lossy(&o.stdout));
+    KNOWN.lock().unwrap().insert(ffmpeg.into(), x);
+    x
+}
+
 /// Opsi untuk membaca filter dari berkas. Namanya berganti di FFmpeg 7, dan banyak Linux masih memakai versi sebelumnya.
 pub async fn filter_file(ffmpeg: &str) -> &'static str {
-    static KNOWN: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
-    let seen = KNOWN.lock().unwrap().get(ffmpeg).copied();
-    let old = match seen {
-        Some(x) => x,
-        None => {
-            let mut c = cmd(ffmpeg);
-            c.arg("-version");
-            let Ok(o) = run(c, Duration::from_secs(20), "ffmpeg").await else { return "-/filter_complex" };
-            let x = major(&String::from_utf8_lossy(&o.stdout)).is_some_and(|m| m < 7);
-            KNOWN.lock().unwrap().insert(ffmpeg.into(), x);
-            x
-        }
-    };
-    if old { "-filter_complex_script" } else { "-/filter_complex" }
+    if ffmpeg_major(ffmpeg).await.is_some_and(|m| m < 7) { "-filter_complex_script" } else { "-/filter_complex" }
 }
 
 /// Versi utama dari "ffmpeg version 6.1.1-3ubuntu5 …"; bangunan harian ("N-117…") dianggap terbaru.

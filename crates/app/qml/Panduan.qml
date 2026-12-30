@@ -43,7 +43,7 @@ Rectangle {
     function mundur() { if (n > 0) n--; else if (sendirian) tutup() }
     function tutup() { Store.panduan = ""; if (!Store.settings.setup_done) Store.simpan({setup_done: true}) }
     function kanal(i, p) { const l = JSON.parse(JSON.stringify(Store.settings.channels)); Object.assign(l[i], p); return Store.simpan({channels: l}) }
-    function sambung(a) { galat = ""; const r = Store.call("accounts.connect", {platform: a}); if (r) Qt.openUrlExternally(r.url) }
+    function sambung(a) { galat = ""; const r = Store.call("accounts.connect", {platform: a}); if (r) Store.web(r.url) }
     function pakai(p) { if (Store.call("accounts.google_app", {path: p}) !== undefined) { galat = ""; berkas = null; if (kini === "yt1") maju() } }
     Connections { target: Store; function onToastChanged() { if (Store.toast && Store.toast.kind === "error") root.galat = Store.toast.text } }
     Component.onCompleted: { if (!Store.gantiKunci && sendirian) n = bagian === "youtube" ? (Store.apps.google ? 2 : 0) : Store.apps.meta ? 4 : 0; Store.gantiKunci = false }
@@ -57,16 +57,16 @@ Rectangle {
     component Judul: Txt { bold: true; font.pixelSize: 28; Layout.fillWidth: true }
     component Ket: Txt { dim: true; font.pixelSize: 16; lineHeight: 1.25; Layout.fillWidth: true }
     component Layar: ColumnLayout { property string nama; visible: root.kini === nama; spacing: 18; Layout.fillWidth: true }
-    component Kotak: Rectangle { default property alias dalam: kl.data; Layout.fillWidth: true; implicitHeight: kl.implicitHeight + 28; radius: 12; color: Theme.panel; border.color: Theme.line
+    component Kotak: Rectangle { default property alias dalam: kl.data; Layout.fillWidth: true; implicitHeight: kl.implicitHeight + 28; radius: Theme.rKartu; color: Theme.panel
         ColumnLayout { id: kl; x: 14; y: 14; width: parent.width - 28; spacing: 10 } }
-    component Beres: RowLayout { property string text; spacing: 10; Rectangle { Layout.preferredWidth: 28; Layout.preferredHeight: 28; radius: 14; color: Theme.ok; Ikon { anchors.centerIn: parent; name: "cek"; size: 17; color: "#0d1a12" } } Txt { text: parent.text; font.pixelSize: 16; bold: true; Layout.fillWidth: true } }
+    component Beres: RowLayout { property string text; spacing: 10; Bunga { Layout.preferredWidth: 32; Layout.preferredHeight: 32; color: Theme.ok; Ikon { anchors.centerIn: parent; name: "cek"; size: 17; color: Theme.diOk } } Txt { text: parent.text; font.pixelSize: 16; bold: true; Layout.fillWidth: true } }
     component Tunggu: RowLayout { property string text; spacing: 12; BusyIndicator { running: parent.visible; Layout.preferredWidth: 26; Layout.preferredHeight: 26; palette.dark: Theme.accent } Txt { text: parent.text; font.pixelSize: 15; Layout.fillWidth: true } }
     component Pilihan: AbstractButton {
         id: pl
         property string judul; property string ket; property string ikon; property bool utama
         Layout.fillWidth: true; implicitHeight: 84; hoverEnabled: true; Accessible.name: judul
         HoverHandler { cursorShape: Qt.PointingHandCursor }
-        background: Rectangle { radius: 12; color: pl.hovered ? Theme.hover : Theme.panel; border.width: pl.utama || pl.visualFocus ? 2 : 1; border.color: pl.utama || pl.visualFocus ? Theme.accent : Theme.line }
+        background: Rectangle { radius: Theme.rKartu; color: pl.hovered ? Theme.hover : Theme.panel; border.width: pl.utama || pl.visualFocus ? 2 : 1; border.color: pl.utama || pl.visualFocus ? Theme.accent : Theme.line }
         contentItem: RowLayout { spacing: 16; Ikon { name: pl.ikon; size: 26; color: pl.utama ? Theme.accent : Theme.dim; Layout.leftMargin: 18 }
             ColumnLayout { spacing: 3; Layout.fillWidth: true; Txt { text: pl.judul; bold: true; font.pixelSize: 17 } Txt { text: pl.ket; dim: true; font.pixelSize: 14; Layout.fillWidth: true } }
             Ikon { name: "kanan"; color: Theme.dim; Layout.rightMargin: 16 } }
@@ -94,7 +94,7 @@ Rectangle {
             // ---------- mulai ----------
             Layar { nama: "halo"
                 Judul { text: "Halo! Yuk siapkan OpenKlip" }
-                Ket { text: "Kupandu satu per satu. Tiap layar cuma minta satu hal, dan tombol yang harus dipencet selalu menyala oranye. Semuanya bisa diubah lagi nanti." }
+                Ket { text: "Kupandu satu per satu. Tiap layar cuma minta satu hal, dan tombol yang harus dipencet selalu yang paling menyala. Semuanya bisa diubah lagi nanti." }
                 Denyut { text: "Mulai"; onClicked: root.maju() }
             }
             Layar { nama: "alat"
@@ -109,7 +109,7 @@ Rectangle {
                                 Txt { text: at.modelData.name + (at.modelData.required ? "" : " (disarankan)"); font.pixelSize: 15; bold: true }
                                 Txt { dim: true; font.pixelSize: 13; Layout.fillWidth: true; text: at.modelData.ok ? "Siap dipakai" : at.modelData.installing ? "Sedang dipasang. Tunggu sebentar, jangan ditutup." : at.modelData.why } }
                             Btn { visible: !at.modelData.ok && !at.modelData.installing && at.modelData.required; text: "Sudah punya"; tip: "Tunjukkan berkas programnya"; onClicked: { cari.alat = at.modelData.id; cari.open() } }
-                            Btn { visible: !at.modelData.ok && !at.modelData.can_install; text: "Cara pasang"; ikon: "tautan"; onClicked: Qt.openUrlExternally(at.modelData.link) }
+                            Btn { visible: !at.modelData.ok && !at.modelData.can_install; text: "Cara pasang"; ikon: "tautan"; onClicked: Store.web(at.modelData.link) }
                         } } }
                 Txt { visible: root.wajib.some(t => t.id === "ffmpeg" && !t.ok && !t.can_install); font.pixelSize: 14; Layout.fillWidth: true; text: "FFmpeg dipasang lewat toko aplikasi atau pengelola paket sistemmu. Di Ubuntu dan Debian, buka Terminal lalu jalankan: sudo apt install ffmpeg. Setelah selesai, layar ini tahu sendiri." }
                 Tunggu { visible: root.memasang; text: "Sedang memasang…" }
@@ -119,10 +119,10 @@ Rectangle {
             }
             Layar { nama: "kanal"
                 Judul { text: "Mau ambil klip dari siapa?" }
-                Ket { text: "Pencet nama channelnya. Yang menyala oranye yang dipakai." }
+                Ket { text: "Pencet nama channelnya. Yang menyala yang dipakai." }
                 Flow { Layout.fillWidth: true; spacing: 10
                     Repeater { model: Store.settings.channels
-                        delegate: Btn { required property var modelData; required property int index; font.pixelSize: 15; topPadding: 11; bottomPadding: 11; text: modelData.name; ikon: modelData.enabled ? "cek" : "tambah"; on: modelData.enabled; onClicked: root.kanal(index, {enabled: !modelData.enabled}) } } }
+                        delegate: Btn { required property var modelData; required property int index; text: modelData.name; ikon: modelData.enabled ? "cek" : "tambah"; on: modelData.enabled; onClicked: root.kanal(index, {enabled: !modelData.enabled}) } } }
                 Isian { id: al; label: "Channel lain? Tempel alamat YouTube-nya di sini"; placeholder: "https://www.youtube.com/@nama"
                     pilihan: Btn { text: "Tambah"; enabled: Store.kanalSah(al.text); onClicked: if (Store.tambahKanal(al.text)) al.text = "" } }
                 Denyut { text: "Lanjut"; enabled: root.aktif.length > 0; onClicked: root.maju() }
@@ -149,7 +149,8 @@ Rectangle {
                 Judul { text: "Ambil kunci dari Google" }
                 Ket { text: "Google minta tiap orang punya kunci sendiri untuk mengunggah. Gratis dan cukup sekali. Pencet tombol ini, lalu ikuti urutannya di browser." }
                 RowLayout { spacing: 12
-                    Denyut { visible: !root.caraLama; text: "Buka halaman Google"; ikon: "tautan"; tunjuk: !root.berkas; primary: !root.berkas; onClicked: Qt.openUrlExternally("https://console.cloud.google.com/auth/overview/personal") } }
+                    Denyut { visible: !root.caraLama; text: "Buka halaman Google"; ikon: "tautan"; tunjuk: !root.berkas; primary: !root.berkas; onClicked: Store.web("https://console.cloud.google.com/auth/overview/personal") }
+                    Btn { visible: !root.caraLama; text: "Salin alamatnya"; ikon: "salin"; tip: "Kalau browser tidak terbuka, tempel alamat ini di sana"; onClicked: Store.salinAlamat("https://console.cloud.google.com/auth/overview/personal") } }
                 Kotak { visible: !root.caraLama
                     Perintah { isi: [
                         {t: "Masuk dengan akun Google yang punya channel YouTube-mu"},
@@ -165,7 +166,7 @@ Rectangle {
                         {j: "3. Terbitkan, supaya sambungannya tidak putus tiap 7 hari", url: "https://console.cloud.google.com/auth/audience", l: [{t: "Pencet, lalu setujui", k: "Publish app"}]},
                         {j: "4. Unduh kuncinya", url: "https://console.cloud.google.com/auth/clients", l: [{t: "Pencet", k: "Create client"}, {t: "Di Application type, pilih", k: "Desktop app"}, {t: "Pencet", k: "Create"}, {t: "Lalu unduh", k: "Download JSON"}]}]
                         delegate: ColumnLayout { required property var modelData; Layout.fillWidth: true; spacing: 4
-                            RowLayout { Txt { text: modelData.j; bold: true; font.pixelSize: 15; Layout.fillWidth: true } Btn { text: "Buka"; ikon: "tautan"; onClicked: Qt.openUrlExternally(modelData.url) } }
+                            RowLayout { Txt { text: modelData.j; bold: true; font.pixelSize: 15; Layout.fillWidth: true } Btn { text: "Buka"; ikon: "tautan"; onClicked: Store.web(modelData.url) } }
                             Perintah { isi: modelData.l } } } }
                 Tunggu { visible: !root.berkas; text: "Menunggu berkasnya masuk ke folder Downloads…" }
                 Kotak { visible: !!root.berkas
@@ -180,7 +181,8 @@ Rectangle {
                 property bool dibuka: false
                 Judul { text: "Nyalakan YouTube-nya" }
                 Ket { text: "Tinggal satu tombol di halaman Google." }
-                Denyut { text: "Buka halamannya"; ikon: "tautan"; tunjuk: !parent.dibuka; primary: !parent.dibuka; onClicked: { parent.dibuka = true; const p = Store.apps.google_project; Qt.openUrlExternally("https://console.cloud.google.com/apis/library/youtube.googleapis.com" + (p ? "?project=" + encodeURIComponent(p) : "")) } }
+                Txt { visible: !!Store.apps.in_file; Layout.fillWidth: true; dim: true; font.pixelSize: 13; text: "Komputer ini tidak punya penyimpan sandi, jadi kuncinya disimpan di berkas biasa yang hanya bisa dibaca akunmu. Mau lebih aman? Pasang GNOME Keyring, nanti dipindahkan sendiri." }
+                Denyut { text: "Buka halamannya"; ikon: "tautan"; tunjuk: !parent.dibuka; primary: !parent.dibuka; onClicked: { parent.dibuka = true; const p = Store.apps.google_project; Store.web("https://console.cloud.google.com/apis/library/youtube.googleapis.com" + (p ? "?project=" + encodeURIComponent(p) : "")) } }
                 Kotak { Perintah { isi: [{t: "Pencet tombol biru", k: "Enable"}, {t: "Tunggu sampai halamannya berganti, lalu kembali ke sini"}] } }
                 Txt { dim: true; font.pixelSize: 14; Layout.fillWidth: true; text: "Kalau tulisannya Manage, berarti sudah menyala. Langsung lanjut saja." }
                 Denyut { text: "Sudah kupencet"; tunjuk: parent.dibuka; primary: parent.dibuka; onClicked: root.maju() }
@@ -193,11 +195,11 @@ Rectangle {
                 Kotak { visible: !root.kanalYt.length; Perintah { isi: [{t: "Pilih akun Google yang sama dengan tadi"}, {t: "Centang semua izin yang diminta"}, {t: "Pencet", k: "Continue"}] } }
                 Txt { visible: !root.kanalYt.length && root.caraLama; dim: true; font.pixelSize: 14; Layout.fillWidth: true; text: "Kalau muncul peringatan aplikasinya belum diverifikasi, itu aplikasi buatanmu sendiri. Pencet Advanced, lalu lanjutkan." }
                 Tunggu { visible: parent.menunggu; text: "Menunggu kamu selesai di browser…" }
-                Row { visible: parent.menunggu; spacing: 8; Btn { text: "Buka lagi halamannya"; ikon: "tautan"; onClicked: Qt.openUrlExternally(Store.linking.url) } Btn { text: "Batal"; onClicked: Store.call("accounts.cancel") } }
+                Row { visible: parent.menunggu; spacing: 8; Btn { text: "Buka lagi halamannya"; ikon: "tautan"; onClicked: Store.web(Store.linking.url) } Btn { text: "Batal"; onClicked: Store.call("accounts.cancel") } }
                 Kotak { visible: root.kanalYt.length > 0
                     Repeater { model: root.kanalYt; delegate: Beres { required property var modelData; text: modelData.name } }
                     Txt { text: "Siapa yang boleh menonton klipnya?"; font.pixelSize: 15; Layout.topMargin: 6 }
-                    Row { spacing: 8
+                    Grup {
                         Btn { text: "Hanya yang punya link"; on: Store.settings.youtube_privacy === "unlisted"; onClicked: Store.simpan({youtube_privacy: "unlisted"}) }
                         Btn { text: "Semua orang"; on: Store.settings.youtube_privacy === "public"; onClicked: Store.simpan({youtube_privacy: "public"}) }
                         Btn { text: "Cuma aku"; on: Store.settings.youtube_privacy === "private"; onClicked: Store.simpan({youtube_privacy: "private"}) } }
@@ -210,7 +212,7 @@ Rectangle {
                 property bool dibuka: false
                 Judul { text: "Daftar jadi developer Meta" }
                 Ket { text: "Gratis. Meta mewajibkan ini untuk aplikasi yang memposting ke Facebook dan Instagram. Kamu butuh Halaman Facebook, dan akun Instagram profesional yang terhubung ke Halaman itu." }
-                Denyut { text: "Buka halaman pendaftaran"; ikon: "tautan"; tunjuk: !parent.dibuka; primary: !parent.dibuka; onClicked: { parent.dibuka = true; Qt.openUrlExternally("https://developers.facebook.com/async/registration") } }
+                Denyut { text: "Buka halaman pendaftaran"; ikon: "tautan"; tunjuk: !parent.dibuka; primary: !parent.dibuka; onClicked: { parent.dibuka = true; Store.web("https://developers.facebook.com/async/registration") } }
                 Kotak { Perintah { isi: [{t: "Masuk dengan akun Facebook pengelola Halamanmu"}, {t: "Setujui ketentuannya, pencet", k: "Next"}, {t: "Isi nomor HP dan email, lalu masukkan kode yang dikirim"}, {t: "Pilih pekerjaan apa saja yang cocok"}] } }
                 Denyut { text: "Sudah daftar"; tunjuk: parent.dibuka; primary: parent.dibuka; onClicked: root.maju() }
             }
@@ -218,7 +220,7 @@ Rectangle {
                 property bool dibuka: false
                 Judul { text: "Buat aplikasinya" }
                 Ket { text: "Ini cuma wadah supaya OpenKlip boleh memposting atas namamu." }
-                Denyut { text: "Buka halaman pembuatan"; ikon: "tautan"; tunjuk: !parent.dibuka; primary: !parent.dibuka; onClicked: { parent.dibuka = true; Qt.openUrlExternally("https://developers.facebook.com/apps/creation/") } }
+                Denyut { text: "Buka halaman pembuatan"; ikon: "tautan"; tunjuk: !parent.dibuka; primary: !parent.dibuka; onClicked: { parent.dibuka = true; Store.web("https://developers.facebook.com/apps/creation/") } }
                 Kotak { Perintah { isi: [{t: "Isi nama bebas dan emailmu, lalu", k: "Next"}, {t: "Centang", k: "Manage everything on your Page"}, {t: "Kalau punya Instagram, centang juga pilihan yang menyebut Instagram, lalu", k: "Next"}, {t: "Pilih", k: "I don't want to connect a business portfolio yet"}, {t: "Pencet Next sampai muncul", k: "Go to dashboard"}] } }
                 Denyut { text: "Sudah jadi"; tunjuk: parent.dibuka; primary: parent.dibuka; onClicked: root.maju() }
             }
@@ -226,7 +228,7 @@ Rectangle {
                 property bool dibuka: false
                 Judul { text: "Tambahkan izin posting" }
                 Ket { text: "Izin inilah yang membolehkan OpenKlip mengirim video." }
-                Denyut { text: "Buka daftar aplikasi"; ikon: "tautan"; tunjuk: !parent.dibuka; primary: !parent.dibuka; onClicked: { parent.dibuka = true; Qt.openUrlExternally("https://developers.facebook.com/apps/") } }
+                Denyut { text: "Buka daftar aplikasi"; ikon: "tautan"; tunjuk: !parent.dibuka; primary: !parent.dibuka; onClicked: { parent.dibuka = true; Store.web("https://developers.facebook.com/apps/") } }
                 Kotak { Perintah { isi: [{t: "Klik aplikasimu, lalu di menu kiri pilih", k: "Use cases"}, {t: "Buka tiap use case. Di sebelah izin-izin di bawah ini, pencet", k: "Add"}] }
                     Txt { Layout.fillWidth: true; Layout.leftMargin: 12; font.pixelSize: 14; font.family: "monospace"; text: "pages_show_list\npages_read_engagement\npages_manage_posts\nbusiness_management\ninstagram_basic\ninstagram_content_publish" } }
                 Denyut { text: "Sudah kutambahkan"; tunjuk: parent.dibuka; primary: parent.dibuka; onClicked: root.maju() }
@@ -234,10 +236,10 @@ Rectangle {
             Layar { nama: "fb4"
                 Judul { text: "Salin dua kode ini" }
                 Ket { text: "Di dashboard aplikasimu, buka App settings lalu Basic. Di sana ada App ID dan App secret." }
-                Btn { text: "Buka daftar aplikasi"; ikon: "tautan"; onClicked: Qt.openUrlExternally("https://developers.facebook.com/apps/") }
+                Btn { text: "Buka daftar aplikasi"; ikon: "tautan"; onClicked: Store.web("https://developers.facebook.com/apps/") }
                 Kotak {
                     Isian { id: mid; label: "1. Tempel App ID"; placeholder: "Angka saja" }
-                    Isian { id: mse; label: "2. Tempel App secret"; rahasia: true; bantu: "Disimpan aman di penyimpanan kredensial komputermu" } }
+                    Isian { id: mse; label: "2. Tempel App secret"; rahasia: true; bantu: "Disimpan di komputermu saja" } }
                 Denyut { text: "Simpan"; enabled: !!mid.text.trim() && !!mse.text.trim(); onClicked: if (Store.call("accounts.meta_app", {app_id: mid.text, secret: mse.text}) !== undefined) { mid.text = ""; mse.text = ""; root.galat = ""; root.maju() } }
                 Btn { visible: Store.apps.meta; text: "Pakai kode yang sudah tersimpan"; onClicked: root.maju() }
             }
@@ -247,7 +249,7 @@ Rectangle {
                 Denyut { visible: !root.halamanFb.length && !parent.menunggu; text: "Masuk dengan Facebook"; onClicked: root.sambung("meta") }
                 Kotak { visible: !root.halamanFb.length; Perintah { isi: [{t: "Masuk dengan akun Facebook yang sama"}, {t: "Centang Halaman dan akun Instagram yang mau dipakai"}, {t: "Setujui semua izinnya sampai selesai"}] } }
                 Tunggu { visible: parent.menunggu; text: "Menunggu kamu selesai di browser…" }
-                Row { visible: parent.menunggu; spacing: 8; Btn { text: "Buka lagi halamannya"; ikon: "tautan"; onClicked: Qt.openUrlExternally(Store.linking.url) } Btn { text: "Batal"; onClicked: Store.call("accounts.cancel") } }
+                Row { visible: parent.menunggu; spacing: 8; Btn { text: "Buka lagi halamannya"; ikon: "tautan"; onClicked: Store.web(Store.linking.url) } Btn { text: "Batal"; onClicked: Store.call("accounts.cancel") } }
                 Kotak { visible: root.halamanFb.length > 0
                     Repeater { model: root.halamanFb; delegate: Beres { required property var modelData; text: modelData.name + " (" + Theme.nama(modelData.platform) + ")" } }
                     Txt { Layout.fillWidth: true; font.pixelSize: 14; color: Theme.warn; text: "Satu lagi supaya orang lain bisa melihat postingannya: di dashboard Meta, ubah aplikasimu dari Development ke Live. Selama masih Development, cuma kamu yang bisa melihatnya." } }
@@ -263,13 +265,16 @@ Rectangle {
                     Txt { visible: !root.alatSiap; color: Theme.warn; font.pixelSize: 15; Layout.fillWidth: true; text: "Alat wajib belum lengkap" }
                     Beres { text: root.aktif.length + " channel dipakai" }
                     Beres { visible: root.kanalYt.length + root.halamanFb.length > 0; text: "Tersambung ke " + root.kanalYt.concat(root.halamanFb).map(a => a.name).join(", ") } }
-                Ket { text: parent.bisa ? "OpenKlip mencari momen seru, mengeditnya, lalu menyimpan klipnya. Biasanya beberapa menit. Tidak ada yang diposting sebelum kamu menyuruhnya." : !root.alatSiap ? "Tanpa alat itu, OpenKlip belum bisa membuat atau mengekspor video." : "Buka Editor untuk mengedit videomu sendiri, atau nyalakan izin channel supaya klip dibuat otomatis." }
+                Ket { text: parent.bisa ? "OpenKlip mencari momen seru, mengeditnya, lalu menyimpan klipnya. Biasanya beberapa menit. " + (parent.langsung ? "Begitu selesai, klipnya langsung diposting ke akun di atas." : "Tidak ada yang diposting sebelum kamu menyuruhnya.") : !root.alatSiap ? "Tanpa alat itu, OpenKlip belum bisa membuat atau mengekspor video." : "Buka Editor untuk mengedit videomu sendiri, atau nyalakan izin channel supaya klip dibuat otomatis." }
+                readonly property bool tersambung: root.kanalYt.length + root.halamanFb.length > 0
+                readonly property bool langsung: tersambung && !!Store.settings.publishing_enabled
+                Saklar { visible: parent.bisa && parent.tersambung; text: "Lewati revisi, langsung posting"; checked: !!Store.settings.publishing_enabled; Layout.fillWidth: true; onDiubah: on => { if (!Store.simpan({publishing_enabled: on})) checked = !on } }
                 Saklar { id: auto; visible: parent.bisa; text: "Setelah itu, cari klip baru tiap 15 menit selama OpenKlip terbuka"; checked: !!Store.settings.schedule_enabled; Layout.fillWidth: true; onDiubah: on => { if (!Store.simpan({schedule_enabled: on})) checked = !on } }
                 Denyut { text: parent.bisa ? "Buat klip pertama" : root.alatSiap ? "Buka Editor" : "Pasang alatnya"; onClicked: { if (!root.alatSiap) { root.n = 1; return } const b = parent.bisa; root.tutup(); if (b) { Store.page = "Alur"; Store.call("run.now") } else Store.page = "Editor" } }
                 Btn { visible: parent.bisa || !root.alatSiap; flat2: true; text: "Nanti saja, buka aplikasinya"; onClicked: { root.tutup(); Store.page = "Ringkasan" } }
             }
             Rectangle {
-                visible: !!root.galat; Layout.fillWidth: true; implicitHeight: gl.implicitHeight + 24; radius: 10; color: "#33171a"; border.color: Theme.bad
+                visible: !!root.galat; Layout.fillWidth: true; implicitHeight: gl.implicitHeight + 24; radius: Theme.r; color: Theme.badSoft; border.color: Theme.bad
                 Txt { id: gl; x: 14; y: 12; width: parent.width - 28; text: root.galat; font.pixelSize: 14; Accessible.role: Accessible.AlertMessage }
             }
         }

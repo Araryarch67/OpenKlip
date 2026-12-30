@@ -15,7 +15,7 @@ Rectangle {
         if (!isFinite(a)) return [0, 1]
         const lega = Math.max((b - a) * 0.15, sifat === "o" ? 5 : sifat === "r" ? 5 : 0.05); return [a - lega, b + lega]
     }
-    implicitHeight: 130; radius: 8; color: Theme.bg; border.color: Theme.line; clip: true
+    implicitHeight: 130; radius: Theme.r; color: Theme.bg; border.color: Theme.line; clip: true
     readonly property real s: 10
     function px(t) { return s + t / dur * (width - 2 * s) }
     function py(v) { return height - s - (v - batas[0]) / (batas[1] - batas[0]) * (height - 2 * s) }

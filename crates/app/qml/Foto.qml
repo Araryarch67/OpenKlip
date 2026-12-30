@@ -131,7 +131,7 @@ FocusScope {
                     required property var modelData
                     property bool yakin: false
                     width: 170; height: 200
-                    Rectangle { width: 170; height: 150; radius: 8; color: Theme.panel; border.color: Theme.line; Image { anchors { fill: parent; margins: 6 } source: Theme.url(ds.modelData.thumb); fillMode: Image.PreserveAspectFit; cache: false; asynchronous: true }
+                    Rectangle { width: 170; height: 150; radius: Theme.r; color: Theme.panel; border.color: Theme.line; Image { anchors { fill: parent; margins: 6 } source: Theme.url(ds.modelData.thumb); fillMode: Image.PreserveAspectFit; cache: false; asynchronous: true }
                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.buka(ds.modelData.id) } }
                     Txt { y: 158; width: 130; text: ds.modelData.title + (ds.modelData.template ? " (templat)" : ""); font.pixelSize: 13; elide: Text.ElideRight; wrapMode: Text.NoWrap }
                     Btn { flat2: true; ikon: "hapus"; danger: ds.yakin; tip: ds.yakin ? "Klik lagi untuk menghapus permanen" : "Hapus"; anchors { right: parent.right; top: parent.top; topMargin: 152 } onClicked: if (ds.yakin) Store.call("photo.delete", {id: ds.modelData.id}); else ds.yakin = true }
@@ -160,7 +160,7 @@ FocusScope {
                 Btn { text: "Jadikan templat"; onClicked: root.simpan(true) }
                 Btn { text: "Pakai di post"; ikon: "pena"; enabled: !root.mengekspor; onClicked: root.gambarSemua(l => Store.tulis({files: l})) }
                 Btn { id: ek; text: "Ekspor"; primary: true; ikon: "unduh"; enabled: !root.mengekspor; onClicked: pe.open()
-                    Popup { id: pe; y: ek.height + 4; x: ek.width - width; padding: 6; background: Rectangle { color: Theme.raised; radius: 9; border.color: Theme.line }
+                    Popup { id: pe; y: ek.height + 4; x: ek.width - width; padding: 6; background: Rectangle { color: Theme.raised; radius: Theme.r; border.color: Theme.line }
                         Column { spacing: 2; Repeater { model: [["png", "PNG"], ["jpg", "JPG"], ["webp", "WebP"], ["pdf", "PDF semua halaman"], ["gif", "GIF bergantian"], ["mp4", "Video slide MP4"]]; delegate: Btn { required property var modelData; flat2: true; width: 190; text: modelData[1]; onClicked: { pe.close(); root.ekspor(modelData[0]) } } } } } }
             }
         }
@@ -174,7 +174,7 @@ FocusScope {
                     Btn { flat2: true; ikon: "gambar"; tip: "Tambah foto"; onClicked: { fd.guna = ""; fd.open() } }
                     Btn { flat2: true; ikon: "teks"; tip: "Tambah teks"; onClicked: root.tambah({type: "text", text: "Teks baru", size: 0.08, w: 0.8, color: root.h && root.h.bg === "#ffffff" ? "#14100d" : "#ffffff"}) }
                     Btn { id: bb; flat2: true; ikon: "bentuk"; tip: "Tambah bentuk"; onClicked: pb.open()
-                        Popup { id: pb; x: 44; padding: 8; background: Rectangle { color: Theme.raised; radius: 9; border.color: Theme.line }
+                        Popup { id: pb; x: 44; padding: 8; background: Rectangle { color: Theme.raised; radius: Theme.r; border.color: Theme.line }
                             Grid { columns: 2; spacing: 4; Repeater { model: Store.catalog.shapes; delegate: Btn { required property var modelData; flat2: true; width: 130; text: modelData.name; onClicked: { pb.close(); const w = 0.35; root.tambah({type: "shape", shape: modelData.id, color: "#ff8745", w: w, h: w / modelData.aspect}) } } } } } }
                     Btn { flat2: true; ikon: "kuas"; tip: "Kuas"; on: root.alat === "kuas"; onClicked: root.alat = "kuas" }
                     Btn { flat2: true; ikon: "efek"; tip: "Hapus objek: kuas bagian foto yang mau dihilangkan"; enabled: !!root.m && root.m.type === "image"; on: root.alat === "hapus"; onClicked: root.alat = "hapus" }

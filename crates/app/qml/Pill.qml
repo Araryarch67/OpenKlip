@@ -11,8 +11,8 @@ Rectangle {
             : ["waiting_quota", "retry_scheduled", "exhausted", "scheduled", "cancelled"].includes(s) ? "warn" : ["rendering", "scanning", "selecting", "planning", "writing", "publishing", "submitting", "submitted"].includes(s) ? "accent" : ""
     }
     implicitWidth: t.implicitWidth + 16
-    implicitHeight: 22
-    radius: 11
+    implicitHeight: 24
+    radius: 8
     color: Qt.alpha(c, 0.15)
-    Text { id: t; anchors.centerIn: parent; color: parent.c; font.pixelSize: 12; font.weight: Font.Medium }
+    Text { id: t; anchors.centerIn: parent; color: parent.c; font.family: Theme.font; font.pixelSize: 12; font.weight: Font.Medium }
 }

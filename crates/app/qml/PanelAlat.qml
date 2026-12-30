@@ -31,7 +31,7 @@ Rectangle {
                     delegate: RowLayout {
                         required property string modelData
                         Layout.fillWidth: true
-                        Txt { text: modelData.split(/[\/\\]/).pop(); font.pixelSize: 13; Layout.fillWidth: true; elide: Text.ElideMiddle; wrapMode: Text.NoWrap }
+                        Txt { text: Theme.berkas(modelData); font.pixelSize: 13; Layout.fillWidth: true; elide: Text.ElideMiddle; wrapMode: Text.NoWrap }
                         Btn { flat2: true; ikon: "tambah"; tip: "Tambah di playhead"; onClicked: root.ed.tambah(modelData) }
                         Btn { flat2: true; ikon: "lapis"; tip: "Tambah sebagai overlay"; visible: !/\.(mp3|wav|m4a|aac|ogg|flac|opus)$/i.test(modelData); onClicked: root.ed.aksi("editor.overlay", {path: modelData, t: root.ed.t}) }
                     }
@@ -50,7 +50,7 @@ Rectangle {
                     Layout.fillWidth: true; implicitHeight: 52; hoverEnabled: true
                     Accessible.name: modelData.name
                     onClicked: root.ed.teksTemplate(modelData.id)
-                    background: Rectangle { radius: 8; color: tb.hovered ? Theme.hover : Theme.bg; border.color: tb.visualFocus ? Theme.accent : Theme.line }
+                    background: Rectangle { radius: Theme.r; color: tb.hovered ? Theme.hover : Theme.bg; border.color: tb.visualFocus ? Theme.accent : Theme.line }
                     Rectangle { anchors { fill: tt; margins: -6 } visible: !!tb.g.boxed; color: tb.g.boxed || "transparent"; radius: (tb.g.round || 0) / 100 * height / 2 }
                     Text { id: tt; anchors.centerIn: parent; width: Math.min(implicitWidth, parent.width - 24); elide: Text.ElideRight; text: tb.modelData.name; color: tb.p.color; style: tb.g.glow ? Text.Outline : Text.Normal; styleColor: tb.g.glow_color || "transparent"; font { family: tb.g.font || "Inter"; pixelSize: 19; weight: tb.g.font === "Bangers" ? Font.Normal : Font.Bold } }
                 }
@@ -83,7 +83,7 @@ Rectangle {
                     Geser { label: "Posisi"; from: 5; to: 95; value: root.takarir[0] ? Math.round(root.takarir[0].y * 100) : 78; satuan: "%"; onDipasang: v => root.gayaTakarir({y: v / 100}) }
                     Txt { text: "Dua bahasa"; dim: true; font.pixelSize: 13; Layout.topMargin: 6 }
                     Flow { Layout.fillWidth: true; spacing: 6
-                        Btn { text: "Terjemahkan"; ikon: "kilau"; enabled: !Store.preparing; tip: "Memakai akun Claude atau Codex kamu"; onClicked: root.ed.aksi("editor.translate", {lang: bhs.text || "Inggris"}) }
+                        Btn { text: "Terjemahkan"; ikon: "kilau"; enabled: !Store.preparing; tip: "Memakai akun AI yang tersambung di komputermu"; onClicked: root.ed.aksi("editor.translate", {lang: bhs.text || "Inggris"}) }
                         Btn { text: "Impor terjemahan"; onClicked: { root.berkas.jenis = "teks"; root.berkas.guna = "srt2"; root.berkas.open() } } }
                     Isian { id: bhs; placeholder: "Bahasa tujuan, misalnya Inggris" }
                     Txt { text: "Edit lewat transkrip"; dim: true; font.pixelSize: 13; Layout.topMargin: 6 }
@@ -119,7 +119,19 @@ Rectangle {
                 visible: root.ed.panel === "Audio"; spacing: 10; Layout.fillWidth: true
                 Btn { text: "Tambah musik atau audio"; ikon: "unggah"; primary: true; Layout.fillWidth: true; onClicked: { root.berkas.jenis = "suara"; root.berkas.guna = "media"; root.berkas.open() } }
                 Btn { text: "Rekam voice over"; ikon: "mik"; Layout.fillWidth: true; onClicked: root.ed.panel = "Rekam" }
-                Txt { text: "Pakai musik yang memang boleh kamu pakai. Klik klip audio di timeline untuk mengatur volume, fade, dan musik yang mengecil saat ada orang bicara."; dim: true; font.pixelSize: 13; Layout.fillWidth: true }
+                Txt { text: "Pakai musik yang memang boleh kamu pakai. Klik klip di timeline untuk mengatur volume, equalizer, voice changer, dan efek suaranya."; dim: true; font.pixelSize: 13; Layout.fillWidth: true }
+                Txt { text: "Mixer"; bold: true; font.pixelSize: 13 }
+                Repeater { model: [["video", "Video"], ["overlay", "Overlay"], ["audio", "Audio"]]
+                    delegate: RowLayout { id: mr; required property var modelData; Layout.fillWidth: true; spacing: 4
+                        Geser { lebarLabel: 52; label: mr.modelData[1]; from: -40; to: 12; nol: 0; satuan: " dB"; value: root.ed.trek[mr.modelData[0]].gain_db; onDipasang: v => root.ed.aksi("editor.track", {track: mr.modelData[0], gain_db: v}) }
+                        Btn { flat2: true; ikon: root.ed.trek[mr.modelData[0]].mute ? "senyap" : "speaker"; tip: "Mute track " + mr.modelData[1]; on: root.ed.trek[mr.modelData[0]].mute; onClicked: root.ed.aksi("editor.track", {track: mr.modelData[0], key: "mute", on: !on}) } } }
+                Txt { text: "Volume hasil akhir"; dim: true; font.pixelSize: 13 }
+                Pilih { Layout.fillWidth: true; value: root.ed.doc.loudness || ""; opsi: Store.catalog.louds || []; onDipilih: i => root.ed.aksi("editor.loudness", {id: i}) }
+                Txt { text: "Text to speech"; bold: true; font.pixelSize: 13 }
+                Isian { id: bicara; multi: true; tinggi: 70; placeholder: "Tulis kalimat yang mau dibacakan"; property var mesin: root.ed.panel === "Audio" ? Store.coba("editor.voices", {}) || [] : [] }
+                Pilih { id: mesinSuara; visible: bicara.mesin.length > 1; Layout.fillWidth: true; property string kini: bicara.mesin.length ? bicara.mesin[0].id : ""; value: kini; opsi: bicara.mesin; onDipilih: i => kini = i }
+                Btn { text: "Bacakan di playhead"; ikon: "mik"; Layout.fillWidth: true; enabled: bicara.mesin.length > 0; onClicked: root.ed.aksi("editor.speak", {text: bicara.text, t: root.ed.t, engine: mesinSuara.kini}) }
+                Txt { visible: !bicara.mesin.length; text: "Belum ada pembaca teks di komputer ini. Pasang eSpeak NG (gratis), atau isi perintah VoxCPM2 di Pengaturan."; dim: true; font.pixelSize: 12; Layout.fillWidth: true }
             }
 
             ColumnLayout {

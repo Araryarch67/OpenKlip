@@ -82,9 +82,15 @@ pub fn clip_dir(s: &Settings, clip: i64) -> PathBuf {
 
 /// Jalankan satu putaran otomatis dan catat hasilnya. Kesalahan ikut tersimpan sebagai status putaran.
 pub async fn run_auto(ctx: &Ctx, kind: &str) -> Result<Outcome> {
-    let run = db!(ctx).create_run(kind)?;
+    let run = {
+        let db = db!(ctx);
+        let run = db.create_run(kind)?;
+        db.conn.execute("UPDATE runs SET automation=?2 WHERE id=?1", rusqlite::params![run, ctx.settings.automation])?;
+        run
+    };
+    let name = ctx.settings.automations.iter().find(|a| a.id == ctx.settings.automation).map(|a| format!(" untuk {}", a.name)).unwrap_or_default();
     let (c, t) = (format!("r{run}"), std::time::Instant::now());
-    ctx.say(&c, "mulai", "ok", format!("Putaran {run} dimulai {}", if kind == "auto" { "oleh jadwal otomatis" } else { "karena tombol Jalankan sekarang" }));
+    ctx.say(&c, "mulai", "ok", format!("Putaran {run}{name} dimulai {}", if kind == "auto" { "oleh jadwal otomatis" } else { "karena tombol Jalankan sekarang" }));
     let r = auto(ctx, run).await;
     match &r {
         Ok(Outcome::Clip(k)) => ctx.say(&c, "selesai", "ok", format!("Putaran selesai dalam {}. Klip {k} siap.", took(t))),
@@ -371,8 +377,15 @@ async fn prepare(ctx: &Ctx, run: i64, c: &Candidate) -> Result<i64> {
         MediaSource::Local(p) => Some(render::probe(s, p).await?.duration),
         MediaSource::Remote { .. } => entry.duration_s,
     };
+    let hint = crate::learn::hint(&db!(ctx), s, &entry.channel_id);
+    if !hint.text.is_empty() {
+        ctx.say(&cy, "momen", "info", format!("Memakai hasil riset. {}{}", hint.text, hint.seconds.map(|x| format!(" Panjang klip diarahkan ke sekitar {x:.0} detik.")).unwrap_or_default()));
+    }
+    if !hint.hook.is_empty() {
+        ctx.say(&cy, "momen", "info", "Hasil riset pembuka ikut dipakai untuk menentukan tiga detik pertama");
+    }
     let (plan, note) = timeline::plan(s, &s.work_dir.join("rencana"), &transcript, &PlanRequest {
-        source_id: &entry.id, title: &entry.title, channel: &ch.name, rule: &ch.rule, anchor: None, media_duration,
+        source_id: &entry.id, title: &entry.title, channel: &ch.name, rule: &ch.rule, anchor: None, media_duration, hint: Some(&hint),
     })
     .await?;
     let path = match &source {
@@ -385,11 +398,19 @@ async fn prepare(ctx: &Ctx, run: i64, c: &Candidate) -> Result<i64> {
         for g in &plan.segments {
             db.flow(&cy, "momen", "info", &format!("{} {}–{}", g.role.label(), clock(g.start), clock(g.end)))?;
         }
-        db.flow(&cy, "momen", "ok", &format!("Momen ditemukan dalam {} ({note}). Judul di video: \"{}\"", took(t), plan.hook))?;
+        db.flow(&cy, "momen", "ok", &format!("Momen ditemukan dalam {} ({note}). Judul di video: \"{}\"{}", took(t), plan.hook, opening_note(&plan)))?;
         db.create_clip(Some(run), "auto", Some(&entry.id), Some(&ch.id), path.as_deref(), &serde_json::to_string(&plan)?)?
     };
     save_transcript(s, id, &transcript)?;
     Ok(id)
+}
+
+fn opening_note(p: &Plan) -> String {
+    match (crate::learn::style_name(&p.opening), p.teaser) {
+        ("", _) => String::new(),
+        (n, Some((a, b))) => format!(". Pembuka: {} selama {:.1} detik", n.to_lowercase(), b - a),
+        (n, _) => format!(". Pembuka: {}", n.to_lowercase()),
+    }
 }
 
 fn save_transcript(s: &Settings, clip: i64, t: &Transcript) -> Result<()> {
@@ -503,7 +524,9 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
     let name = ch.as_ref().map(|c| c.name.as_str()).unwrap_or("Klip");
     let mut copy = copywriting::build(&plan, title, name, row.source_id.as_deref(), ch.as_ref().map(|c| &c.hashtags[..]).unwrap_or(&[]));
     let research = if s.seo_research_enabled && !manual && matches!(ctx.discovery, Discovery::YtDlp { .. }) {
-        research(ctx, &seo::query_for(title, name)).await
+        let live = research(ctx, &seo::query_for(title, name)).await;
+        // Digabung dengan yang sudah dipelajari selama jeda.
+        seo::merge(live, row.channel_id.as_deref().and_then(|c| crate::learn::research(&db!(ctx), c)))
     } else {
         None
     };
@@ -523,10 +546,14 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
     let words = transcript.shifted(from).words;
     // Tanpa transkrip tidak diketahui mana yang penting, jadi klip dibiarkan utuh.
     if !words.is_empty() {
-        let quiet = crate::fx::silences(s, &video.to_string_lossy(), 0.0, b + 1.0 - from, 0.8).await.unwrap_or_default();
+        let quiet = crate::fx::silences(s, &video.to_string_lossy(), 0.0, b + 1.0 - from, 1.5).await.unwrap_or_default();
         let before = local.content_seconds();
-        timeline::tighten(&mut local, &words, &quiet, s.min_content_seconds);
-        ctx.say(&cy, "sunting", "mulai", format!("Memotong jeda kosong: {:.0} jadi {:.0} detik, {} potongan", before, local.content_seconds(), local.segments.len()));
+        timeline::tighten(&mut local, &words, &quiet, s.min_content_seconds, true);
+        timeline::quick_start(&mut local, &words, s.min_content_seconds);
+        ctx.say(&cy, "sunting", "mulai", {
+            let jumps = local.segments.windows(2).filter(|w| w[1].start - w[0].end > 0.05).count();
+            format!("Momen dibiarkan mengalir: {:.0} detik, {jumps} lompatan{}", local.content_seconds(), if before - local.content_seconds() > 0.5 { format!(", {:.0} detik kosong di pembuka dibuang", before - local.content_seconds()) } else { String::new() })
+        });
         // Beri napas setelah kata terakhir, selama belum masuk kalimat berikutnya.
         if let Some(l) = local.segments.last_mut() {
             let next = words.iter().map(|w| w.start).find(|w| *w >= l.end - 0.05).unwrap_or(f64::INFINITY);
@@ -594,7 +621,7 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
         return Ok(());
     }
     db.flow(&cy, "posting", "mulai", if s.publishing_enabled { "Memasukkan klip ke antrean posting" } else { "Posting otomatis dimatikan, klip hanya disimpan di komputer" })?;
-    let queued = if s.publishing_enabled { publish::enqueue(&db, s, clip)? } else { vec![] };
+    let queued = if s.publishing_enabled { publish::enqueue(&db, &s.for_automation(&db.clip_automation(clip)?), clip)? } else { vec![] };
     if !queued.is_empty() {
         db.flow(&cy, "posting", "info", &format!("Tujuan: {}", queued.iter().map(|p| publish::platform_label(p)).collect::<Vec<_>>().join(", ")))?;
         db.set_clip_status(clip, ClipStatus::Queued, &format!("Diantrekan ke {} tujuan", queued.len()))?;
@@ -655,14 +682,14 @@ pub async fn manual(ctx: &Ctx, r: &ManualRequest) -> Result<i64> {
         Some(p) => {
             let t = media::load_transcript(&p)?;
             let req = PlanRequest {
-                source_id: &stem, title: &stem, channel: "", rule: &ChannelRule::General, anchor: Some(r.at), media_duration: Some(duration),
+                source_id: &stem, title: &stem, channel: "", rule: &ChannelRule::General, anchor: Some(r.at), media_duration: Some(duration), hint: None,
             };
             (timeline::plan(s, &s.work_dir.join("rencana"), &t, &req).await?.0, t)
         }
         None => match listen(s, &r.path, r.at - lim.max, r.at + lim.max).await {
             Ok(t) if !t.words.is_empty() => {
                 let req = PlanRequest {
-                    source_id: &stem, title: &stem, channel: "", rule: &ChannelRule::General, anchor: Some(r.at), media_duration: Some(duration),
+                    source_id: &stem, title: &stem, channel: "", rule: &ChannelRule::General, anchor: Some(r.at), media_duration: Some(duration), hint: None,
                 };
                 match timeline::plan(s, &s.work_dir.join("rencana"), &t, &req).await {
                     Ok((p, _)) => (p, t),
@@ -759,7 +786,7 @@ async fn url_clip(ctx: &Ctx, run: i64, id: &str, at: Option<f64>) -> Result<i64>
     let rule = s.channel(&entry.channel_id).map(|c| c.rule.clone()).unwrap_or(ChannelRule::General);
     ctx.say(&cy, "momen", "info", if at.is_some() { "Menyusun cerita di sekitar menit yang kamu pilih" } else { "Mencari satu momen utuh: awal, kejadian, penyelesaian, reaksi" });
     let made = timeline::plan(s, &s.work_dir.join("rencana"), &transcript, &PlanRequest {
-        source_id: id, title: &entry.title, channel: &name, rule: &rule, anchor: at, media_duration: duration,
+        source_id: id, title: &entry.title, channel: &name, rule: &rule, anchor: at, media_duration: duration, hint: None,
     })
     .await;
     let plan = match (made, at, duration) {
@@ -906,7 +933,7 @@ mod tests {
 
     #[test]
     fn fallback_plan_contains_anchor() {
-        let lim = Limits { min: 30.0, max: 100.0, target: 60.0 };
+        let lim = Limits { min: 30.0, max: 100.0, target: 60.0, words: vec![] };
         for at in [0.0, 5.0, 100.0, 299.0] {
             let p = plan_without_transcript(at, 300.0, &lim);
             let (a, b) = p.span().unwrap();

@@ -12,9 +12,10 @@ Rectangle {
     signal dipilih()
     Layout.fillWidth: true
     implicitHeight: besar ? 230 : 96
-    radius: 14
+    radius: 28
     color: hh.hovered ? Theme.accentSoft : Theme.panel
-    border { width: hh.hovered || activeFocus ? 2 : 1; color: hh.hovered || activeFocus ? Theme.accent : Theme.line }
+    border { width: hh.hovered || activeFocus ? 2 : 0; color: Theme.accent }
+    Behavior on color { ColorAnimation { duration: Theme.cepat } }
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
     Accessible.name: judul
@@ -26,8 +27,8 @@ Rectangle {
         anchors { fill: parent; margins: 22 }
         columns: root.besar ? 1 : 3
         columnSpacing: 20; rowSpacing: 12
-        Rectangle { Layout.preferredWidth: root.besar ? 72 : 48; Layout.preferredHeight: width; radius: width / 2; color: Theme.accent; Layout.alignment: root.besar ? Qt.AlignHCenter : Qt.AlignVCenter
-            Ikon { anchors.centerIn: parent; name: root.ikon; size: root.besar ? 36 : 25; color: "#1a0d05" } }
+        Bunga { Layout.preferredWidth: root.besar ? 84 : 56; Layout.preferredHeight: width; putar: hh.hovered; Layout.alignment: root.besar ? Qt.AlignHCenter : Qt.AlignVCenter
+            Ikon { anchors.centerIn: parent; name: root.ikon; size: root.besar ? 36 : 25; color: Theme.diAccent } }
         ColumnLayout {
             spacing: 4; Layout.fillWidth: true
             Txt { text: root.judul; bold: true; font.pixelSize: root.besar ? 21 : 17; Layout.fillWidth: true; horizontalAlignment: root.besar ? Text.AlignHCenter : Text.AlignLeft }

@@ -40,6 +40,7 @@ fn make_media(dir: &Path, id: &str, secs: u32) {
 fn settings(root: &Path) -> Settings {
     let mut s = Settings {
         ai_planner: false,
+        publishing_enabled: false,
         output_dir: root.join("hasil"),
         work_dir: root.join("kerja"),
         media_library_dir: root.join("media"),

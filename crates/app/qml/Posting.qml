@@ -22,8 +22,9 @@ ColumnLayout {
     Kartu {
         judul: "Posting otomatis"
         readonly property int tujuan: Object.keys((Store.sendiri ? Store.settings.accounts : Store.settings.openpost_accounts) || {}).length
-        Saklar { text: "Klip yang jadi langsung diposting"; checked: !!Store.settings.publishing_enabled; enabled: checked || parent.parent.tujuan > 0; Layout.fillWidth: true; onDiubah: on => { if (!Store.simpan({publishing_enabled: on})) checked = !on } }
-        Txt { text: parent.parent.tujuan ? "Biarkan mati dulu sampai kamu puas dengan hasil klipnya. Selama mati, kamu tetap bisa memposting satu per satu dari halaman Klip." : "Sambungkan minimal satu akun dulu."; dim: true; font.pixelSize: 13; Layout.fillWidth: true }
+        id: oto
+        Saklar { text: "Lewati revisi, langsung posting"; Layout.fillWidth: true; checked: !!Store.settings.publishing_enabled; onDiubah: on => { if (!Store.simpan({publishing_enabled: on})) checked = !on } }
+        Txt { text: !Store.settings.publishing_enabled ? "Klip menunggu di halaman Klip. Tonton, revisi kalau perlu, lalu pencet Posting." : oto.tujuan ? "Klip baru langsung diposting begitu selesai. Matikan kalau mau menonton atau merevisinya dulu." : "Klip baru akan langsung diposting setelah ada akun yang tersambung. Matikan kalau mau menontonnya dulu."; dim: true; font.pixelSize: 13; Layout.fillWidth: true }
         RowLayout {
             Txt { text: "Privasi YouTube"; dim: true; Layout.preferredWidth: 150 }
             Pilih { value: Store.settings.youtube_privacy; opsi: [{id: "public", name: "Publik"}, {id: "unlisted", name: "Tidak publik"}, {id: "private", name: "Pribadi"}]; onDipilih: i => Store.simpan({youtube_privacy: i}) }

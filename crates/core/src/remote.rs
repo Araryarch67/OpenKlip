@@ -101,7 +101,7 @@ fn answer(c: TcpStream, e: &Arc<Engine>, token: &str, seen: &AtomicI64, kind: &s
             Ok(Value::Null)
         }
         Some("quit") if kind != "layanan" => Err(anyhow::anyhow!("sudah terbuka di jendela lain")),
-        Some("quit") if e.busy() => Err(anyhow::anyhow!("OpenKlip sedang mengerjakan tugas dari Claude atau Codex di latar. Tunggu sampai selesai, lalu buka lagi.")),
+        Some("quit") if e.busy() => Err(anyhow::anyhow!("OpenKlip sedang mengerjakan tugas dari aplikasi AI di latar. Tunggu sampai selesai, lalu buka lagi.")),
         Some("quit") => {
             writeln!(&c, "{}", json!({"ok":null}))?;
             let _ = std::fs::remove_file(file());

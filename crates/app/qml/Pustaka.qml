@@ -7,7 +7,7 @@ Laman {
     judul: "Pustaka"
     info: Store.sendiri ? "Foto dan video yang sering dipakai di post" : "Media, link pendek, dan pemberitahuan dari OpenPost"
     lebar: 1000
-    aksi: Btn { visible: root.siap && !Store.sendiri; text: "Buka OpenPost"; tip: "Untuk fitur OpenPost yang belum ada di sini"; onClicked: Qt.openUrlExternally(Store.settings.openpost_url) }
+    aksi: Btn { visible: root.siap && !Store.sendiri; text: "Buka OpenPost"; tip: "Untuk fitur OpenPost yang belum ada di sini"; onClicked: Store.web(Store.settings.openpost_url) }
     property string tab: "Media"
     property var daftar: []
     property int total: 0
@@ -26,7 +26,7 @@ Laman {
     Terkunci {}
     RowLayout {
         visible: root.siap; spacing: 6
-        Repeater { model: Store.sendiri ? [] : ["Media", "Link", "Pemberitahuan"]; delegate: Btn { required property string modelData; text: modelData; on: root.tab === modelData; onClicked: root.tab = modelData } }
+        Grup { Repeater { model: Store.sendiri ? [] : ["Media", "Link", "Pemberitahuan"]; delegate: Btn { required property string modelData; text: modelData; on: root.tab === modelData; onClicked: root.tab = modelData } } }
         Item { Layout.fillWidth: true }
         Isian { id: cari; visible: root.tab === "Media"; placeholder: "Cari media"; Layout.preferredWidth: 220; Layout.fillWidth: false; onSelesai: root.muat() }
         Btn { id: unggah; visible: root.tab === "Media"; text: enabled ? "Unggah" : "Mengunggah…"; ikon: "unggah"; primary: true; onClicked: fd.open() }

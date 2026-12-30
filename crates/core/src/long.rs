@@ -106,20 +106,26 @@ pub fn needed(minutes: u32) -> usize {
 }
 
 /// Klip otomatis yang belum pernah masuk video panjang, bila jumlahnya sudah cukup.
+/// Klip otomatis yang belum masuk video panjang.
+pub fn unused(db: &Db) -> Result<Vec<i64>> {
+    let mut q = db.conn.prepare("SELECT plan_json FROM clips WHERE kind='long'")?;
+    let used: Vec<i64> = q.query_map([], |r| r.get::<_, String>(0))?.flatten().filter_map(|p| serde_json::from_str::<Request>(&p).ok()).flat_map(|r| r.clips).collect();
+    let mut q = db.conn.prepare("SELECT id FROM clips WHERE kind='auto' AND output_path IS NOT NULL AND status<>'failed' ORDER BY id")?;
+    let l: Vec<i64> = q.query_map([], |r| r.get(0))?.flatten().filter(|c| !used.contains(c)).collect();
+    Ok(l)
+}
+
 pub fn due(db: &Db, every: u32, minutes: u32) -> Result<Option<Vec<i64>>> {
     if every < 2 {
         return Ok(None);
     }
-    let mut q = db.conn.prepare("SELECT plan_json FROM clips WHERE kind='long'")?;
-    let used: Vec<i64> = q.query_map([], |r| r.get::<_, String>(0))?.flatten().filter_map(|p| serde_json::from_str::<Request>(&p).ok()).flat_map(|r| r.clips).collect();
-    let mut q = db.conn.prepare("SELECT id FROM clips WHERE kind='auto' AND output_path IS NOT NULL AND status<>'failed' ORDER BY id")?;
-    let mut l: Vec<i64> = q.query_map([], |r| r.get(0))?.flatten().filter(|c| !used.contains(c)).collect();
     let n = (every as usize).max(needed(minutes)).min(MAX_CLIPS);
-    if l.len() < n {
-        return Ok(None);
+    // Klip dari automation berbeda tidak dicampur, karena channel tujuannya juga berbeda.
+    let mut groups: std::collections::BTreeMap<String, Vec<i64>> = Default::default();
+    for c in unused(db)? {
+        groups.entry(db.clip_automation(c)?).or_default().push(c);
     }
-    l.truncate(n);
-    Ok(Some(l))
+    Ok(groups.into_values().find(|l| l.len() >= n).map(|mut l| { l.truncate(n); l }))
 }
 
 pub async fn produce(ctx: &Ctx, row: &ClipRow) -> Result<()> {
@@ -226,7 +232,14 @@ pub async fn produce(ctx: &Ctx, row: &ClipRow) -> Result<()> {
         return db.set_clip_status(clip, ClipStatus::Exported, "Diekspor lokal karena memuat klip manual");
     }
     db.set_clip_status(clip, ClipStatus::Ready, &format!("Video panjang siap ({})", pipeline::clock(info.duration)))?;
-    let queued = if req.auto && s.publishing_enabled { publish::enqueue(&db, s, clip)? } else { vec![] };
+    let mut from = req.clips.iter().map(|c| db.clip_automation(*c)).collect::<Result<Vec<_>>>()?;
+    from.sort();
+    from.dedup();
+    let one = from.len() == 1;
+    if one {
+        db.conn.execute("UPDATE clips SET automation=?2 WHERE id=?1", rusqlite::params![clip, from[0]])?;
+    }
+    let queued = if req.auto && s.publishing_enabled && one { publish::enqueue(&db, &s.for_automation(&from[0]), clip)? } else { vec![] };
     if queued.is_empty() {
         db.flow(&cy, "selesai", "ok", "Video panjang siap. Posting dari halaman Klip kalau sudah cocok")?;
     } else {
@@ -391,7 +404,7 @@ async fn part(ctx: &Ctx, cy: &str, r: &ClipRow, plan: Option<Plan>, work: &Path,
         Some(p) => p,
         None => extend(&plan, &all.words, &l, each * 1.2, bounds),
     };
-    let (video, from) = pipeline::source_video(ctx, cy, r, &plan, source.as_ref(), ch.as_ref(), work.join(format!("bahan-{}.mp4", r.id))).await?;
+    let (video, from) = pipeline::source_video(ctx, cy, r, &plan, source.as_ref(), ch.as_ref(), work.join(format!("footage-{}.mp4", r.id))).await?;
     let info = render::probe(s, &video).await?;
     let mut words = all.shifted(from).words;
     words.retain(|w| w.end > 0.0 && w.start < info.duration);
@@ -407,11 +420,13 @@ async fn part(ctx: &Ctx, cy: &str, r: &ClipRow, plan: Option<Plan>, work: &Path,
         l.end = l.end.min(info.duration);
     }
     if !words.is_empty() {
-        let quiet = fx::silences(s, &video.to_string_lossy(), 0.0, info.duration, 2.2).await.unwrap_or_default();
+        let quiet = fx::silences(s, &video.to_string_lossy(), 0.0, info.duration, 3.5).await.unwrap_or_default();
         // Adegan tanpa ucapan di sini adalah bagian ceritanya; hanya yang benar-benar hening yang dibuang.
         local.segments.iter_mut().filter(|g| g.role == Role::Setup).for_each(|g| g.role = Role::Action);
-        timeline::tighten(&mut local, &words, &quiet, each);
-        story::pace(&mut local, &story::stops(&words), 8.0);
+        timeline::tighten(&mut local, &words, &quiet, each, false);
+        let l = story::stops(&words);
+        story::finish(&mut local, &l, info.duration);
+        story::pace(&mut local, &l, 8.0);
     }
     let cam = pipeline::face(ctx, r.id, &video, &local, ch.as_ref().map(|c| c.facecam.as_str()).unwrap_or(""), &dir).await?;
     let bright = brightest(s, &video).await.unwrap_or(0.0);
@@ -902,7 +917,7 @@ mod tests {
         let seg = |start, end| Segment { start, end, role: Role::Action, emphasis: false };
         let p = Plan { segments: vec![seg(300.0, 320.0), seg(330.0, 350.0)], ..Default::default() };
         let l = story::stops(&[]);
-        let words: Vec<Word> = (0..600).map(|i| Word { start: i as f64, end: i as f64 + 0.5, text: "x".into() }).filter(|w| w.start > 350.0 || w.start as u32 % 3 == 0).collect();
+        let words: Vec<Word> = (0..600).map(|i| Word { start: i as f64, end: i as f64 + 0.5, text: "x".into() }).filter(|w| w.start > 350.0 || (w.start as u32).is_multiple_of(3)).collect();
         let x = extend(&p, &words, &story::stops(&words), 180.0, (0.0, 600.0));
         let (a, b) = x.span().unwrap();
         assert!((170.0..=192.0).contains(&(b - a)) && b - 350.0 > 300.0 - a, "{a} {b}");

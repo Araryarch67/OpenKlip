@@ -100,11 +100,20 @@ pub fn analyze_results(query: &str, v: &Value) -> Research {
     Research { query: query.into(), at: Some(Utc::now()), keywords, hashtags: hashtags.into_iter().take(10).map(|h| h.0).collect(), videos: n }
 }
 
-pub async fn research(ytdlp: &str, query: &str) -> Result<Research> {
+/// Hasil pencarian YouTube apa adanya: judul, penonton, dan durasi.
+pub async fn search(ytdlp: &str, query: &str) -> Result<Value> {
+    list(ytdlp, &format!("ytsearch30:{query}"), 30).await
+}
+
+pub async fn list(ytdlp: &str, target: &str, max: usize) -> Result<Value> {
     let mut c = proc::cmd(ytdlp);
-    c.args(["--flat-playlist", "-J", "--no-warnings", "--"]).arg(format!("ytsearch30:{query}"));
+    c.args(["--flat-playlist", "-J", "--no-warnings", "-I", &format!("1:{max}"), "--"]).arg(target);
     let out = proc::run(c, Duration::from_secs(90), "riset kata kunci").await?;
-    Ok(analyze_results(query, &serde_json::from_slice(&out.stdout)?))
+    Ok(serde_json::from_slice(&out.stdout)?)
+}
+
+pub async fn research(ytdlp: &str, query: &str) -> Result<Research> {
+    Ok(analyze_results(query, &search(ytdlp, query).await?))
 }
 
 /// Tambahkan kata kunci dan hashtag riset hanya bila relevan dengan isi klip.
@@ -134,6 +143,23 @@ pub fn optimize(copy: &mut ClipCopy, r: &Research, context: &str) {
         }
     }
     copy.hashtags.extend(shorts);
+}
+
+/// Gabungkan riset topik dengan riset channel; yang topik didahulukan.
+pub fn merge(a: Option<Research>, b: Option<Research>) -> Option<Research> {
+    let (Some(mut a), Some(b)) = (a.clone(), b.clone()) else { return a.or(b) };
+    for k in b.keywords {
+        if !a.keywords.iter().any(|x| x.text == k.text) {
+            a.keywords.push(k);
+        }
+    }
+    for h in b.hashtags {
+        if !a.hashtags.contains(&h) {
+            a.hashtags.push(h);
+        }
+    }
+    a.videos += b.videos;
+    Some(a)
 }
 
 fn capitalize(s: &str) -> String {

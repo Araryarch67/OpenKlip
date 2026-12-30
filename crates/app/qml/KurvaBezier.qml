@@ -7,7 +7,7 @@ Rectangle {
     property var ed
     property string ease
     signal jadi(string e)
-    implicitHeight: 150; radius: 8; color: Theme.bg; border.color: Theme.line
+    implicitHeight: 150; radius: Theme.r; color: Theme.bg; border.color: Theme.line
     function baca(e) { return e.startsWith("b:") ? e.slice(2).split(",").map(Number) : e === "halus" ? [0.333, 0, 0.667, 1] : [0.333, 0.333, 0.667, 0.667] }
     property var b: baca(ease)
     onEaseChanged: b = baca(ease)

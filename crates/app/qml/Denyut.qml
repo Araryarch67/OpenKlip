@@ -6,12 +6,10 @@ Btn {
     id: root
     property bool tunjuk: enabled
     primary: true
-    font.pixelSize: 16
-    topPadding: 13; bottomPadding: 13; leftPadding: 24; rightPadding: 24
     Rectangle {
         z: -1; visible: root.tunjuk && root.visible
         anchors.centerIn: parent
-        width: parent.width + 2 * tebal; height: parent.height + 2 * tebal; radius: Theme.r + tebal
+        width: parent.width + 2 * tebal; height: parent.height + 2 * tebal; radius: height / 2
         property real tebal: 0
         color: "transparent"; border.color: Theme.accent; border.width: 3
         opacity: 1 - tebal / 14

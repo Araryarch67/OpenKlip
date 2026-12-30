@@ -53,6 +53,7 @@ struct State {
     apps: (bool, bool, String),
     /// Naik tiap kali aplikasi dibuka lagi saat jendelanya tersembunyi.
     raise: u64,
+    phone: Option<crate::phone::Phone>,
     paused: bool,
     next_run: Option<DateTime<Utc>>,
     job: Option<Job>,
@@ -70,6 +71,9 @@ struct State {
     preview: Option<PathBuf>,
     outro_preview: Option<PathBuf>,
     preparing: usize,
+    /// Riset yang sedang berjalan selama jeda.
+    learning: Option<String>,
+    learn_after: Option<DateTime<Utc>>,
     /// Olahan klip berefek yang sedang berjalan atau sudah gagal, supaya tidak diulang.
     baking: HashSet<PathBuf>,
 }
@@ -151,6 +155,7 @@ impl Engine {
         std::fs::write(dir.join("openklip.png"), include_bytes!("../assets/openklip.png"))?;
         let db = Db::open(&paths::db_path())?;
         let settings = db.load_settings()?;
+        db.conn.execute("UPDATE revisions SET status='failed', reply='Terputus karena aplikasi ditutup' WHERE status='running'", [])?;
         db.save_settings(&settings)?;
         for d in [&settings.output_dir, &settings.work_dir, &settings.media_library_dir] {
             std::fs::create_dir_all(d).ok();
@@ -159,7 +164,8 @@ impl Engine {
             "UPDATE animations SET error='Terputus saat aplikasi ditutup', status=CASE WHEN script_json IS NULL THEN 'failed' ELSE 'review' END WHERE status IN ('writing','rendering')",
             [],
         )?;
-        let mut st = State { paused: db.get_state("paused")?.as_deref() == Some("1"), settings, ..Default::default() };
+        let mut st = State {
+                phone: None, paused: db.get_state("paused")?.as_deref() == Some("1"), settings, ..Default::default() };
         if let Some(v) = db.get_state("editor")?.and_then(|r| serde_json::from_str::<Value>(&r).ok())
             && let Ok(d) = serde_json::from_value::<Doc>(v["doc"].clone())
         {
@@ -190,7 +196,7 @@ impl Engine {
         self.st.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn db(&self) -> MutexGuard<'_, Db> {
+    pub(crate) fn db(&self) -> MutexGuard<'_, Db> {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -225,6 +231,7 @@ impl Engine {
     // ---------- latar ----------
 
     fn boot(&self) {
+        self.phone_sync();
         self.spawn(|e| async move {
             let mut last = String::new();
             loop {
@@ -275,6 +282,14 @@ impl Engine {
         });
         self.spawn(|e| async move {
             loop {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                if e.settings().seo_research_enabled {
+                    e.clone().learn(false).await;
+                }
+            }
+        });
+        self.spawn(|e| async move {
+            loop {
                 e.publish_tick().await;
                 tokio::time::sleep(Duration::from_secs(10)).await;
             }
@@ -306,7 +321,16 @@ impl Engine {
             }
         };
         if start {
-            let _ = self.run("auto");
+            let (s, next) = (self.settings(), self.st().next_run.unwrap_or_else(Utc::now));
+            match crate::pace::rest(&self.db(), &s, next) {
+                Ok(Some(why)) => {
+                    self.spawn(move |e| async move { e.rest(why).await });
+                    return;
+                }
+                Ok(None) => {}
+                Err(x) => tracing::error!("giliran riset: {x:#}"),
+            }
+            let _ = self.run("auto", "");
         }
     }
 
@@ -327,6 +351,11 @@ impl Engine {
         let task = self.rt.spawn(async move {
             let r = work.await;
             e.st().job = None;
+            match e.prune() {
+                Ok((n, b)) if n > 0 => e.notice("ok", format!("{n} klip lama dihapus otomatis, {} ruang kembali", crate::clean::size(b))),
+                Err(x) => tracing::warn!("hapus klip lama: {x:#}"),
+                _ => {}
+            }
             match r {
                 Ok(Some(m)) => e.notice("ok", m),
                 Ok(None) => {}
@@ -339,9 +368,81 @@ impl Engine {
         Ok(())
     }
 
-    fn run(&self, kind: &'static str) -> Result<()> {
-        self.begin("run", "Mencari satu momen", move |e| async move {
-            Ok(match pipeline::run_auto(&e.ctx(), kind).await? {
+    fn prune(&self) -> Result<(usize, u64)> {
+        let (s, e) = (self.settings(), self.st().editor_clip);
+        crate::clean::prune(&self.db(), &s, e)
+    }
+
+    /// Putaran rehat: tidak membuat atau memposting klip, waktunya untuk riset.
+    async fn rest(self: Arc<Self>, why: String) {
+        let cycle = {
+            let db = self.db();
+            let n: i64 = db.conn.query_row("SELECT COUNT(DISTINCT cycle)+1 FROM flow WHERE cycle LIKE 's%'", [], |r| r.get(0)).unwrap_or(1);
+            let c = format!("s{n}");
+            let _ = db.flow(&c, "mulai", "ok", &format!("Putaran riset dimulai. {why}"));
+            c
+        };
+        for _ in 0..2 {
+            self.clone().learn(true).await;
+        }
+        let _ = self.db().flow(&cycle, "selesai", "ok", "Riset selesai. Hasilnya dipakai di putaran berikutnya");
+    }
+
+    /// Selama menunggu putaran berikutnya: pelajari video ramai di sekitar channel yang dipantau.
+    async fn learn(self: Arc<Self>, now: bool) {
+        for _ in 0..3 {
+            let s = self.settings();
+            let Some((id, name)) = crate::learn::due(&self.db(), &s, if now { Utc::now() + Span::days(1) } else { Utc::now() }) else { return };
+            {
+                let mut st = self.st();
+                let waiting = st.next_run.is_some_and(|n| n - Utc::now() > Span::seconds(40));
+                if st.job.is_some() || !now && (!waiting || st.paused || st.learn_after.is_some_and(|t| Utc::now() < t)) || st.learning.is_some() {
+                    return;
+                }
+                st.learning = Some(name.clone());
+            }
+            let cycle: String = self.db().conn.query_row("SELECT cycle FROM flow ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap_or_else(|_| "r0".into());
+            let r = crate::learn::study(&self.db, &s, &id, &name).await;
+            let mut st = self.st();
+            st.learning = None;
+            let (level, m) = match &r {
+                Ok(m) => ("ok", m.clone()),
+                Err(e) => {
+                    // Internet putus atau YouTube menolak: jangan dicoba terus-menerus.
+                    st.learn_after = Some(Utc::now() + Span::minutes(10));
+                    ("info", format!("Riset {name} belum berhasil: {e:#}"))
+                }
+            };
+            drop(st);
+            let _ = self.db().flow(&cycle, "riset", level, &m);
+            if r.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Satu putaran. `which` kosong = automation berikutnya menurut giliran.
+    fn run(&self, kind: &'static str, which: &str) -> Result<()> {
+        const LAST: &str = "automation_terakhir";
+        let mut ctx = self.ctx();
+        let last = self.db().get_state(LAST)?.unwrap_or_default();
+        let s = &ctx.settings;
+        let next = match which {
+            "" => s.next_automation(&last),
+            id => Some(s.automations.iter().find(|a| a.id == id && a.channels.iter().any(|c| s.channel(c).is_some())).context("pilih dulu channel untuk automation ini")?),
+        }.map(|a| (a.id.clone(), a.name.clone()));
+        if next.is_none() && !s.automations.is_empty() {
+            bail!("belum ada automation yang siap: nyalakan satu dan pilih channel-nya");
+        }
+        let label = next.as_ref().map_or("Mencari satu momen".into(), |(_, n)| format!("Mencari satu momen untuk {n}"));
+        if let Some((id, _)) = &next {
+            ctx.settings = ctx.settings.for_automation(id);
+        }
+        self.begin("run", &label, move |e| async move {
+            if let Some((id, _)) = next {
+                e.db().set_state(LAST, &id)?;
+            }
+            Ok(match pipeline::run_auto(&ctx, kind).await? {
                 pipeline::Outcome::Clip(_) => Some("Klip baru siap".into()),
                 pipeline::Outcome::Exhausted => (kind == "manual").then(|| "Kandidat habis. Alasannya ada di Ringkasan.".into()),
             })
@@ -356,6 +457,7 @@ impl Engine {
                 return; // selesai sendiri tepat sebelum dihentikan
             }
             let _ = pipeline::mark_stopped(&e.db);
+            let _ = e.db().conn.execute("UPDATE revisions SET status='failed', reply='Dihentikan' WHERE status='running'", []);
             let _ = e.db().conn.execute("UPDATE animations SET status='review', error='Dihentikan' WHERE status='rendering'", []);
             e.st().job = None;
             e.notice("info", "Pekerjaan dihentikan");
@@ -438,10 +540,47 @@ impl Engine {
         self.db().save_settings(&n)?;
         s.settings = n;
         drop(s);
+        self.phone_sync();
         if moved {
             self.rt.spawn_blocking(|| secrets::delete(secrets::OPENPOST_TOKEN));
         }
         Ok(())
+    }
+
+    // ---------- remote HP ----------
+
+    /// Samakan server HP dengan pengaturannya. Layanan latar MCP tidak pernah membukanya.
+    fn phone_sync(&self) {
+        let (want, on) = { let s = self.st(); (s.settings.phone && self.schedule, s.phone.is_some()) };
+        if want && !on {
+            self.spawn(|e| async move {
+                match crate::phone::start(&e).await {
+                    Ok(p) => {
+                        let mut s = e.st();
+                        if s.settings.phone && s.phone.is_none() {
+                            s.phone = Some(p);
+                        }
+                    }
+                    Err(x) => e.notice("error", format!("Remote HP tidak bisa dinyalakan: {x:#}")),
+                }
+            });
+        } else if !want && on {
+            self.st().phone = None;
+        }
+    }
+
+    pub(crate) fn phone_on(&self) -> bool {
+        self.st().phone.is_some()
+    }
+
+    pub(crate) fn phone_pin(&self, f: impl FnOnce(&mut crate::phone::Phone) -> bool) -> bool {
+        self.st().phone.as_mut().is_some_and(f)
+    }
+
+    fn phone_info(&self) -> Value {
+        let mut v = self.st().phone.as_mut().map_or_else(|| json!({"on":false}), |p| p.info());
+        v["devices"] = crate::phone::devices(self).iter().map(|d| json!({"name":d["name"],"at":d["at"]})).collect();
+        v
     }
 
     // ---------- akun langsung ----------
@@ -487,7 +626,7 @@ impl Engine {
         let mut map = self.settings().accounts;
         for a in &list {
             self.db().save_account(&AccountRow { id: a.id.clone(), platform: a.platform.into(), name: a.name.clone(), active: true, error: None, followers: a.followers })?;
-            map.entry(a.platform.into()).or_insert_with(|| a.id.clone());
+            map.entry(a.platform.into()).or_insert_with(|| vec![a.id.clone()]);
         }
         self.save_settings(&json!({"accounts":map}))?;
         Ok(format!("Tersambung: {}", list.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")))
@@ -499,8 +638,11 @@ impl Engine {
         }
         self.db().delete_account(id)?;
         let mut map = self.settings().accounts;
-        map.retain(|_, v| v != id);
-        self.save_settings(&json!({"accounts":map}))?;
+        map.values_mut().for_each(|l| l.retain(|v| v != id));
+        map.retain(|_, l| !l.is_empty());
+        let mut auto = self.settings().automations;
+        auto.iter_mut().for_each(|a| a.accounts.retain(|x| x != id));
+        self.save_settings(&json!({"accounts":map,"automations":auto}))?;
         let id = id.to_string();
         self.spawn(|e| async move {
             if let Err(x) = e.hub.forget(&id).await {
@@ -710,11 +852,11 @@ impl Engine {
 
     // ---------- klip ----------
 
-    fn post_clip(&self, clip: i64) -> Result<String> {
-        let s = self.settings();
+    fn post_clip(&self, clip: i64, only: Option<Vec<String>>) -> Result<String> {
+        let s = self.settings().for_automation(&self.db().clip_automation(clip).context("klip tidak ditemukan")?);
         let own = s.own_posting();
-        if s.targets().is_empty() || (!own && self.st().token.is_none()) {
-            bail!("hubungkan akun medsos dulu di Pengaturan › Posting");
+        if only.is_none() && s.targets().is_empty() || (!own && self.st().token.is_none()) {
+            bail!(if s.automation.is_empty() { "hubungkan akun medsos dulu di Pengaturan › Posting" } else { "automation klip ini belum punya akun tujuan. Pilih akunnya dulu." });
         }
         if !own && !s.publishing_enabled {
             bail!("posting masih dimatikan. Nyalakan dulu di Pengaturan › Posting.");
@@ -727,7 +869,14 @@ impl Engine {
         if ![ClipStatus::Ready.code(), ClipStatus::Queued.code()].contains(&c.status.as_str()) {
             bail!("klip belum siap diposting");
         }
-        let n = enqueue(&db, &s, clip)?.len();
+        if crate::revise::running(&db, clip)? {
+            bail!("klip ini sedang direvisi. Tunggu selesai, tonton, baru posting.");
+        }
+        let n = match &only {
+            Some(l) if own => crate::publish::enqueue_to(&db, clip, l)?,
+            Some(_) => bail!("pilih akun per klip hanya bisa di posting langsung"),
+            None => enqueue(&db, &s, clip)?.len(),
+        };
         if n == 0 {
             bail!(if c.kind == crate::long::KIND { "video panjang hanya terbit di YouTube. Hubungkan akun YouTube dulu." } else { "belum ada akun tujuan yang dipilih" });
         }
@@ -1005,6 +1154,36 @@ impl Engine {
                     Ok(Some(if n == 0 { "Beat tidak terdeteksi".into() } else { format!("{n} beat diberi marker. Klip otomatis nempel ke marker saat digeser.") }))
                 });
             }
+            "editor.beat_cut" => {
+                let i = a["id"].as_u64().context("pilih musik di timeline dulu")? as u32;
+                let au = self.st().editor.doc.audio.iter().find(|x| x.id == i).cloned().context("pilih musik di timeline dulu")?;
+                let (every, fit) = (a["every"].as_u64().unwrap_or(4) as usize, a["fit"].as_bool().unwrap_or(false));
+                self.prepare("Tidak bisa dipotong mengikuti beat", move |e| async move {
+                    let b: Vec<f64> = fx::beats(&s, &au.src, au.inp, au.dur).await?.iter().map(|t| editor::snap(au.start + t - au.inp)).collect();
+                    let mut n = 0;
+                    e.edit(|d| {
+                        d.unlocked(Kind::Video)?;
+                        if !d.audio.iter().any(|x| x.id == au.id && x.start == au.start && x.inp == au.inp) {
+                            bail!("musiknya berubah selama diperiksa, coba lagi");
+                        }
+                        n = d.beat_cut(&b, every, fit)?;
+                        Ok(())
+                    })?;
+                    Ok(Some(if n == 0 { "Tidak ada klip yang bisa dipotong di beat".into() } else { format!("{n} potongan sekarang jatuh di beat") }))
+                });
+            }
+            "editor.speak" => {
+                let (say, engine) = (text(a, "text").trim().to_string(), text(a, "engine").to_string());
+                if say.is_empty() || say.chars().count() > 3000 {
+                    bail!("tulis kalimatnya dulu, paling banyak 3000 huruf");
+                }
+                let t = a["t"].as_f64().unwrap_or(0.0).max(0.0);
+                self.prepare("Teks tidak bisa dibacakan", move |e| async move {
+                    let p = crate::voice::speak(&s, &say, &engine).await?;
+                    e.import_media(&p, t).await?;
+                    Ok(Some("Suaranya sudah ada di track Audio".into()))
+                });
+            }
             "editor.freeze" | "editor.save_frame" => {
                 let v = self.video_at(a)?;
                 let t = a["t"].as_f64().unwrap_or(0.0).clamp(v.start, v.start + v.dur - 0.05);
@@ -1187,6 +1366,36 @@ impl Engine {
         Ok(Value::Null)
     }
 
+    /// Campuran suara seluruh timeline, sama dengan yang masuk hasil ekspor. `null` selama masih diolah.
+    fn mixed(&self) -> Result<Value> {
+        let s = self.settings();
+        let doc = self.st().editor.doc.clone();
+        if doc.effective().duration() <= 0.0 {
+            return Ok(Value::Null);
+        }
+        let p = crate::sound::mix_path(&s, &doc)?;
+        if p.exists() {
+            return Ok(json!(p));
+        }
+        if self.st().baking.insert(p.clone()) {
+            self.spawn(|e| async move {
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                let now = e.st().editor.doc.clone();
+                let still = crate::sound::mix_path(&s, &now).is_ok_and(|x| x == p);
+                let r = if still { crate::sound::mix(&s, &doc).await.map(|_| ()) } else { Ok(()) };
+                let mut st = e.st();
+                st.baking.remove(&p);
+                st.editor_rev += 1;
+                if let Err(x) = r {
+                    st.baking.insert(p);
+                    drop(st);
+                    e.notice("error", format!("Suara tidak bisa dicampur: {x:#}"));
+                }
+            });
+        }
+        Ok(Value::Null)
+    }
+
     /// Siapkan video atau foto untuk trek video, beserta lebar / tingginya. `None` bila bukan gambar.
     async fn video_source(&self, path: &Path) -> Result<Option<(VideoItem, f64)>> {
         let s = self.settings();
@@ -1348,6 +1557,69 @@ impl Engine {
         Ok(())
     }
 
+    /// Proyek yang sedang terbuka mengikuti versi klip yang baru; Undo di editor tetap bisa mundur.
+    fn reopen(&self, clip: i64, doc: Option<Doc>) -> Result<()> {
+        let mut s = self.st();
+        if let Some(doc) = doc.filter(|_| s.editor_clip == Some(clip)) {
+            s.editor.edit(|d| { *d = doc; Ok(()) })?;
+            s.editor_rev += 1;
+            self.save_editor(&s)?;
+        }
+        Ok(())
+    }
+
+    /// Revisi oleh AI. Hasilnya menunggu dilihat pengguna, tidak pernah diposting sendiri.
+    fn revise(&self, clip: i64, note: &str) -> Result<()> {
+        if !(3..=2000).contains(&note.chars().count()) {
+            bail!("tulis dulu apa yang mau diubah");
+        }
+        let open = { let s = self.st(); (s.editor_clip == Some(clip)).then(|| s.editor.doc.clone()) };
+        let (c, doc) = {
+            let db = self.db();
+            if !db.publications_for_clip(clip)?.is_empty() {
+                bail!("klip sudah masuk antrean posting, jadi tidak bisa direvisi lagi");
+            }
+            (db.clip(clip)?.context("klip tidak ditemukan")?, open.or(db.clip_doc(clip)?).context("klip ini tidak bisa diedit")?)
+        };
+        if ![ClipStatus::Ready.code(), ClipStatus::Exported.code()].contains(&c.status.as_str()) {
+            bail!("klip belum siap direvisi");
+        }
+        let note = note.to_string();
+        self.begin("revise", "Merevisi klip", move |e| async move {
+            let rid = crate::revise::begin(&e.db(), clip, "agent", &note)?;
+            match e.revised(clip, rid, &c, &doc, &note).await {
+                Ok(m) => Ok(Some(format!("Revisi selesai, cek hasilnya. {m}"))),
+                Err(x) => {
+                    crate::revise::finish(&e.db(), rid, Err(&format!("{x:#}")))?;
+                    Err(x.context("revisi belum jadi"))
+                }
+            }
+        })
+    }
+
+    async fn revised(&self, clip: i64, rid: i64, c: &crate::db::ClipRow, doc: &Doc, note: &str) -> Result<String> {
+        let s = self.settings();
+        let dir = pipeline::clip_dir(&s, clip);
+        let r = crate::revise::ask(&s, &dir.join("revisi"), c, doc, note).await?;
+        let out = pipeline::output_path(&s, &r.title, clip);
+        // Nomor revisi menjamin versi sebelumnya tidak tertimpa.
+        let out = out.with_file_name(format!("{}-r{rid}.mp4", out.file_stem().unwrap_or_default().to_string_lossy()));
+        let wm = Some(PathBuf::from(&s.watermark_path)).filter(|p| !p.as_os_str().is_empty() && p.exists());
+        let (info, engine) = render::render_doc(&s, &r.doc, wm.as_deref(), &out, &dir).await?;
+        {
+            let db = self.db();
+            db.set_clip_output(clip, &out.to_string_lossy(), info.duration, &r.title, &r.description, &r.hashtags)?;
+            db.set_clip_doc(clip, &r.doc)?;
+            let hook = r.doc.text.first().map(|t| t.text.clone()).unwrap_or_default();
+            let tags: Vec<String> = r.hashtags.split_whitespace().map(String::from).collect();
+            db.set_clip_seo(clip, &seo::score(&r.title, &hook, &r.description, &tags, info.duration, None))?;
+            db.clip_event(clip, if c.kind == "manual" { ClipStatus::Exported } else { ClipStatus::Ready }, &format!("Direvisi AI ({engine}, {:.0} dtk)", info.duration))?;
+            crate::revise::finish(&db, rid, Ok((&out, &r.reply)))?;
+        }
+        self.reopen(clip, Some(r.doc))?;
+        Ok(r.reply)
+    }
+
     fn export(&self, title: String, format: String) -> Result<()> {
         let (doc, clip) = {
             let mut s = self.st();
@@ -1387,6 +1659,11 @@ impl Engine {
             // Klip yang sudah masuk antrean tidak diubah; hasil edit menjadi klip baru.
             let existing = clip.filter(|c| e.db().publications_for_clip(*c).map(|p| p.is_empty()).unwrap_or(false));
             let old = existing.and_then(|c| e.db().clip(c).ok().flatten());
+            // Versi sebelum diedit sendiri juga bisa dikembalikan.
+            let rid = match &old {
+                Some(c) if c.output_path.is_some() => Some(crate::revise::begin(&e.db(), c.id, "manual", "")?),
+                _ => None,
+            };
             let id = match &old {
                 Some(c) => c.id,
                 None => new_clip(&doc)?,
@@ -1403,6 +1680,9 @@ impl Engine {
             let (info, engine) = match r {
                 Ok(x) => x,
                 Err(x) => {
+                    if let Some(r) = rid {
+                        crate::revise::finish(&db, r, Err(&format!("{x:#}")))?;
+                    }
                     // Klip lama tetap utuh; hanya klip baru yang gagal ditandai.
                     if old.is_none() {
                         db.set_clip_status(id, ClipStatus::Failed, &format!("{x:#}"))?;
@@ -1418,6 +1698,9 @@ impl Engine {
             db.set_clip_seo(id, &seo::score(&title, &hook, &desc, &list, info.duration, None))?;
             let st = if old.as_ref().map(|c| c.kind == "manual").unwrap_or(false) { ClipStatus::Exported } else { ClipStatus::Ready };
             db.set_clip_status(id, st, &format!("Diekspor dari editor ({engine}, {:.0} dtk)", info.duration))?;
+            if let Some(r) = rid {
+                crate::revise::finish(&db, r, Ok((&out, "Diedit sendiri di Editor")))?;
+            }
             drop(db);
             let mut s = e.st();
             // Pengguna mungkin sudah membuka proyek lain selama ekspor.
@@ -1506,9 +1789,9 @@ impl Engine {
         let mut v = snapshot::build(&self.db(), &settings)?;
         let s = self.st();
         let extra = json!({
-            "raise": s.raise, "paused": s.paused, "next_run": s.next_run,
+            "raise": s.raise, "learning": s.learning, "paused": s.paused, "next_run": s.next_run,
             "job": s.job.as_ref().map(|j| json!({"kind":j.kind,"label":j.label,"since":j.since})),
-            "linking": s.linking.as_ref().map(|l| json!({"app":l.0,"url":l.1})), "apps": {"google":s.apps.0,"meta":s.apps.1,"google_project":s.apps.2},
+            "linking": s.linking.as_ref().map(|l| json!({"app":l.0,"url":l.1})), "apps": {"google":s.apps.0,"meta":s.apps.1,"google_project":s.apps.2,"in_file":crate::secrets::in_file()},
             "openpost": {
                 "connected": s.token.is_some(), "login": s.conn.login, "url": s.conn.url, "code": s.conn.code, "message": s.conn.message, "local": s.conn.local,
                 "workspaces": s.conn.workspaces.iter().map(|w| json!({"id":w.id,"name":w.name})).collect::<Vec<_>>(), "accounts": s.conn.accounts,
@@ -1532,7 +1815,7 @@ impl Engine {
             async move {
                 let r = async {
                     // Olah foto berat, jadi tidak di utas antarmuka.
-                    if name == "photo.process" || name == "upload.check" {
+                    if name == "photo.process" || name.starts_with("upload.") || name.starts_with("link.") || ["clip.storage", "learn.get"].contains(&name.as_str()) {
                         return tokio::task::spawn_blocking(move || e.call(&name, &a)).await?;
                     }
                     let s = e.settings();
@@ -1562,7 +1845,7 @@ impl Engine {
         };
         let item = || a["id"].as_u64().map(|x| x as u32).context("pilih klip di timeline dulu");
         match name {
-            "run.now" => self.run("manual")?,
+            "run.now" => self.run("manual", text(a, "automation"))?,
             "run.stop" => self.stop()?,
             "run.pause" => {
                 let p = a["paused"].as_bool().unwrap_or(true);
@@ -1570,9 +1853,11 @@ impl Engine {
                 self.st().paused = p;
             }
             "settings.save" => self.save_settings(a)?,
+            "phone.info" => return Ok(self.phone_info()),
+            "phone.forget" => crate::phone::forget(self)?,
             "flow.list" => return Ok(json!(snapshot::cycles(&self.db())?)),
             "flow.get" => return Ok(json!(snapshot::flow(&self.db(), text(a, "cycle"))?)),
-            "mcp.info" => return Ok(crate::mcp_server::info()),
+            "mcp.info" => return Ok(crate::mcp_server::info(&self.settings())),
             "mcp.connect" => {
                 let app = text(a, "app").to_string();
                 let s = self.settings();
@@ -1653,6 +1938,42 @@ impl Engine {
                     Ok(Some("Klip dari video siap ditonton".into()))
                 })?;
             }
+            "clip.delete" => {
+                let i = id(a)?;
+                let s = self.settings();
+                {
+                    let st = self.st();
+                    if let Some(j) = &st.job {
+                        bail!("tunggu sampai selesai: {}", j.label);
+                    }
+                    if st.editor_clip == Some(i) {
+                        bail!("klip ini sedang terbuka di editor. Buka proyek lain atau buat proyek baru di editor dulu");
+                    }
+                }
+                let n = crate::clean::delete(&self.db(), &s, i)?;
+                self.notice("ok", format!("Klip dihapus, {} ruang kembali", crate::clean::size(n)));
+            }
+            "clip.storage" => {
+                let (s, e) = (self.settings(), self.st().editor_clip);
+                return crate::clean::storage(&self.db(), &s, e);
+            }
+            "clip.clean" => {
+                if let Some(j) = &self.st().job {
+                    bail!("tunggu sampai selesai: {}", j.label);
+                }
+                let (n, b) = self.prune()?;
+                self.notice("ok", if n > 0 { format!("{n} klip lama dihapus, {} ruang kembali", crate::clean::size(b)) } else { "Tidak ada klip lama yang perlu dihapus".into() });
+            }
+            "learn.get" => {
+                let s = self.settings();
+                return Ok(crate::learn::report(&self.db(), &s));
+            }
+            "learn.now" => {
+                if self.st().learning.is_some() {
+                    bail!("riset sedang berjalan");
+                }
+                self.spawn(|e| async move { e.learn(true).await });
+            }
             "clip.long" => {
                 let clips: Vec<i64> = a["clips"].as_array().into_iter().flatten().filter_map(|c| c.as_i64()).collect();
                 let title = text(a, "title").to_string();
@@ -1665,7 +1986,16 @@ impl Engine {
                     Ok(Some("Video panjang selesai".into()))
                 })?;
             }
-            "clip.post" => return ok(&self.post_clip(id(a)?)?),
+            "clip.revise" => self.revise(id(a)?, text(a, "note").trim())?,
+            "clip.revise_undo" => {
+                let clip = id(a)?;
+                if let Some(j) = &self.st().job {
+                    bail!("tunggu sampai selesai: {}", j.label);
+                }
+                let doc = crate::revise::undo(&self.db(), clip)?;
+                self.reopen(clip, doc)?;
+            }
+            "clip.post" => return ok(&self.post_clip(id(a)?, a.get("accounts").map(|l| serde_json::from_value(l.clone())).transpose().context("accounts harus daftar ID akun")?)?),
             "clip.copy" => self.set_copy(a)?,
             "publication.retry" => {
                 if !self.db().requeue_publication(text(a, "id"))? {
@@ -1785,7 +2115,8 @@ impl Engine {
                 return self.edit(|d| d.paste_attributes(&c, &l));
             }
             "editor.track" => {
-                let on = a["on"].as_bool().context("isi on dengan true atau false")?;
+                let gain = a["gain_db"].as_f64();
+                let on = a["on"].as_bool().or(gain.map(|_| true)).context("isi on dengan true atau false")?;
                 let (t, k) = (text(a, "track").to_string(), text(a, "key").to_string());
                 return self.edit(|d| {
                     let t = match t.as_str() {
@@ -1795,6 +2126,10 @@ impl Engine {
                         "text" => &mut d.tracks.text,
                         _ => bail!("track harus video, overlay, audio, atau text"),
                     };
+                    if let Some(g) = gain {
+                        t.gain_db = g.clamp(-60.0, 20.0);
+                        return Ok(());
+                    }
                     match k.as_str() {
                         "lock" => t.lock = on,
                         "hide" => t.hide = on,
@@ -1803,6 +2138,23 @@ impl Engine {
                         _ => bail!("key harus lock, hide, mute, atau solo"),
                     }
                     Ok(())
+                });
+            }
+            "editor.loudness" => {
+                let i = text(a, "id").to_string();
+                if !crate::sound::LOUDS.iter().any(|l| l.0 == i) {
+                    bail!("pilihan volume akhir tidak dikenal");
+                }
+                return self.edit(|d| {
+                    d.loudness = i;
+                    Ok(())
+                });
+            }
+            "editor.volume_key" => {
+                let (i, t) = (item()?, num("t"));
+                return self.edit(|d| {
+                    d.guard(i)?;
+                    d.volume_key(i, t, text(a, "action"), a["db"].as_f64())
                 });
             }
             "editor.guides" => {
@@ -2063,8 +2415,16 @@ impl Engine {
                 std::fs::write(&out, body)?;
                 return ok(&format!("Tersimpan: {}", out.display()));
             }
-            "editor.scenes" | "editor.silence" | "editor.beats" | "editor.freeze" | "editor.save_frame" | "editor.transcribe" | "editor.fillers" | "editor.translate" => self.editor_task(name, a)?,
+            "editor.scenes" | "editor.silence" | "editor.beats" | "editor.beat_cut" | "editor.speak" | "editor.freeze" | "editor.save_frame" | "editor.transcribe" | "editor.fillers" | "editor.translate" => self.editor_task(name, a)?,
             "editor.baked" => return self.baked(item()?),
+            "editor.mix" => return self.mixed(),
+            "editor.voices" => return Ok(json!(crate::voice::engines(&self.settings()).iter().map(|e| json!({"id":e.0,"name":e.1})).collect::<Vec<_>>())),
+            "upload.shorts" => return Ok(json!(self.rt.block_on(crate::upload::shorts(&self.settings(), &local_path(text(a, "path"))))?)),
+            "link.open" => crate::link::open(text(a, "target"))?,
+            "link.pick" => {
+                let l: Vec<String> = a["globs"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+                return Ok(json!(crate::link::pick(text(a, "title"), text(a, "name"), &l, a["many"].as_bool().unwrap_or(false))?));
+            }
             "upload.check" => return self.rt.block_on(crate::upload::check(&self.settings(), &local_path(text(a, "path")))),
             "photo.process" => {
                 let adj: photo::Adjust = serde_json::from_value(a["adjust"].clone()).unwrap_or_default();

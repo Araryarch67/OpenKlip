@@ -24,6 +24,8 @@ pub struct MetricRow {
     pub publication_id: String,
     pub platform: String,
     pub channel_id: String,
+    /// Gaya pembuka klipnya, lihat `learn::STYLES`.
+    pub opening: String,
     pub published_at: DateTime<Utc>,
     pub sample: MetricSample,
 }
@@ -152,6 +154,7 @@ mod tests {
     fn row(ch: &str, views: i64, age: i64) -> MetricRow {
         let p: DateTime<Utc> = "2026-12-01T12:00:00Z".parse().unwrap();
         MetricRow {
+            opening: String::new(),
             publication_id: String::new(), platform: "youtube".into(), channel_id: ch.into(), published_at: p,
             sample: MetricSample { captured_at: p + Duration::hours(age), views: Some(views), likes: Some(views / 10), ..Default::default() },
         }

@@ -7,7 +7,7 @@ Rectangle {
     property string path
     property alias muted: au.muted
     color: "black"
-    radius: 10
+    radius: Theme.r
     clip: true
     onPathChanged: { mp.stop(); mp.source = Theme.url(path); if (path) mp.pause() }
     onVisibleChanged: if (!visible) mp.pause()

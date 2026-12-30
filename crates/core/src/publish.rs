@@ -30,14 +30,51 @@ pub fn platform_label(p: &str) -> &'static str {
 pub fn enqueue(db: &Db, settings: &Settings, clip_id: i64) -> Result<Vec<String>> {
     // Video panjang melewati batas Reels, jadi tujuannya hanya YouTube.
     let long = db.clip(clip_id)?.is_some_and(|c| c.kind == crate::long::KIND);
+    let targets = settings.targets();
     let mut out = vec![];
     for p in settings.platforms.iter().filter(|p| !long || *p == "youtube") {
-        if let Some(acc) = settings.targets().get(p).filter(|a| !a.is_empty()) {
+        let mut list = targets.get(p).cloned().unwrap_or_default();
+        if settings.account_mode == "giliran" && list.len() > 1 {
+            list = vec![turn(db, clip_id, p, list)?];
+        }
+        for acc in &list {
             db.ensure_publication(clip_id, p, acc)?;
             out.push(p.clone());
         }
     }
     Ok(out)
+}
+
+/// Akun yang paling lama tidak mendapat klip. Klip yang sudah punya tujuan tetap di akun itu.
+fn turn(db: &Db, clip: i64, platform: &str, list: Vec<String>) -> Result<String> {
+    if let Some(p) = db.publications_for_clip(clip)?.into_iter().find(|p| p.platform == platform && list.contains(&p.account)) {
+        return Ok(p.account);
+    }
+    let last = |a: &String| db.conn.query_row("SELECT COALESCE(MAX(rowid),0) FROM publications WHERE platform=?1 AND account=?2", [platform, a], |r| r.get::<_, i64>(0));
+    let mut best = (i64::MAX, String::new());
+    for a in list {
+        let n = last(&a)?;
+        if n < best.0 {
+            best = (n, a);
+        }
+    }
+    Ok(best.1)
+}
+
+/// Antrekan ke akun yang dipilih pengguna untuk klip ini saja.
+pub fn enqueue_to(db: &Db, clip_id: i64, accounts: &[String]) -> Result<usize> {
+    let long = db.clip(clip_id)?.is_some_and(|c| c.kind == crate::long::KIND);
+    let mut list = vec![];
+    for id in accounts {
+        let a = db.account(id)?.context("akun tidak ditemukan")?;
+        anyhow::ensure!(a.active, "akun {} perlu disambungkan ulang dulu", a.name);
+        anyhow::ensure!(!long || a.platform == "youtube", "video panjang hanya terbit di YouTube");
+        list.push(a);
+    }
+    for a in &list {
+        db.ensure_publication(clip_id, &a.platform, &a.id)?;
+    }
+    Ok(list.len())
 }
 
 /// Langkah berikutnya berdasarkan status di OpenPost.
@@ -128,6 +165,9 @@ impl Publisher<'_> {
             .collect();
         let mut published = vec![];
         for p in due {
+            if crate::pace::held(&self.db.lock().unwrap(), self.settings, &p)? {
+                continue;
+            }
             match self.step(&p).await {
                 Ok(true) => published.extend(self.db.lock().unwrap().publication(&p.id)?),
                 Ok(false) => {}

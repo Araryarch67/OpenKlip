@@ -214,6 +214,25 @@ CREATE TABLE news (
     seen INTEGER NOT NULL DEFAULT 0
 );
 "#,
+    // Klip yang videonya sudah dihapus tetap tercatat supaya sumbernya tidak dipakai ulang dan riwayat posting utuh.
+    "ALTER TABLE clips ADD COLUMN gone INTEGER NOT NULL DEFAULT 0;",
+    // Automation yang membuatnya; kosong = satu automation bawaan.
+    "ALTER TABLE runs ADD COLUMN automation TEXT NOT NULL DEFAULT ''; ALTER TABLE clips ADD COLUMN automation TEXT NOT NULL DEFAULT '';",
+    // Revisi sebelum posting. Barisnya menyimpan keadaan klip SEBELUM diubah supaya bisa dikembalikan.
+    r#"
+CREATE TABLE revisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    clip_id INTEGER NOT NULL REFERENCES clips(id),
+    at TEXT NOT NULL,
+    by TEXT NOT NULL,                -- agent | manual
+    status TEXT NOT NULL,            -- running | done | failed | undone
+    note TEXT NOT NULL DEFAULT '',
+    reply TEXT NOT NULL DEFAULT '',
+    title TEXT, description TEXT, hashtags TEXT, output_path TEXT, duration_s REAL, doc_json TEXT,
+    new_path TEXT
+);
+CREATE INDEX revisions_clip ON revisions(clip_id, id);
+"#,
 ];
 
 pub struct Db {
@@ -527,6 +546,10 @@ impl Db {
     }
 
     /// Putaran yang belum selesai saat aplikasi berhenti.
+    pub fn clip_automation(&self, clip: i64) -> Result<String> {
+        Ok(self.conn.query_row("SELECT automation FROM clips WHERE id=?1", [clip], |r| r.get(0))?)
+    }
+
     pub fn unfinished_runs(&self) -> Result<Vec<(i64, String)>> {
         let mut st = self.conn.prepare(
             "SELECT id, status FROM runs WHERE status NOT IN ('clip_ready','queued','exhausted','failed','interrupted')",
@@ -544,8 +567,8 @@ impl Db {
     ) -> Result<i64> {
         let t = now();
         self.conn.execute(
-            "INSERT INTO clips(run_id,kind,source_id,channel_id,source_path,status,plan_json,created_at,updated_at)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8)",
+            "INSERT INTO clips(run_id,kind,source_id,channel_id,source_path,status,plan_json,created_at,updated_at,automation)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,COALESCE((SELECT automation FROM runs WHERE id=?1),''))",
             params![run_id, kind, source_id, channel_id, source_path, ClipStatus::Planned.code(), plan_json, t],
         )?;
         let id = self.conn.last_insert_rowid();
@@ -789,7 +812,7 @@ impl Db {
                submitted_at=CASE WHEN status='failed' THEN NULL ELSE submitted_at END,
                status=CASE WHEN request_id IS NULL THEN 'queued' ELSE 'retry_scheduled' END,
                attempts=0, retry_at=NULL, last_error=NULL, updated_at=?2
-             WHERE id=?1 AND status IN ('failed','waiting_quota','retry_scheduled','needs_check')",
+             WHERE id=?1 AND status IN ('failed','waiting_quota','retry_scheduled','needs_check') AND (SELECT gone FROM clips WHERE id=clip_id)=0",
             params![id, t],
         )?;
         if n > 0 {
@@ -864,17 +887,24 @@ impl Db {
 
     pub fn metric_rows(&self) -> Result<Vec<crate::analytics::MetricRow>> {
         let mut st = self.conn.prepare(
-            "SELECT p.platform, COALESCE(c.channel_id,''), p.confirmed_at, m.captured_at, m.views, m.likes, m.comments, m.shares, m.watch_time_s, p.id
+            "SELECT p.platform, COALESCE(c.channel_id,''), p.confirmed_at, m.captured_at, m.views, m.likes, m.comments, m.shares, m.watch_time_s, p.id, COALESCE(json_extract(c.plan_json,'$.opening'),'')
              FROM metrics m JOIN publications p ON p.id=m.publication_id JOIN clips c ON c.id=p.clip_id WHERE p.confirmed_at IS NOT NULL",
         )?;
         let rows = st.query_map([], |r| {
             Ok(crate::analytics::MetricRow {
-                publication_id: r.get(9)?, platform: r.get(0)?, channel_id: r.get(1)?, published_at: r.get(2)?,
+                publication_id: r.get(9)?, opening: r.get(10)?, platform: r.get(0)?, channel_id: r.get(1)?, published_at: r.get(2)?,
                 sample: crate::analytics::MetricSample {
                     captured_at: r.get(3)?, views: r.get(4)?, likes: r.get(5)?, comments: r.get(6)?, shares: r.get(7)?, watch_time_s: r.get(8)?,
                 },
             })
         })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Gaya pembuka klip otomatis terbaru.
+    pub fn recent_openings(&self, n: usize) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare("SELECT json_extract(plan_json,'$.opening') AS o FROM clips WHERE o<>'' ORDER BY id DESC LIMIT ?1")?;
+        let rows = st.query_map([n], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 

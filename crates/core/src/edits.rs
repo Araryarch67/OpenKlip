@@ -55,6 +55,7 @@ fn grow_left(v: &mut VideoItem, d: f64) {
         v.inp = (v.inp - d * v.fx.speed).max(0.0);
     }
     motion::shift(&mut v.keys, d);
+    v.fx.sound.shift(d);
     v.dur = snap(v.dur + d);
 }
 
@@ -456,7 +457,7 @@ impl Doc {
                 let i = self.video.iter().position(|v| v.id == id).unwrap_or(0);
                 let b = self.video.get(i + 1).context("tidak ada klip setelahnya")?.clone();
                 let a = &mut self.video[i];
-                let plain = |f: &Fx| Fx { fade_in: 0.0, fade_out: 0.0, ..f.clone() };
+                let plain = |f: &Fx| { let mut f = Fx { fade_in: 0.0, fade_out: 0.0, ..f.clone() }; f.sound.curve.clear(); f };
                 let follows = if a.src.is_empty() { true } else if a.fx.reverse { near(b.inp + b.span(), a.inp) } else { near(a.inp + a.span(), b.inp) };
                 if a.src != b.src || !follows || a.look != b.look || a.zoom != b.zoom || a.anims.looped != b.anims.looped || a.muted != b.muted || plain(&a.fx) != plain(&b.fx) {
                     bail!("sumber atau pengaturannya berbeda");
@@ -469,6 +470,7 @@ impl Doc {
                 a.keys.extend(keys);
                 a.keys.sort_by(|x, y| x.t.total_cmp(&y.t));
                 a.keys.dedup_by(|x, y| (x.t - y.t).abs() < 0.01);
+                a.fx.sound.append(&b.fx.sound, a.dur);
                 a.fx.fade_out = b.fx.fade_out;
                 a.transition = b.transition;
                 (a.anims.exit, a.anims.exit_dur) = (b.anims.exit, b.anims.exit_dur);
@@ -483,6 +485,7 @@ impl Doc {
                 let b = self.audio.remove(j);
                 if let Some(x) = self.audio.iter_mut().find(|x| x.id == id) {
                     x.dur = snap(a.dur + b.dur);
+                    x.fx.sound.append(&b.fx.sound, a.dur);
                     x.fx.fade_out = b.fx.fade_out;
                 }
                 Ok(b.group)

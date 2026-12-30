@@ -7,6 +7,7 @@ import openklip
 
 ApplicationWindow {
     id: win
+    Component.onCompleted: Store.jendela = win
     // Menutup jendela hanya menyembunyikannya; jadwal dan posting tetap jalan.
     readonly property bool latar: tray.available && Store.settings.tray !== false
     property bool keluar: false // Qt.quit() juga menutup jendela lewat onClosing
@@ -43,10 +44,13 @@ ApplicationWindow {
     visible: true
     title: "OpenKlip"
     color: Theme.bg
-    palette { window: Theme.panel; windowText: Theme.text; base: Theme.bg; text: Theme.text; button: Theme.raised; buttonText: Theme.text; highlight: Theme.accent; highlightedText: "#1a0d05"; mid: Theme.line; dark: Theme.dim }
+    font.family: Theme.font
+    palette { window: Theme.panel; windowText: Theme.text; base: Theme.bg; text: Theme.text; button: Theme.raised; buttonText: Theme.text; highlight: Theme.accent; highlightedText: Theme.diAccent; mid: Theme.line; dark: Theme.line; toolTipBase: Theme.hover; toolTipText: Theme.text }
 
     FontLoader { source: Theme.url(Store.catalog.fonts + "/Inter-Regular.ttf") }
     FontLoader { source: Theme.url(Store.catalog.fonts + "/Inter-Bold.ttf") }
+    FontLoader { source: Theme.url(Store.catalog.fonts + "/SpaceGrotesk-Regular.ttf") }
+    FontLoader { source: Theme.url(Store.catalog.fonts + "/SpaceGrotesk-Bold.ttf") }
     FontLoader { source: Theme.url(Store.catalog.fonts + "/Bangers-Regular.ttf") }
 
     readonly property bool penuh: ["Editor", "Foto"].includes(Store.page)
@@ -56,7 +60,7 @@ ApplicationWindow {
         {n: "Klip", i: "klip"},
         {n: "Buat", i: "gunting", anak: ["Buat", "Editor", "Foto", "Animasi"]},
         {n: "Unggah", t: "Posting", i: "kirim", tab: [["Unggah", "Unggah video"], ["Tulis", "Tulis post"], ["Kalender", "Kalender"], ["Publikasi", "Terkirim"], ["Analitik", "Analitik"], ["Inbox", "Inbox"], ["Ide", "Ide"], ["Pustaka", "Pustaka"]]},
-        {n: "Alur", t: "Automation", i: "ulang", tab: [["Alur", "Langkah"], ["Kandidat", "Kandidat"]]},
+        {n: "Alur", t: "Automation", i: "putar", tab: [["Alur", "Langkah"], ["Kandidat", "Kandidat"]]},
     ]
     function milik(m, p) { return m.n === p || (m.anak || []).includes(p) || (m.tab || []).some(t => t[0] === p) }
     readonly property var tab: { const m = menu.find(m => milik(m, Store.page)); return m && m.tab || [] }
@@ -74,14 +78,13 @@ ApplicationWindow {
             Layout.preferredWidth: win.penuh ? 0 : 210
             visible: !win.penuh
             color: Theme.panel
-            Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.line }
             ColumnLayout {
-                anchors { fill: parent; margins: 10 }
-                spacing: 2
+                anchors { fill: parent; margins: 12 }
+                spacing: 4
                 RowLayout {
                     Layout.margins: 8; Layout.bottomMargin: 12
                     spacing: 9
-                    Rectangle { width: 28; height: 28; radius: 8; color: Theme.accent; Ikon { anchors.centerIn: parent; name: "gunting"; color: "#1a0d05"; size: 18 } }
+                    Rectangle { width: 28; height: 28; radius: 8; color: Theme.accent; Ikon { anchors.centerIn: parent; name: "gunting"; color: Theme.diAccent; size: 18 } }
                     Txt { text: "OpenKlip"; bold: true; font.pixelSize: 17 }
                 }
                 Repeater {
@@ -104,9 +107,9 @@ ApplicationWindow {
             spacing: 0
             Item {
                 visible: win.tab.length > 0
-                Layout.fillWidth: true; implicitHeight: 54
-                Row { x: 28; y: 14; spacing: 6
-                    Repeater { model: win.tab; delegate: Btn { required property var modelData; text: modelData[1]; on: Store.page === modelData[0]; flat2: !on; onClicked: Store.page = modelData[0] } } }
+                Layout.fillWidth: true; implicitHeight: 60
+                Grup { x: 28; y: 10
+                    Repeater { model: win.tab; delegate: Btn { required property var modelData; text: modelData[1]; on: Store.page === modelData[0]; onClicked: Store.page = modelData[0] } } }
                 Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.line }
             }
             Item {
@@ -147,8 +150,8 @@ ApplicationWindow {
         z: 99
         anchors { bottom: parent.bottom; bottomMargin: 24; horizontalCenter: parent.horizontalCenter }
         width: Math.min(tt.implicitWidth + 70, 640); height: tt.height + 24
-        radius: 10
-        color: Theme.raised
+        radius: 16
+        color: Theme.hover
         border.color: isi && isi.kind === "error" ? Theme.bad : Theme.line
         Ikon { x: 14; y: 13; name: toast.jelek ? "tutup" : toast.awas ? "kurang" : "cek"; color: toast.jelek ? Theme.bad : toast.awas ? Theme.warn : Theme.ok; size: 16 }
         Txt { id: tt; x: 40; y: 12; width: Math.min(implicitWidth, 560); text: toast.isi ? toast.isi.text : ""; font.pixelSize: 13 }

@@ -208,7 +208,7 @@ async fn rig(platforms: &[&str], f: Fake) -> Rig {
     for (p, a) in [("youtube", "yt:UC1"), ("facebook", "fb:1"), ("instagram", "ig:9")] {
         db.save_account(&AccountRow { id: a.into(), platform: p.into(), name: p.into(), active: true, error: None, followers: None }).unwrap();
         if platforms.contains(&p) {
-            s.accounts.insert(p.into(), a.into());
+            s.accounts.insert(p.into(), vec![a.into()]);
         }
     }
     let clip = db.create_clip(None, "auto", None, None, None, "{}").unwrap();
@@ -325,10 +325,66 @@ async fn automatic_posts_stop_when_publishing_is_off() {
 }
 
 #[tokio::test]
+async fn each_automation_has_its_own_channels_and_accounts() {
+    let r = rig(&[], Fake::default()).await;
+    let db = r.db.lock().unwrap();
+    let mut s = r.s.clone();
+    let ids: Vec<String> = s.channels.iter().take(2).map(|c| c.id.clone()).collect();
+    s.accounts.insert("youtube".into(), vec!["yt:UTAMA".into()]);
+    s.automations = serde_json::from_value(json!([
+        {"id":"a","name":"Satu","channels":[ids[0]],"accounts":["yt:A"],"enabled":true},
+        {"id":"mati","name":"Mati","channels":[ids[0]],"accounts":["yt:A"],"enabled":false},
+        {"id":"kosong","name":"Kosong","enabled":true},
+        {"id":"b","name":"Dua","channels":[ids[1]],"accounts":["yt:B","ig:9"],"enabled":true}])).unwrap();
+    s.validate().unwrap();
+    let next = |l: &str| s.next_automation(l).unwrap().id.clone();
+    assert_eq!([next(""), next("a"), next("b"), next("mati"), next("hilang")], ["a", "b", "a", "b", "a"]);
+    let b = s.for_automation("b");
+    assert_eq!(b.channels.iter().filter(|c| c.enabled).map(|c| &c.id).collect::<Vec<_>>(), [&ids[1]]);
+    assert_eq!(b.targets()["youtube"], ["yt:B"]);
+    assert_eq!(b.targets()["instagram"], ["ig:9"]);
+    // Klip dari automation yang sudah dihapus tidak nyasar ke akun lain.
+    assert!(s.for_automation("hilang").targets().is_empty());
+    let run = db.create_run("auto").unwrap();
+    db.conn.execute("UPDATE runs SET automation='b' WHERE id=?1", [run]).unwrap();
+    let c = db.create_clip(Some(run), "auto", None, None, None, "{}").unwrap();
+    assert_eq!(db.clip_automation(c).unwrap(), "b");
+    assert!(!serde_json::to_string(&b).unwrap().contains("\"automation\""));
+}
+
+#[tokio::test]
+async fn clips_can_go_to_several_accounts_or_take_turns() {
+    let mut r = rig(&[], Fake::default()).await;
+    let db = r.db.lock().unwrap();
+    for (id, on) in [("yt:A", true), ("yt:B", true), ("yt:C", false)] {
+        db.save_account(&AccountRow { id: id.into(), platform: "youtube".into(), name: id.into(), active: on, error: None, followers: None }).unwrap();
+    }
+    let clip = || db.create_clip(None, "auto", None, None, None, "{}").unwrap();
+    let got = |c| db.publications_for_clip(c).unwrap().into_iter().map(|p| p.account).collect::<Vec<_>>();
+    // Pengaturan lama yang berisi satu teks tetap terbaca.
+    let old: Settings = serde_json::from_value(json!({"accounts":{"youtube":"yt:A"}})).unwrap();
+    assert_eq!(old.targets()["youtube"], ["yt:A"]);
+    r.s.accounts.insert("youtube".into(), vec!["yt:A".into(), "yt:B".into()]);
+    let c = clip();
+    enqueue(&db, &r.s, c).unwrap();
+    enqueue(&db, &r.s, c).unwrap();
+    assert_eq!(got(c).len(), 2);
+    r.s.account_mode = "giliran".into();
+    let l: Vec<String> = (0..4).map(|_| { let c = clip(); enqueue(&db, &r.s, c).unwrap(); enqueue(&db, &r.s, c).unwrap(); let g = got(c); assert_eq!(g.len(), 1); g[0].clone() }).collect();
+    assert!(l[0] != l[1] && l[0] == l[2] && l[1] == l[3], "{l:?}");
+    let c = clip();
+    assert_eq!(openklip_core::publish::enqueue_to(&db, c, &["yt:B".into()]).unwrap(), 1);
+    assert_eq!(got(c), ["yt:B"]);
+    let c = clip();
+    assert!(openklip_core::publish::enqueue_to(&db, c, &["yt:A".into(), "yt:C".into()]).is_err());
+    assert!(got(c).is_empty());
+}
+
+#[tokio::test]
 async fn long_videos_go_to_youtube_as_regular_videos() {
     let mut r = rig(&[], Fake::default()).await;
     for (p, a) in [("youtube", "yt:UC1"), ("facebook", "fb:1"), ("instagram", "ig:9")] {
-        r.s.accounts.insert(p.into(), a.into());
+        r.s.accounts.insert(p.into(), vec![a.into()]);
     }
     {
         let db = r.db.lock().unwrap();

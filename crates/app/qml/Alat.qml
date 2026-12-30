@@ -25,7 +25,7 @@ Kartu {
             }
             Btn { text: "Pilih lokasi"; tip: "Sudah punya? Tunjukkan berkas programnya"; visible: !al.modelData.ok && !al.modelData.installing && ["ffmpeg", "ytdlp"].includes(al.modelData.id); onClicked: { cari.alat = al.modelData.id; cari.open() } }
             Btn { text: al.modelData.installing ? "Memasang…" : "Pasang"; primary: al.modelData.required; enabled: !al.modelData.installing; visible: !al.modelData.ok && al.modelData.can_install; onClicked: Store.call("tools.install", {id: al.modelData.id}) }
-            Btn { text: "Cara pasang"; visible: !al.modelData.ok && !al.modelData.can_install && !!al.modelData.link; onClicked: Qt.openUrlExternally(al.modelData.link) }
+            Btn { text: "Cara pasang"; visible: !al.modelData.ok && !al.modelData.can_install && !!al.modelData.link; onClicked: Store.web(al.modelData.link) }
         }
     }
 }
