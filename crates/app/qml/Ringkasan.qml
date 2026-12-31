@@ -119,7 +119,7 @@ Laman {
                 ColumnLayout { spacing: 2; Layout.fillWidth: true
                     Txt { text: kb.modelData.title; bold: true; font.pixelSize: 14; Layout.fillWidth: true }
                     Txt { text: kb.modelData.body; dim: true; font.pixelSize: 13; Layout.fillWidth: true }
-                    Txt { visible: !!kb.modelData.tip; text: "Saran: " + kb.modelData.tip; font.pixelSize: 13; Layout.fillWidth: true } }
+                    Txt { visible: !kb.modelData.good; text: "Sudah dicatat di saran.md supaya AI memperbaikinya di klip berikutnya"; font.pixelSize: 13; Layout.fillWidth: true } }
                 Btn { text: "Lihat"; visible: !!kb.modelData.clip_id; onClicked: { Store.draft = {klip: kb.modelData.clip_id}; Store.page = "Klip" } }
             }
         }

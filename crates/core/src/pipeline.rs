@@ -377,7 +377,15 @@ async fn prepare(ctx: &Ctx, run: i64, c: &Candidate) -> Result<i64> {
         MediaSource::Local(p) => Some(render::probe(s, p).await?.duration),
         MediaSource::Remote { .. } => entry.duration_s,
     };
-    let hint = crate::learn::hint(&db!(ctx), s, &entry.channel_id);
+    // Diriset sebelum AI bekerja, supaya judul dan hashtag ditulis dengan kata kunci yang memang dicari orang.
+    let topic = if s.seo_research_enabled && matches!(ctx.discovery, Discovery::YtDlp { .. }) { research(ctx, &seo::query_for(&entry.title, &ch.name)).await } else { None };
+    let mut hint = crate::learn::hint(&db!(ctx), s, &entry.channel_id);
+    crate::learn::with_topic(&mut hint, topic.as_ref());
+    refresh_advice(ctx);
+    if s.ai_planner && !crate::saran::block(s).is_empty() {
+        let n = crate::saran::lessons(&db!(ctx)).len();
+        ctx.say(&cy, "momen", "info", format!("AI membaca saran.md: {n} pelajaran dari video sendiri, riset SEO, dan catatanmu"));
+    }
     if !hint.text.is_empty() {
         ctx.say(&cy, "momen", "info", format!("Memakai hasil riset. {}{}", hint.text, hint.seconds.map(|x| format!(" Panjang klip diarahkan ke sekitar {x:.0} detik.")).unwrap_or_default()));
     }
@@ -541,6 +549,10 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
     }
 
     ctx.say(&cy, "teks", "ok", format!("{} {}{}", copy.title, copy.hashtags.join(" "), if research.is_some() { " (dibantu riset kata kunci YouTube)" } else { "" }));
+    if let Some(r) = &research {
+        let l = seo::used(&copy, r);
+        ctx.say(&cy, "teks", "info", if l.is_empty() { "Tidak ada kata kunci riset yang cocok dengan isi klip ini, jadi tidak dipaksakan".into() } else { format!("Dari riset, yang masuk ke judul, deskripsi, dan hashtag: {}", l.join(", ")) });
+    }
     note(ClipStatus::Rendering, "Merender")?;
     let mut local = plan.shifted(from);
     let words = transcript.shifted(from).words;
@@ -634,6 +646,13 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// saran.md yang gagal ditulis tidak boleh menghentikan pembuatan klip.
+fn refresh_advice(ctx: &Ctx) {
+    if let Err(e) = crate::saran::refresh(&db!(ctx), &ctx.settings) {
+        tracing::warn!("saran.md: {e:#}");
+    }
 }
 
 /// Riset kata kunci dengan cache 24 jam. Kegagalan tidak menghentikan pembuatan klip.
@@ -785,8 +804,16 @@ async fn url_clip(ctx: &Ctx, run: i64, id: &str, at: Option<f64>) -> Result<i64>
     let name = entry.channel_id.strip_prefix(URL_CHANNEL).map(String::from).or_else(|| s.channel(&entry.channel_id).map(|c| c.name.clone())).unwrap_or_default();
     let rule = s.channel(&entry.channel_id).map(|c| c.rule.clone()).unwrap_or(ChannelRule::General);
     ctx.say(&cy, "momen", "info", if at.is_some() { "Menyusun cerita di sekitar menit yang kamu pilih" } else { "Mencari satu momen utuh: awal, kejadian, penyelesaian, reaksi" });
+    let mut hint = crate::learn::hint(&db!(ctx), s, &entry.channel_id);
+    if at.is_some() {
+        hint.seconds = None; // panjangnya mengikuti menit yang dipilih pengguna
+    }
+    if s.seo_research_enabled && matches!(ctx.discovery, Discovery::YtDlp { .. }) {
+        crate::learn::with_topic(&mut hint, research(ctx, &seo::query_for(&entry.title, &name)).await.as_ref());
+    }
+    refresh_advice(ctx);
     let made = timeline::plan(s, &s.work_dir.join("rencana"), &transcript, &PlanRequest {
-        source_id: id, title: &entry.title, channel: &name, rule: &rule, anchor: at, media_duration: duration, hint: None,
+        source_id: id, title: &entry.title, channel: &name, rule: &rule, anchor: at, media_duration: duration, hint: Some(&hint),
     })
     .await;
     let plan = match (made, at, duration) {

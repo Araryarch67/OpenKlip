@@ -272,13 +272,13 @@ pub async fn ask_json_images(settings: &Settings, work: &Path, schema: &Value, t
 }
 
 pub async fn write_script(settings: &Settings, work: &Path, idea: &str, wanted: Option<&str>, scenes: usize) -> Result<Script> {
-    parse_script(&ask_json(settings, work, &schema(), &prompt(idea, wanted, scenes.clamp(1, 12))).await?)
+    parse_script(&ask_json(settings, work, &schema(), &format!("{}\n{}", prompt(idea, wanted, scenes.clamp(1, 12)), crate::saran::block(settings))).await?)
 }
 
 pub async fn revise_script(settings: &Settings, work: &Path, idea: &str, wanted: Option<&str>, current: &Script, feedback: &str) -> Result<Script> {
     let text = format!(
         "{}\n\nNaskah saat ini (JSON):\n{}\n\nUbah hanya yang diminta di <revisi>, pertahankan sisanya, lalu kembalikan naskah lengkap.\n<revisi>\n{feedback}\n</revisi>",
-        prompt(idea, wanted, current.scenes.len()),
+        prompt(idea, wanted, current.scenes.len()) + "\n" + &crate::saran::block(settings),
         serde_json::to_string(current)?
     );
     parse_script(&ask_json(settings, work, &schema(), &text).await?)

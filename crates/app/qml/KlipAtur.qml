@@ -27,6 +27,8 @@ ColumnLayout {
             Pilih { value: Store.settings.posts_per_day; opsi: [3, 5, 10, 20].map(i => ({id: i, name: i + " video"})).concat([{id: 0, name: "Tanpa batas"}]); onDipilih: i => root.s("posts_per_day", i) }
             Txt { text: "Putaran khusus riset"; dim: true }
             Pilih { Layout.preferredWidth: 240; value: Store.settings.rest_every; opsi: [1, 2, 3, 5].map(i => ({id: i, name: "setelah " + i + " putaran klip"})).concat([{id: 0, name: "Tidak ada"}]); onDipilih: i => root.s("rest_every", i) } }
+        Saklar { text: "Tunggu jam yang paling ramai"; checked: !!Store.settings.best_hours; onDiubah: on => root.s("best_hours", on) }
+        Txt { Layout.fillWidth: true; dim: true; font.pixelSize: 13; text: "Jam ramai dihitung dari views klipmu sendiri. Selama datanya sedikit, jam posting disebar dulu. Klip yang kamu posting sendiri langsung dikirim." }
         Txt { Layout.fillWidth: true; dim: true; font.pixelSize: 13; text: "Dihitung per akun. Yang melewati batas menunggu giliran, tidak dibuang. Di putaran riset tidak ada klip otomatis yang dibuat atau diposting." }
     }
     Kartu {

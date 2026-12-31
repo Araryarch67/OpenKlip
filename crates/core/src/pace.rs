@@ -26,7 +26,9 @@ fn hold(db: &Db, s: &Settings, p: &PublicationRow, now: DateTime<Utc>) -> Result
         let at = sent.get((max as usize).checked_sub(1)?)?;
         (*at + span > now).then(|| (*at + span, format!("Menunggu giliran: paling banyak {max} video per {name}")))
     };
-    Ok(full(s.posts_per_hour, Duration::hours(1), "jam").into_iter().chain(full(s.posts_per_day, Duration::hours(24), "hari")).max_by_key(|x| x.0))
+    // Yang diminta pengguna sendiri tidak ikut menunggu jam ramai.
+    let hour = if p.by_user { None } else { crate::hours::wait(db, s, &p.platform, &sent, now)? };
+    Ok(full(s.posts_per_hour, Duration::hours(1), "jam").into_iter().chain(full(s.posts_per_day, Duration::hours(24), "hari")).chain(hour).max_by_key(|x| x.0))
 }
 
 /// Tahan publikasi yang melewati batas; mengembalikan `true` bila ditahan.
@@ -67,7 +69,7 @@ mod tests {
     use super::*;
 
     fn setup() -> (Db, Settings, DateTime<Utc>) {
-        (Db::open_in_memory().unwrap(), Settings { posts_per_hour: 2, posts_per_day: 3, rest_every: 2, seo_research_enabled: true, publishing_enabled: true, ..Default::default() }, Utc::now())
+        (Db::open_in_memory().unwrap(), Settings { posts_per_hour: 2, posts_per_day: 3, rest_every: 2, best_hours: false, seo_research_enabled: true, publishing_enabled: true, ..Default::default() }, Utc::now())
     }
 
     fn publication(db: &Db, account: &str, sent: Option<DateTime<Utc>>) -> PublicationRow {

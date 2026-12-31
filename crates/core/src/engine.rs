@@ -74,6 +74,9 @@ struct State {
     /// Riset yang sedang berjalan selama jeda.
     learning: Option<String>,
     learn_after: Option<DateTime<Utc>>,
+    /// Evaluasi hasil video yang sedang dikerjakan AI.
+    reviewing: Option<String>,
+    review_after: Option<DateTime<Utc>>,
     /// Olahan klip berefek yang sedang berjalan atau sudah gagal, supaya tidak diulang.
     baking: HashSet<PathBuf>,
 }
@@ -201,7 +204,9 @@ impl Engine {
     }
 
     fn settings(&self) -> Settings {
-        self.st().settings.clone()
+        let mut s = self.st().settings.clone();
+        s.advice_path = crate::paths::data_dir().join("saran.md");
+        s
     }
 
     fn arc(&self) -> Arc<Engine> {
@@ -290,6 +295,12 @@ impl Engine {
         });
         self.spawn(|e| async move {
             loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                e.review(false).await;
+            }
+        });
+        self.spawn(|e| async move {
+            loop {
                 e.publish_tick().await;
                 tokio::time::sleep(Duration::from_secs(10)).await;
             }
@@ -298,6 +309,11 @@ impl Engine {
             loop {
                 tokio::time::sleep(Duration::from_secs(60)).await;
                 e.metrics_tick().await;
+                e.target_tick().await;
+                let s = e.settings();
+                if let Err(x) = crate::saran::refresh(&e.db(), &s) {
+                    tracing::warn!("saran.md: {x:#}");
+                }
                 tokio::time::sleep(Duration::from_secs(1740)).await;
             }
         });
@@ -415,10 +431,106 @@ impl Engine {
             };
             drop(st);
             let _ = self.db().flow(&cycle, "riset", level, &m);
+            if let Err(x) = crate::saran::refresh(&self.db(), &s) {
+                tracing::warn!("saran.md: {x:#}");
+            }
             if r.is_err() {
                 return;
             }
         }
+    }
+
+    /// Catat subscriber dan views Shorts tiap channel sekali sehari.
+    async fn target_tick(&self) {
+        let l: Vec<String> = self.db().accounts().unwrap_or_default().into_iter().filter(|a| a.platform == "youtube" && a.active && crate::direct::is_own(&a.id)).map(|a| a.id).collect();
+        for a in l {
+            if !crate::target::due(&self.db(), &a) {
+                continue;
+            }
+            match crate::target::measure(&self.hub, &a).await {
+                Ok(d) => {
+                    if let Err(x) = crate::target::save(&self.db(), &a, d) {
+                        tracing::error!("simpan progres: {x:#}");
+                    }
+                }
+                Err(x) => tracing::warn!("progres {a}: {x:#}"),
+            }
+        }
+    }
+
+    /// AI mempelajari satu video sepi, atau mengevaluasi semuanya sekali sehari. Hasilnya masuk saran.md.
+    async fn review(&self, now: bool) {
+        use crate::saran;
+        let s = self.settings();
+        {
+            let st = self.st();
+            if !s.ai_planner || st.job.is_some() || st.reviewing.is_some() || !now && st.review_after.is_some_and(|t| Utc::now() < t) {
+                return;
+            }
+        }
+        let post = {
+            let db = self.db();
+            match saran::next_quiet(&db, now) {
+                Ok(p) if p.is_some() || saran::daily_due(&db, &s, now) => p,
+                Ok(_) => {
+                    drop(db);
+                    if now {
+                        self.notice("info", "Belum ada yang bisa dipelajari. Tunggu hasil riset, atau video yang sudah terbit lebih dari 24 jam.");
+                    }
+                    return;
+                }
+                Err(x) => return tracing::error!("evaluasi: {x:#}"),
+            }
+        };
+        {
+            let mut st = self.st();
+            if st.reviewing.is_some() {
+                return;
+            }
+            st.reviewing = Some(post.as_ref().map_or("semua video".into(), |p| p.title.clone()));
+        }
+        let r = self.review_one(&s, post.as_ref()).await;
+        self.st().reviewing = None;
+        let cycle: String = self.db().conn.query_row("SELECT cycle FROM flow ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap_or_else(|_| "r0".into());
+        match r {
+            Ok(m) => {
+                let _ = self.db().flow(&cycle, "riset", "ok", &format!("Evaluasi AI. {m}"));
+                if now {
+                    self.notice("ok", "Evaluasi selesai, saran.md sudah diperbarui");
+                }
+            }
+            Err(x) => {
+                // Kuota habis atau AI belum masuk: coba lagi nanti, jangan terus-menerus.
+                self.st().review_after = Some(Utc::now() + Span::minutes(s.quota_retry_minutes.max(30)));
+                let _ = saran::failed(&self.db(), post.as_ref());
+                let _ = self.db().flow(&cycle, "riset", "info", &format!("Evaluasi AI belum berhasil: {x:#}"));
+                if now {
+                    self.notice("error", format!("Evaluasi belum berhasil: {x:#}"));
+                }
+            }
+        }
+    }
+
+    async fn review_one(&self, s: &Settings, post: Option<&crate::saran::Post>) -> Result<String> {
+        if let Some(p) = post
+            && p.account.starts_with("yt:")
+            && let Some(id) = &p.video
+        {
+            // Video yang tidak publik memang tidak ditonton; jangan sampai AI belajar dari situ.
+            let v = self.hub.youtube(&p.account, &format!("videos?part=status&id={id}")).await?;
+            let why = match v["items"][0]["status"]["privacyStatus"].as_str() {
+                Some("public") => "",
+                Some(_) => crate::saran::HIDDEN[0],
+                None => crate::saran::HIDDEN[1],
+            };
+            if !why.is_empty() {
+                crate::saran::skip(&self.db(), p, why)?;
+                return Ok(format!("{} dilewati karena videonya {why} di YouTube", p.title));
+            }
+        }
+        let ask = crate::saran::question(&self.db(), s, post)?;
+        let v = crate::saran::ask(s, &ask).await?;
+        crate::saran::learned(&self.db(), s, post, &v)
     }
 
     /// Satu putaran. `which` kosong = automation berikutnya menurut giliran.
@@ -1826,7 +1938,7 @@ impl Engine {
         let mut v = snapshot::build(&self.db(), &settings)?;
         let s = self.st();
         let extra = json!({
-            "raise": s.raise, "learning": s.learning, "paused": s.paused, "next_run": s.next_run,
+            "raise": s.raise, "learning": s.learning, "reviewing": s.reviewing, "paused": s.paused, "next_run": s.next_run,
             "job": s.job.as_ref().map(|j| json!({"kind":j.kind,"label":j.label,"since":j.since})),
             "linking": s.linking.as_ref().map(|l| json!({"app":l.0,"url":l.1})), "apps": {"google":s.apps.0,"meta":s.apps.1,"google_project":s.apps.2,"in_file":crate::secrets::in_file()},
             "openpost": {
@@ -1852,7 +1964,7 @@ impl Engine {
             async move {
                 let r = async {
                     // Olah foto berat, jadi tidak di utas antarmuka.
-                    if name == "photo.process" || name.starts_with("upload.") || name.starts_with("link.") || ["clip.storage", "learn.get", "editor.scopes"].contains(&name.as_str()) {
+                    if name == "photo.process" || name.starts_with("upload.") || name.starts_with("link.") || ["clip.storage", "learn.get", "saran.get", "editor.scopes"].contains(&name.as_str()) {
                         return tokio::task::spawn_blocking(move || e.call(&name, &a)).await?;
                     }
                     let s = e.settings();
@@ -2004,6 +2116,30 @@ impl Engine {
             "learn.get" => {
                 let s = self.settings();
                 return Ok(crate::learn::report(&self.db(), &s));
+            }
+            "saran.get" => {
+                let s = self.settings();
+                return crate::saran::report(&self.db(), &s);
+            }
+            "saran.save" => {
+                let s = self.settings();
+                crate::saran::set_note(&self.db(), &s, text(a, "note"))?;
+            }
+            "saran.forget" => {
+                let s = self.settings();
+                crate::saran::forget(&self.db(), &s, id(a)?)?;
+            }
+            "saran.now" => {
+                if !self.settings().ai_planner {
+                    bail!("AI sedang dimatikan di Pengaturan");
+                }
+                if let Some(j) = &self.st().job {
+                    bail!("tunggu sampai selesai: {}", j.label);
+                }
+                if self.st().reviewing.is_some() {
+                    bail!("evaluasi sedang berjalan");
+                }
+                self.spawn(|e| async move { e.review(true).await });
             }
             "learn.now" => {
                 if self.st().learning.is_some() {

@@ -69,6 +69,8 @@ sudo apt install ffmpeg
 - Langsung dari komputermu ke YouTube, Facebook, dan Instagram, dengan beberapa akun dan automation.
 - Batas posting per jam dan per hari, kalender, jadwal rutin, dan analitik.
 - Mempelajari judul dan hook video yang ramai untuk klip berikutnya.
+- Mengevaluasi hasil video tiap hari dengan AI, mempelajari yang sepi, dan menyimpan pelajarannya di `saran.md` untuk klip berikutnya.
+- Memilih jam posting dari views klipmu sendiri, dan menunjukkan progres menuju monetisasi YouTube.
 
 **Lainnya**
 - Editor foto, pembuat animasi dari ide, remote dari HP, dan kendali lewat MCP.

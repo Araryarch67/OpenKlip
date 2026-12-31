@@ -42,6 +42,8 @@ pub struct Report {
     pub checks: Vec<Check>,
 }
 
+pub const KEYWORD_CHECK: &str = "Kata kunci yang dicari";
+
 const STOP: &[&str] = &[
     "yang", "dan", "di", "ke", "dari", "ini", "itu", "untuk", "dengan", "ada", "aku", "gw", "gue", "lu", "kamu", "kita", "jadi", "pada",
     "the", "and", "of", "to", "a", "in", "is", "for", "on", "with", "my", "you", "shorts", "short", "live", "video", "full", "part", "ep",
@@ -145,6 +147,20 @@ pub fn optimize(copy: &mut ClipCopy, r: &Research, context: &str) {
     copy.hashtags.extend(shorts);
 }
 
+/// Kata kunci dan hashtag riset yang benar-benar masuk ke teks klip, untuk ditunjukkan di catatan automation.
+pub fn used(copy: &ClipCopy, r: &Research) -> Vec<String> {
+    let all = format!(" {} ", tokens(&format!("{} {}", copy.title, copy.description.split("\n\n").next().unwrap_or(""))).join(" "));
+    let mut out: Vec<String> = vec![];
+    for k in r.keywords.iter().map(|k| &k.text).filter(|k| all.contains(&format!(" {k} "))) {
+        if !out.iter().any(|o| o.split(' ').any(|w| k.split(' ').any(|x| x == w))) {
+            out.push(k.clone());
+        }
+    }
+    out.extend(r.hashtags.iter().filter(|h| copy.hashtags.contains(h)).cloned());
+    out.truncate(8);
+    out
+}
+
 /// Gabungkan riset topik dengan riset channel; yang topik didahulukan.
 pub fn merge(a: Option<Research>, b: Option<Research>) -> Option<Research> {
     let (Some(mut a), Some(b)) = (a.clone(), b.clone()) else { return a.or(b) };
@@ -190,7 +206,7 @@ pub fn score(title: &str, hook: &str, description: &str, hashtags: &[String], du
     add(first.chars().count() >= 20, 10, "Deskripsi", "Isi baris pertama deskripsi dengan konteks momen.");
     if let Some(r) = r.filter(|r| !r.keywords.is_empty()) {
         let all = format!("{title} {description}").to_lowercase();
-        add(r.keywords.iter().take(8).any(|k| all.contains(&k.text)), 15, "Kata kunci yang dicari",
+        add(r.keywords.iter().take(8).any(|k| all.contains(&k.text)), 15, KEYWORD_CHECK,
             &format!("Coba sebut salah satu: {}.", r.keywords.iter().take(4).map(|k| k.text.as_str()).collect::<Vec<_>>().join(", ")));
     }
     let max: u32 = checks.iter().map(|c| c.max).sum();
@@ -225,6 +241,12 @@ mod tests {
         assert!(c.title.to_lowercase().contains("horor"), "{}", c.title);
         assert!(c.hashtags.contains(&"#horor".to_string()) && !c.hashtags.contains(&"#masak".to_string()));
         assert_eq!(c.hashtags.last().unwrap(), "#shorts");
+    }
+
+    #[test]
+    fn used_lists_only_what_is_in_the_text() {
+        let c = ClipCopy { title: "Main horor sendirian".into(), description: "x".into(), hashtags: vec!["#horor".into(), "#lucu".into()] };
+        assert_eq!(used(&c, &r()), ["main horor", "#horor"]);
     }
 
     #[test]

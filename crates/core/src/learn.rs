@@ -363,6 +363,41 @@ pub fn own_styles(db: &Db) -> Vec<(&'static str, usize, Option<f64>)> {
     }).collect()
 }
 
+/// Tambahkan kata kunci yang dicari orang untuk topik live yang sedang dikerjakan.
+pub fn with_topic(h: &mut Hint, r: Option<&Research>) {
+    let Some(r) = r.filter(|r| !r.keywords.is_empty()) else { return };
+    let l = |v: Vec<&str>| v.join(", ");
+    h.text = format!("Kata kunci di video ramai untuk topik live ini: {}. {}{}", l(r.keywords.iter().take(12).map(|k| k.text.as_str()).collect()),
+        if r.hashtags.is_empty() { String::new() } else { format!("Hashtag yang dipakai: {}. ", l(r.hashtags.iter().take(8).map(String::as_str).collect())) }, h.text);
+}
+
+/// Ringkasan riset untuk saran.md, satu baris per hal.
+pub fn advice(db: &Db, s: &Settings) -> Vec<String> {
+    if !s.seo_research_enabled {
+        return vec![];
+    }
+    let list = topics(db, s);
+    let mut out: Vec<String> = s.channels.iter().filter_map(|c| {
+        let r = research(db, &c.id)?;
+        let tags = r.hashtags.iter().take(6).cloned().collect::<Vec<_>>().join(" ");
+        Some(format!("{}: kata kunci {}{}", c.name, r.keywords.iter().take(8).map(|k| k.text.as_str()).collect::<Vec<_>>().join(", "), if tags.is_empty() { String::new() } else { format!("; hashtag {tags}") }))
+    }).collect();
+    let tr = traits(&list);
+    for (hook, name) in [(false, "Ciri video pendek"), (true, "Tiga detik pertama")] {
+        let pick = |f: &dyn Fn(f64) -> bool| tr.iter().filter(|t| (t.kind == "hook") == hook && f(t.ratio)).take(4).map(|t| format!("{} ({:.1}x)", t.label.to_lowercase(), t.ratio)).collect::<Vec<_>>().join(", ");
+        for (l, which) in [(pick(&|r| r >= 1.2), "lebih sering ada di video ramai"), (pick(&|r| r <= 0.8), "lebih sering ada di video sepi")] {
+            if !l.is_empty() {
+                out.push(format!("{name} yang {which}: {l}"));
+            }
+        }
+    }
+    let own: Vec<String> = own_styles(db).iter().filter_map(|(id, n, r)| r.map(|r| format!("{} {r:.1}x dari {n} klip", style_name(id).to_lowercase()))).collect();
+    if !own.is_empty() {
+        out.push(format!("Gaya pembuka di klip sendiri dibanding biasanya: {}", own.join(", ")));
+    }
+    out
+}
+
 fn hook_hint(db: &Db, s: &Settings, channel: &str, tr: &[Trait]) -> String {
     let mut out = String::new();
     let pick = |f: &dyn Fn(f64) -> bool| tr.iter().filter(|t| t.kind == "hook" && f(t.ratio)).take(3).map(|t| t.label.to_lowercase()).collect::<Vec<_>>().join(", ");

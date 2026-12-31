@@ -33,6 +33,7 @@ Item {
     property bool paused: false
     // Nama channel yang sedang diriset selama jeda.
     property var learning: null
+    property var reviewing: null
     property var kataRiset: []
     function muatRiset(jadi) { ask("learn.get", {}, r => { kataRiset = [].concat.apply([], r.channels.map(c => c.keywords.slice(0, 2))).slice(0, 8); if (jadi) jadi(r) }) }
     property var next_run: null

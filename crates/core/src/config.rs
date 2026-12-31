@@ -147,6 +147,9 @@ pub struct Settings {
     pub analytics_min_sample: u32,
     /// Riset kata kunci dari metadata publik YouTube untuk membantu judul dan hashtag.
     pub seo_research_enabled: bool,
+    /// Letak saran.md, diisi mesin saat berjalan. Kosong = tidak dipakai.
+    #[serde(skip)]
+    pub advice_path: PathBuf,
     /// Menutup jendela hanya menyembunyikannya ke area ikon sistem.
     pub tray: bool,
     /// Remote dari HP lewat jaringan rumah.
@@ -161,6 +164,8 @@ pub struct Settings {
     /// Batas video per akun; 0 = tanpa batas.
     pub posts_per_hour: u32,
     pub posts_per_day: u32,
+    /// Klip otomatis menunggu jam yang terbukti lebih ramai.
+    pub best_hours: bool,
     /// Setelah sekian putaran membuat klip, satu putaran dipakai untuk riset saja; 0 = tidak pernah.
     pub rest_every: u32,
     /// Video klip yang disimpan; yang lebih lama dihapus otomatis. 0 = simpan semua.
@@ -226,6 +231,7 @@ impl Default for Settings {
             quota_retry_minutes: 60,
             analytics_min_sample: 5,
             seo_research_enabled: true,
+            advice_path: PathBuf::new(),
             tray: true,
             phone: false,
             tray_told: false,
@@ -235,6 +241,7 @@ impl Default for Settings {
             accent: String::new(),
             posts_per_hour: 2,
             posts_per_day: 10,
+            best_hours: true,
             rest_every: 2,
             keep_clips: 0,
         }

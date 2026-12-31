@@ -92,8 +92,9 @@ pub async fn call(db: &SharedDb, s: &Settings, hub: &Hub, name: &str, a: &Value)
         "slots.suggest" => {
             let n = a["per_day"].as_i64().unwrap_or(2).clamp(1, 8) as usize;
             let db = lock();
+            let hours = crate::hours::suggest(&db, n)?;
             for d in 0..7 {
-                for h in [19, 12, 17, 20, 9, 15, 21, 7].iter().take(n) {
+                for h in &hours {
                     db.conn.execute("INSERT OR IGNORE INTO slots(day,hour,minute) VALUES(?1,?2,0)", params![d, h])?;
                 }
             }

@@ -57,7 +57,7 @@ Laman {
             Pilih { id: sj; implicitWidth: 70; value: 19; opsi: Array.from({length: 24}, (x, i) => ({id: i, name: Theme.pad(i)})); onDipilih: i => value = i }
             Pilih { id: sm; implicitWidth: 70; value: 0; opsi: [0, 15, 30, 45].map(i => ({id: i, name: Theme.pad(i)})); onDipilih: i => value = i }
             Btn { text: "Tambah jam"; onClicked: Store.ask("slots.add", {day: sh.value, hour: sj.value, minute: sm.value}, root.muat) }
-            Btn { text: "Sarankan jadwal"; tip: "Dua jam terbit per hari"; onClicked: Store.ask("slots.suggest", {per_day: 2}, root.muat) }
+            Btn { text: "Sarankan jadwal"; tip: "Dua jam terbit per hari, memakai jam yang paling ramai di channelmu bila datanya sudah cukup"; onClicked: Store.ask("slots.suggest", {per_day: 2}, root.muat) }
         }
     }
     GridLayout {

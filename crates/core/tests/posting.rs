@@ -140,12 +140,16 @@ fn reply(m: &mut Fake, base: &str, head: &str, path: &str, h: &dyn Fn(&str) -> O
             let v = video(m);
             if m.yt_lose_answer { None } else { ok(v) }
         }
+        "/youtube/v3/videos" if path.contains("statistics") => {
+            assert!(path.ends_with("id=BARU"), "{path}");
+            ok(json!({"items":[{"status":{"privacyStatus":"public"},"contentDetails":{"duration":"PT58S"},"statistics":{"viewCount":"1392"}}]}))
+        }
         "/youtube/v3/videos" => {
             m.checks += 1;
             let st = if m.checks == 1 { "uploaded" } else { "processed" };
             ok(json!({"items":[{"status":{"uploadStatus":st,"privacyStatus":"unlisted"}}]}))
         }
-        "/youtube/v3/channels" => ok(json!({"items":[{"contentDetails":{"relatedPlaylists":{"uploads":"UU1"}}}]})),
+        "/youtube/v3/channels" => ok(json!({"items":[{"statistics":{"subscriberCount":"46"},"contentDetails":{"relatedPlaylists":{"uploads":"UU1"}}}]})),
         "/youtube/v3/playlistItems" => ok(json!({"items":m.yt_videos})),
         "/v27.0/1/video_reels" => {
             if text.contains("upload_phase=start") {
@@ -439,4 +443,13 @@ async fn progress_shows_while_sending_and_clears_after() {
     tokio::select! { _ = watch => {}, _ = r.tick() => {} }
     assert!(seen.lock().unwrap().iter().all(|n| *n <= 100) && !seen.lock().unwrap().is_empty());
     assert_eq!(r.hub.uploads(), json!({}));
+}
+
+#[tokio::test]
+async fn monetization_progress_reads_only_recent_videos() {
+    let r = rig(&["youtube"], Fake::default()).await;
+    let item = |id: &str, days: i64| json!({"contentDetails":{"videoId":id,"videoPublishedAt":(chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339()}});
+    r.fake.lock().unwrap().yt_videos = vec![item("BARU", 2), item("LAMA", 120)];
+    let d = openklip_core::target::measure(&r.hub, "yt:UC1").await.unwrap();
+    assert_eq!((d.subscribers, d.shorts, d.shorts_views), (Some(46), 1, 1392));
 }

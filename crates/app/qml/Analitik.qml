@@ -20,6 +20,7 @@ Laman {
         Pilih { value: root.hari; opsi: [{id: 7, name: "7 hari"}, {id: 30, name: "30 hari"}, {id: 90, name: "90 hari"}, {id: 365, name: "1 tahun"}]; onDipilih: i => root.hari = i },
         Btn { text: "Perbarui"; ikon: "segar"; enabled: root.siap; onClicked: Store.ask("analytics.refresh", {}, r => { Store.toast = {kind: "ok", text: Store.sendiri ? "Angka diperbarui" : "Angka terbaru sedang diambil"}; root.muat() }) }
     ]
+    SaranAI {}
     Kartu {
         judul: "Yang terbukti bekerja di klipmu"
         info: "Dihitung dari klip yang sudah terbit, dibandingkan pada umur yang sama"

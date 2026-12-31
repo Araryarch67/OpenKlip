@@ -37,7 +37,7 @@ fn weakest(r: Option<&Report>) -> Option<String> {
     r?.checks.iter().filter(|c| !c.ok).max_by_key(|c| c.max).map(|c| c.tip.clone())
 }
 
-fn report(db: &Db, clip: i64) -> Result<Option<Report>> {
+pub fn report(db: &Db, clip: i64) -> Result<Option<Report>> {
     let j: Option<Option<String>> = db.conn.query_row("SELECT seo_json FROM clips WHERE id=?1", [clip], |r| r.get(0)).optional()?;
     Ok(j.flatten().and_then(|j| serde_json::from_str(&j).ok()))
 }
@@ -88,25 +88,43 @@ pub fn seo(db: &Db, clip: i64, new: &Report) -> Result<()> {
     Ok(())
 }
 
-/// Dipanggil setelah metrik baru sebuah post tersimpan.
-pub fn views(db: &Db, publication: &str) -> Result<()> {
-    let (platform, clip): (String, i64) = db.conn.query_row("SELECT platform,clip_id FROM publications WHERE id=?1", [publication], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    let rows = db.metric_rows()?;
+/// Views terbaru satu post dan yang biasa didapat post sebelumnya di platform dan umur yang sama.
+pub struct Usual {
+    pub views: i64,
+    pub age: i64,
+    pub usual: i64,
+    /// Pembandingnya sudah cukup untuk dipercaya.
+    pub enough: bool,
+}
+
+pub fn usual(rows: &[MetricRow], publication: &str) -> Option<Usual> {
     let bucket = |m: &MetricRow| age_bucket(m.published_at, m.sample.captured_at);
-    let Some(mine) = rows.iter().filter(|m| m.publication_id == publication).max_by_key(|m| m.sample.captured_at) else { return Ok(()) };
-    let (Some(v), Some(age)) = (mine.sample.views, bucket(mine)) else { return Ok(()) };
-    let mut peers: Vec<_> = rows.iter()
-        .filter(|m| m.publication_id != publication && m.platform == platform && m.published_at < mine.published_at && bucket(m) == Some(age) && m.sample.views.is_some())
-        .collect();
+    let mine = rows.iter().filter(|m| m.publication_id == publication).max_by_key(|m| m.sample.captured_at)?;
+    let (views, age) = (mine.sample.views?, bucket(mine)?);
+    // Satu post bisa diambil angkanya berkali-kali; yang dihitung hanya yang terakhir pada umur itu.
+    let mut peers: std::collections::HashMap<&str, &MetricRow> = Default::default();
+    for m in rows.iter().filter(|m| m.publication_id != publication && m.platform == mine.platform && m.published_at < mine.published_at && bucket(m) == Some(age) && m.sample.views.is_some()) {
+        let x = peers.entry(&m.publication_id).or_insert(m);
+        if m.sample.captured_at > x.sample.captured_at {
+            *x = m;
+        }
+    }
+    let mut peers: Vec<_> = peers.into_values().collect();
     peers.sort_by_key(|m| std::cmp::Reverse(m.published_at));
     let mut l: Vec<i64> = peers.iter().take(10).filter_map(|m| m.sample.views).collect();
     l.sort_unstable();
+    Some(Usual { views, age, usual: l.get(l.len() / 2).copied().unwrap_or(0).max(1), enough: l.len() >= MIN_PEERS })
+}
+
+/// Dipanggil setelah metrik baru sebuah post tersimpan.
+pub fn views(db: &Db, publication: &str) -> Result<()> {
+    let (platform, clip): (String, i64) = db.conn.query_row("SELECT platform,clip_id FROM publications WHERE id=?1", [publication], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let Some(Usual { views: v, age, usual, enough }) = usual(&db.metric_rows()?, publication) else { return Ok(()) };
     let name = crate::publish::platform_label(&platform);
     let when = match age { 24 => "sehari", 72 => "tiga hari", _ => "seminggu" };
-    let usual = l.get(l.len() / 2).copied().unwrap_or(0).max(1);
     let key = format!("views:{publication}:{age}");
     let said = format!("{} views dalam {when} di {name}. Biasanya sekitar {}.", thousands(v), thousands(usual));
-    let far = l.len() >= MIN_PEERS && (v - usual).abs() >= 10;
+    let far = enough && (v - usual).abs() >= 10;
     if far && v * 10 >= usual * 13 {
         save(db, clip, News { key, good: true, title: format!("Selamat, views naik {}%!", (v - usual) * 100 / usual), body: said, tip: String::new() })
     } else if far && v * 10 <= usual * 7 {

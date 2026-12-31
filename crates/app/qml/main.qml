@@ -21,7 +21,7 @@ ApplicationWindow {
     Connections { target: Store; property int awal: Store.raise; function onRaiseChanged() { win.tampil() }
         function onAdaKabar(k) {
             Store.toast = {kind: k.good ? "puji" : "awas", text: k.title + " " + k.body}
-            if (tray.visible && !(win.visible && win.active)) tray.showMessage(k.title, k.body + (k.tip ? "\n" + k.tip : ""))
+            if (tray.visible && !(win.visible && win.active)) tray.showMessage(k.title, k.body)
         } }
     SystemTrayIcon {
         id: tray
