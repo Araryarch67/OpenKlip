@@ -5,7 +5,7 @@ import openklip
 // Beranda: pilih satu cara, lalu ikuti langkah 1-2-3. Selalu ada satu tombol menyala.
 Laman {
     id: root
-    judul: Store.job ? "Sedang dikerjakan" : cara === "url" ? "Klip dari satu video" : cara === "kanal" ? "Cari klip dari channel" : "Mau apa hari ini?"
+    judul: Store.job ? "Sedang dikerjakan" : cara === "url" ? "Klip dari satu video" : cara === "kanal" ? "Cari klip dari channel" : "Agent AI-mu yang mengerjakan"
     lebar: 860
     property string cara: ""
     property bool lain: false
@@ -75,6 +75,31 @@ Laman {
                 Btn { text: Store.jobs.length > 1 ? "Hentikan semua" : "Hentikan"; ikon: "tutup"; danger: true; onClicked: Store.call("run.stop") } }
         }
     }
+
+    // ---------- agent ----------
+    Kartu {
+        visible: !root.cara
+        judul: Store.agent.length ? "Yang dikerjakan agent" : "Suruh lewat percakapan"
+        info: Store.agent.length ? "Kamu cukup mengawasi. Sebelum memposting atau menghapus, agent harus minta izinmu." : "Sambungkan Claude, ChatGPT, atau agent lain. Dia yang memilih momen, mengedit, dan memeriksa hasilnya."
+        Repeater {
+            model: Store.agent.slice(0, 6)
+            delegate: RowLayout {
+                id: ag
+                required property var modelData
+                Layout.fillWidth: true; spacing: 12
+                Ikon { name: ag.modelData.error ? "tutup" : "cek"; size: 18; color: ag.modelData.error ? Theme.warn : Theme.accent; Layout.alignment: Qt.AlignTop }
+                ColumnLayout { Layout.fillWidth: true; spacing: 2
+                    Txt { Layout.fillWidth: true; font.pixelSize: 15; text: (ag.modelData.what || ag.modelData.name) + (ag.modelData.n > 1 ? " · " + ag.modelData.n + " kali" : "") }
+                    Txt { Layout.fillWidth: true; dim: true; font.pixelSize: 13; maximumLineCount: 2; elide: Text.ElideRight
+                        text: ag.modelData.by + " · " + Theme.waktu(ag.modelData.at) + (ag.modelData.error ? " · Belum berhasil: " + ag.modelData.error : "") } }
+            }
+        }
+        Txt { visible: !Store.agent.length; Layout.fillWidth: true; font.pixelSize: 15; text: "Contoh: \"Buatkan satu klip dari live Windah terbaru, pilih momen yang paling lucu.\"" }
+        Flow { Layout.fillWidth: true; spacing: 8
+            Btn { text: Store.agent.length ? "Atur agent" : "Sambungkan agent"; ikon: "tautan"; primary: !Store.agent.length; onClicked: Store.buka("Pengaturan", "AI") }
+            Btn { text: "Salin contoh permintaan"; ikon: "salin"; onClicked: Store.salin("Buatkan satu klip dengan OpenKlip. Pilih sendiri satu momen utuh yang paling kuat, periksa hasilnya, dan jangan diposting dulu.") } }
+    }
+    Txt { visible: !root.cara && !Store.job; Layout.topMargin: 8; text: "Atau kerjakan sendiri"; bold: true; font.pixelSize: 18 }
 
     // ---------- pilih cara ----------
     GridLayout {

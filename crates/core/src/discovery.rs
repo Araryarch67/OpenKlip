@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+#[derive(Clone)]
 pub enum Discovery {
     /// Metadata publik lewat yt-dlp (`--flat-playlist` untuk daftar, `-J` untuk verifikasi).
     YtDlp { program: String },

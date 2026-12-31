@@ -139,38 +139,7 @@ impl Studio {
     /// Gambar jadi di beberapa titik waktu, sama dengan hasil render.
     fn frames(&self, a: &Value) -> Result<Vec<Value>> {
         let doc = self.work.lock().unwrap_or_else(|e| e.into_inner()).s.doc.clone();
-        let end = doc.duration();
-        let at: Vec<f64> = a["detik"].as_array().into_iter().flatten().filter_map(|x| x.as_f64()).filter(|t| (0.0..=end).contains(t)).take(6).collect();
-        if at.is_empty() {
-            bail!("isi detik antara 0 dan {end:.1}");
-        }
-        let s = Settings { renderer: "bawaan".into(), ..self.task.settings.clone() };
-        let mut out = vec![];
-        for (i, t) in at.into_iter().enumerate() {
-            // Cukup sepotong kecil di sekitar titik itu yang dirender.
-            let mut d = doc.clone();
-            let (from, to) = ((t - 0.8).max(0.0), (t + 0.4).min(end));
-            if to < end - 0.1 {
-                d.cut_range(to, end)?;
-            }
-            if from > 0.1 {
-                d.cut_range(0.0, from)?;
-            }
-            let work = self.dir.join(format!("gambar{i}"));
-            let mp4 = work.join("potongan.mp4");
-            let img = work.join("gambar.jpg");
-            let r = self.rt.block_on(async {
-                render::render_doc(&s, &d, None, &mp4, &work).await?;
-                let mut c = crate::proc::cmd(&s.ffmpeg_path);
-                c.args(["-v", "error", "-y", "-ss", &format!("{:.3}", (t - from).min(d.duration() - 0.1).max(0.0)), "-i"]).arg(&mp4).args(["-frames:v", "1", "-vf", "scale=-2:800", "-q:v", "4"]).arg(&img);
-                crate::proc::run(c, std::time::Duration::from_secs(60), "gambar klip").await
-            });
-            out.push(match r.and_then(|_| Ok(std::fs::read(&img)?)) {
-                Ok(b) => json!({"type":"image","data":crate::mcp_server::base64(&b),"mimeType":"image/jpeg"}),
-                Err(e) => json!({"type":"text","text":format!("Gambar detik {t:.1} belum bisa dibuat: {e:#}")}),
-            });
-        }
-        Ok(out)
+        frames(&self.rt, &self.task.settings, &doc, &self.dir, a)
     }
 
     fn finish(&self, a: &Value) -> Result<Value> {
@@ -205,6 +174,42 @@ impl Studio {
             _ => bail!("alat tidak dikenal: {name}"),
         }
     }
+}
+
+/// Gambar jadi di beberapa detik dari timeline ini, tanpa merender semuanya.
+pub(crate) fn frames(rt: &tokio::runtime::Runtime, settings: &Settings, doc: &Doc, dir: &Path, a: &Value) -> Result<Vec<Value>> {
+    let end = doc.duration();
+    let at: Vec<f64> = a["detik"].as_array().into_iter().flatten().filter_map(|x| x.as_f64()).filter(|t| (0.0..=end).contains(t)).take(6).collect();
+    if at.is_empty() {
+        bail!("isi detik antara 0 dan {end:.1}");
+    }
+    let s = Settings { renderer: "bawaan".into(), ..settings.clone() };
+    let mut out = vec![];
+    for (i, t) in at.into_iter().enumerate() {
+        // Cukup sepotong kecil di sekitar titik itu yang dirender.
+        let mut d = doc.clone();
+        let (from, to) = ((t - 0.8).max(0.0), (t + 0.4).min(end));
+        if to < end - 0.1 {
+            d.cut_range(to, end)?;
+        }
+        if from > 0.1 {
+            d.cut_range(0.0, from)?;
+        }
+        let work = dir.join(format!("gambar{i}"));
+        let mp4 = work.join("potongan.mp4");
+        let img = work.join("gambar.jpg");
+        let r = rt.block_on(async {
+            render::render_doc(&s, &d, None, &mp4, &work).await?;
+            let mut c = crate::proc::cmd(&s.ffmpeg_path);
+            c.args(["-v", "error", "-y", "-ss", &format!("{:.3}", (t - from).min(d.duration() - 0.1).max(0.0)), "-i"]).arg(&mp4).args(["-frames:v", "1", "-vf", "scale=-2:800", "-q:v", "4"]).arg(&img);
+            crate::proc::run(c, std::time::Duration::from_secs(60), "gambar klip").await
+        });
+        out.push(match r.and_then(|_| Ok(std::fs::read(&img)?)) {
+            Ok(b) => json!({"type":"image","data":crate::mcp_server::base64(&b),"mimeType":"image/jpeg"}),
+            Err(e) => json!({"type":"text","text":format!("Gambar detik {t:.1} belum bisa dibuat: {e:#}")}),
+        });
+    }
+    Ok(out)
 }
 
 fn choices() -> Value {

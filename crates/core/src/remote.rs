@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 
 const MAX: u64 = 8 << 20;
 
+/// Nama aplikasi AI yang memakai proses ini, untuk catatan di layar pengguna.
+pub static BY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 fn file() -> PathBuf {
     paths::data_dir().join("jembatan.json")
 }
@@ -95,7 +98,14 @@ fn answer(c: TcpStream, e: &Arc<Engine>, token: &str, seen: &AtomicI64, kind: &s
     seen.store(now(), Ordering::Relaxed);
     let r = match v["op"].as_str() {
         Some("snapshot") => e.snapshot(),
-        Some("call") => run(e, v["name"].as_str().unwrap_or(""), v["args"].clone()),
+        Some("call") => {
+            let name = v["name"].as_str().unwrap_or("");
+            let r = run(e, name, v["args"].clone());
+            if let Err(x) = crate::agent::note(&e.db(), v["by"].as_str().unwrap_or("Agent"), name, r.as_ref().err().map(|x| format!("{x:#}"))) {
+                tracing::warn!("catatan agent: {x:#}");
+            }
+            r
+        }
         Some("show") if kind != "layanan" => {
             e.raise();
             Ok(Value::Null)
@@ -130,7 +140,7 @@ pub fn ask(op: &str, name: &str, args: &Value) -> Reply {
         let port = b["port"].as_u64().context("port")? as u16;
         let c = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), Duration::from_secs(2))?;
         c.set_read_timeout(Some(Duration::from_secs(1800)))?;
-        writeln!(&c, "{}", json!({"token":b["token"],"op":op,"name":name,"args":args}))?;
+        writeln!(&c, "{}", json!({"token":b["token"],"op":op,"name":name,"args":args,"by":BY.get()}))?;
         let mut s = String::new();
         BufReader::new(c).read_line(&mut s)?;
         Ok(serde_json::from_str(&s)?)

@@ -44,7 +44,7 @@ impl Default for Shared {
 }
 
 /// Melepas live milik putaran ini saat selesai, gagal, atau dihentikan.
-struct Release<'a>(&'a Shared, i64);
+pub(crate) struct Release<'a>(pub(crate) &'a Shared, pub(crate) i64);
 
 impl Drop for Release<'_> {
     fn drop(&mut self) {
@@ -54,7 +54,7 @@ impl Drop for Release<'_> {
 
 impl Ctx {
     /// Tandai live ini milik putaran `run`. `Some(alasan)` bila sudah dipakai atau sedang dikerjakan putaran lain.
-    fn claim(&self, run: i64, e: &SourceEntry) -> Result<Option<String>> {
+    pub(crate) fn claim(&self, run: i64, e: &SourceEntry) -> Result<Option<String>> {
         let mut taken = self.shared.taken.lock().unwrap();
         let window = self.settings.duplicate_title_window_hours;
         let others: Vec<UsageRecord> = taken.iter().filter(|x| x.0 != run).map(|x| x.1.clone()).collect();
@@ -161,7 +161,7 @@ pub async fn run_auto(ctx: &Ctx, kind: &str) -> Result<Outcome> {
     }
 }
 
-async fn scan(ctx: &Ctx, run: i64) -> Result<()> {
+pub(crate) async fn scan(ctx: &Ctx, run: i64) -> Result<()> {
     let s = &ctx.settings;
     let chans: Vec<&ChannelConfig> = s.channels.iter().filter(|c| c.enabled).collect();
     if chans.is_empty() {
@@ -522,7 +522,7 @@ fn opening_note(p: &Plan) -> String {
     }
 }
 
-fn save_transcript(s: &Settings, clip: i64, t: &Transcript) -> Result<()> {
+pub(crate) fn save_transcript(s: &Settings, clip: i64, t: &Transcript) -> Result<()> {
     let d = clip_dir(s, clip);
     std::fs::create_dir_all(&d)?;
     std::fs::write(d.join("transkrip.json"), serde_json::to_vec(t)?)?;
@@ -613,6 +613,11 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
     }
     let manual = row.kind == "manual";
     let plan: Plan = serde_json::from_str(row.plan_json.as_deref().context("rencana klip hilang")?)?;
+    if plan.by_agent && s.ai_planner {
+        // Agent yang membuatnya sudah menentukan semuanya, juga saat klip ini dilanjutkan setelah aplikasi dibuka lagi.
+        let own = Ctx { db: ctx.db.clone(), discovery: ctx.discovery.clone(), settings: Settings { ai_planner: false, ..s.clone() }, shared: ctx.shared.clone() };
+        return Box::pin(produce(&own, clip)).await;
+    }
     let dir = clip_dir(s, clip);
     let transcript: Transcript = match std::fs::read(dir.join("transkrip.json")) {
         Ok(b) => serde_json::from_slice(&b)?,
@@ -767,7 +772,7 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
     }
     db.set_clip_status(clip, ClipStatus::Ready, &format!("Lolos pemeriksaan ({engine}, {:.0} dtk)", info.duration))?;
     if row.kind == URL_KIND {
-        db.flow(&cy, "posting", "info", "Klip dari alamat video tidak diposting sendiri. Tonton dulu, lalu pencet Posting.")?;
+        db.flow(&cy, "posting", "info", "Klip ini tidak diposting sendiri. Tonton dulu, lalu pencet Posting.")?;
         if let Some(r) = row.run_id {
             db.set_run_status(r, RunStatus::ClipReady, "Klip siap ditonton")?;
         }
@@ -862,7 +867,7 @@ fn task_copies(ctx: &Ctx, clip: i64, plan: &Plan) -> Result<bool> {
 }
 
 /// Klip yang belum jadi: menunggu AI, atau gagal.
-fn unfinished(ctx: &Ctx, clip: i64, run: Option<i64>, e: &anyhow::Error) -> Result<()> {
+pub(crate) fn unfinished(ctx: &Ctx, clip: i64, run: Option<i64>, e: &anyhow::Error) -> Result<()> {
     let db = db!(ctx);
     let m = format!("{e:#}");
     let wait = e.downcast_ref::<crate::anim::Waiting>().is_some();
@@ -1148,12 +1153,22 @@ async fn hear(ctx: &Ctx, cy: &str, e: &SourceEntry, local: Option<&Path>, at: Op
     }
 }
 
-/// Tulis ucapan `[from,to]` dengan Whisper lokal. Hasilnya disimpan supaya video yang sama tidak diproses dua kali.
-async fn listen(s: &Settings, video: &Path, from: f64, to: f64) -> Result<Transcript> {
+async fn listened(s: &Settings, video: &Path, from: f64, to: f64) -> Result<(PathBuf, f64, f64)> {
     let total = render::probe(s, video).await?.duration;
     let (a, b) = (from.max(0.0), to.min(total));
     let stem = video.file_stem().and_then(|x| x.to_str()).unwrap_or("video");
-    let cache = s.work_dir.join("subs").join(format!("{stem}-{a:.0}-{b:.0}.whisper.json"));
+    Ok((s.work_dir.join("subs").join(format!("{stem}-{a:.0}-{b:.0}.whisper.json")), a, b))
+}
+
+/// Transkrip seluruh video yang sudah pernah ditulis di komputer ini.
+pub(crate) async fn heard(s: &Settings, video: &Path) -> Result<Option<Transcript>> {
+    let (cache, ..) = listened(s, video, 0.0, f64::INFINITY).await?;
+    Ok(std::fs::read(&cache).ok().and_then(|r| serde_json::from_slice(&r).ok()))
+}
+
+/// Tulis ucapan `[from,to]` dengan Whisper lokal. Hasilnya disimpan supaya video yang sama tidak diproses dua kali.
+pub(crate) async fn listen(s: &Settings, video: &Path, from: f64, to: f64) -> Result<Transcript> {
+    let (cache, a, b) = listened(s, video, from, to).await?;
     if let Some(t) = std::fs::read(&cache).ok().and_then(|r| serde_json::from_slice(&r).ok()) {
         return Ok(t);
     }

@@ -99,7 +99,23 @@ Nyalakan di **Pengaturan › Alat › Remote dari HP**, lalu scan kode QR-nya di
 
 OpenKlip menemukan sendiri ChatGPT atau Codex, Claude desktop atau Claude Code, dan Antigravity yang terpasang, lalu memakainya untuk mengedit klip. Kalau kuotanya habis, OpenKlip pindah ke AI lain yang terpasang. Kalau tidak ada, klipnya menunggu dan dilanjutkan sendiri setelah kuotanya terisi.
 
-Mau menyuruh OpenKlip dari percakapan AI? Buka **Pengaturan › AI**, lalu tekan **Sambungkan** di sebelah nama aplikasinya. Untuk agent lain, tekan **Salin prompt**. Setelah itu cukup minta, misalnya "buatkan satu klip dengan OpenKlip".
+### Dijalankan oleh agent
+
+OpenKlip dirancang supaya agent AI bisa mengerjakan semuanya, sementara kamu mengawasi. Agent-nya sendiri yang memilih momen dan menulis teksnya; OpenKlip tidak memanggil AI kedua.
+
+| Langkah | Alat MCP |
+| --- | --- |
+| Cari live yang belum dipakai | `openklip_footage` |
+| Baca ucapan dan tempat yang ramai | `openklip_transkrip` |
+| Buat klip dari potongan pilihan agent | `openklip_buat_klip` |
+| Tunggu hasil satu klip | `openklip_tunggu` |
+| Lihat gambarnya | `openklip_lihat` |
+| Sunting banyak langkah sekaligus | `openklip_edit` |
+| Semua perintah lain | `openklip_perintah`, `openklip_jalankan` |
+
+Ada tiga alur siap pakai: `buat_klip`, `poles_klip`, dan `evaluasi`. Yang dikerjakan agent tercatat di Beranda.
+
+Untuk menyambungkannya, buka **Pengaturan › AI**, lalu tekan **Sambungkan** di sebelah nama aplikasinya. Untuk agent lain, tekan **Salin prompt**. Setelah itu cukup minta, misalnya "buatkan satu klip dengan OpenKlip".
 
 Memposting, mengirim pesan, menghapus, dan mengubah akun memakai alat terpisah yang ditandai butuh izinmu.
 

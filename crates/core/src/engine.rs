@@ -2182,10 +2182,11 @@ impl Engine {
             }
             (v, l)
         };
+        let agent = crate::agent::log(&self.db());
         let waiting = self.db().clips_with_status(ClipStatus::Waiting).map_or(0, |l| l.len());
         let s = self.st();
         let extra = json!({
-            "raise": s.raise, "learning": s.learning, "reviewing": s.reviewing, "paused": s.paused, "next_run": s.next_run,
+            "agent": agent, "raise": s.raise, "learning": s.learning, "reviewing": s.reviewing, "paused": s.paused, "next_run": s.next_run,
             "job": s.jobs.first().map(|j| json!({"kind":j.kind,"label":j.label,"since":j.since})), "jobs": jobs,
             "version": env!("CARGO_PKG_VERSION"), "quit": s.quit,
             "update": {"state":s.update.state,"version":s.update.release.as_ref().map(|r| &r.version),"notes":s.update.release.as_ref().map(|r| &r.notes),"progress":s.update.progress,"auto":s.update.auto,"error":s.update.error,"page":crate::update::PAGE},
@@ -2341,6 +2342,38 @@ impl Engine {
             }
             "news.seen" => {
                 self.db().conn.execute("UPDATE news SET seen=1 WHERE ?1 IS NULL OR id=?1", [a["id"].as_i64()])?;
+            }
+            "footage.list" => return crate::agent::footage(&self.ctx(), a),
+            "footage.scan" => self.begin("scan", "Mencari live baru", move |e| async move {
+                let (ctx, run) = (e.ctx(), e.db().create_run("scan")?);
+                let r = pipeline::scan(&ctx, run).await;
+                e.db().set_run_status(run, if r.is_ok() { RunStatus::Exhausted } else { RunStatus::Failed }, &r.as_ref().map_or_else(|x| format!("{x:#}"), |_| "Daftar live diperbarui".into()))?;
+                r.map(|_| Some("Daftar live diperbarui".into()))
+            })?,
+            "footage.transcript" => {
+                let (v, listen) = self.rt.block_on(crate::agent::transcript(&self.ctx(), a))?;
+                if let Some(p) = listen {
+                    self.begin("listen", "Menulis ucapan di video", move |e| async move {
+                        pipeline::listen(&e.settings(), &p, 0.0, f64::INFINITY).await?;
+                        Ok(Some("Transkrip siap dibaca".into()))
+                    })?;
+                }
+                return Ok(v);
+            }
+            "clip.create" => {
+                if let Some(j) = self.st().jobs.first() {
+                    bail!("tunggu sampai selesai: {}", j.label);
+                }
+                let (clip, run, v) = self.rt.block_on(crate::agent::create(&self.ctx(), a))?;
+                let r = self.begin("url", "Merender klip dari agent", move |e| async move {
+                    crate::agent::make(&e.ctx(), clip, run).await?;
+                    Ok(Some(format!("Klip {clip} siap ditonton")))
+                });
+                if let Err(x) = r {
+                    crate::agent::abandon(&self.ctx(), clip, run, &x)?;
+                    return Err(x);
+                }
+                return Ok(v);
             }
             "clip.url" => {
                 let (id, t) = crate::discovery::video_of(text(a, "url")).context("tempel alamat video YouTube, misalnya https://www.youtube.com/watch?v=…")?;
@@ -2512,6 +2545,14 @@ impl Engine {
             "editor.new" => return self.open_editor(Doc::default(), None, String::new()),
             "editor.open" => {
                 let clip = id(a)?;
+                if a["keep"] == json!(true) {
+                    // Agent tidak boleh menimpa suntingan yang belum diekspor.
+                    let (doc, open) = { let s = self.st(); (s.editor.doc.clone(), s.editor_clip) };
+                    let saved = open.map(|c| self.db().clip_doc(c)).transpose()?.flatten();
+                    if !doc.video.is_empty() && saved.as_ref() != Some(&doc) {
+                        bail!("masih ada suntingan yang belum diekspor di editor{}. Ekspor dulu dengan editor.export, atau tanya pengguna lalu buka paksa dengan editor.open", open.map(|c| format!(" (klip {c})")).unwrap_or_default());
+                    }
+                }
                 let (doc, title) = {
                     let db = self.db();
                     (db.clip_doc(clip)?.context("klip ini tidak bisa dibuka di editor")?, db.clip(clip)?.and_then(|c| c.title).unwrap_or_default())

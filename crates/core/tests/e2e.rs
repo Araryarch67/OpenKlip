@@ -512,3 +512,40 @@ async fn ai_edits_the_clip_and_nothing_generic_is_made_without_it() {
     assert_eq!(db.clip(1).unwrap().unwrap().title.as_deref(), Some(title));
     assert_eq!(db.publications_for_clip(1).unwrap().len(), 1);
 }
+
+/// Agent dari luar memilih sendiri potongannya; tidak ada AI lain yang ikut mengubahnya.
+#[tokio::test]
+async fn outside_agent_makes_a_clip_from_its_own_cut() {
+    use openklip_core::agent;
+    let d = tempfile::tempdir().unwrap();
+    let mut c = ctx(d.path());
+    make_media(&c.settings.media_library_dir, "baru1", 90);
+    pipeline::run_auto(&Ctx { settings: openklip_core::config::Settings { max_attempts_per_run: 0, ..c.settings.clone() }, db: c.db.clone(), discovery: Discovery::Fixture(fixture()), shared: c.shared.clone() }, "auto").await.unwrap();
+    // AI lain menyala tapi rusak: bila dipanggil, klipnya tidak akan jadi.
+    c.settings.ai_planner = true;
+    c.settings.claude_path = "/tidak/ada".into();
+    let l = agent::footage(&c, &json!({"channel":"luthfi"})).unwrap();
+    assert_eq!(l["footage"][0]["source"], "baru1");
+    let (t, listen) = agent::transcript(&c, &json!({"source":"baru1"})).await.unwrap();
+    assert!(listen.is_none() && t["lines"].as_str().unwrap().contains("menang") && !t["loud_moments"].as_array().unwrap().is_empty());
+
+    let seg = |a: f64, b: f64, r: &str| json!({"start":a,"end":b,"role":r});
+    let mut a = json!({"source":"baru1","segments":[seg(0.0, 14.0, "setup"), seg(14.0, 30.8, "action"), seg(30.8, 44.8, "resolution")],
+        "hook":"Lihat sampai akhir!","title":"Luthfi muter terus di jalan yang sama","description":"Mencoba jalan ke sana berkali-kali.","hashtags":["#luthfi"]});
+    let e = agent::create(&c, &a).await.unwrap_err().to_string();
+    assert!(e.contains("Reaksi") && e.contains("hook"), "{e}");
+    a["segments"].as_array_mut().unwrap().push(seg(44.8, 51.3, "reaction"));
+    a["hook"] = json!("Kok balik ke sini lagi?");
+    let (clip, run, r) = agent::create(&c, &a).await.unwrap();
+    assert_eq!(r["clip"], clip);
+    // Live yang sedang dikerjakan tidak bisa diambil dua kali.
+    a["hook"] = json!("Jalan buntu yang aneh banget");
+    a["title"] = json!("Percobaan kelima mencari pintu keluar");
+    assert!(agent::create(&c, &a).await.is_err());
+    agent::make(&c, clip, run).await.unwrap();
+    let db = c.db.lock().unwrap();
+    let k = db.clip(clip).unwrap().unwrap();
+    assert_eq!((k.status.as_str(), k.title.as_deref()), ("ready", Some("Luthfi muter terus di jalan yang sama")));
+    assert!(db.publications_for_clip(clip).unwrap().is_empty());
+    assert!(db.clip_doc(clip).unwrap().unwrap().text.iter().any(|t| t.text.to_lowercase().contains("balik")));
+}

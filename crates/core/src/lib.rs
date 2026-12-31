@@ -59,4 +59,5 @@ pub mod update;
 pub mod upload;
 pub mod voice;
 pub mod wajah;
+pub mod agent;
 pub mod agents;

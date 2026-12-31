@@ -43,6 +43,7 @@ Item {
     property var next_run: null
     property var job: null
     property var jobs: []
+    property var agent: []
     // Label pekerjaan yang berjalan, untuk tempat yang sempit.
     readonly property string kerjaan: jobs.length > 1 ? jobs.length + " automation berjalan" : job ? job.label : ""
     // Masih ada tempat untuk satu putaran lagi; `id` kosong = automation mana pun.

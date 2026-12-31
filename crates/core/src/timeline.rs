@@ -42,6 +42,9 @@ pub struct Segment {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Plan {
+    /// Disusun agent dari luar: tidak dipoles AI lain.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_agent: bool,
     /// Teks yang ditulis pengguna sendiri; AI tidak mengubahnya.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own_hook: bool,
