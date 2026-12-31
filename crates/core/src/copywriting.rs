@@ -64,7 +64,9 @@ pub fn build(plan: &Plan, source_title: &str, channel_name: &str, source_id: Opt
         None => {
             let base = clean_source_title(source_title);
             let hook = plan.hook.trim().trim_end_matches(['!', '.']);
-            if base.is_empty() {
+            if hook.is_empty() {
+                truncate_chars(if base.is_empty() { channel_name } else { &base }, 90)
+            } else if base.is_empty() {
                 truncate_chars(&format!("{hook} | {channel_name}"), 90)
             } else {
                 truncate_chars(&format!("{hook} — {base}"), 90)

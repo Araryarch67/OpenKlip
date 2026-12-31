@@ -209,7 +209,10 @@ pub fn score(title: &str, hook: &str, description: &str, hashtags: &[String], du
     let letters = title.chars().filter(|c| c.is_alphabetic()).count().max(1);
     add(caps * 2 <= letters, 10, "Judul terbaca wajar", "Kurangi huruf kapital semua.");
     let hw = hook.split_whitespace().count();
-    add((2..=9).contains(&hw), 20, "Hook singkat", "Pakai hook 2–9 kata agar selesai dalam tiga detik pertama.");
+    // Klip tanpa teks judul memang sengaja, bukan kekurangan.
+    if hw > 0 {
+        add((2..=9).contains(&hw), 20, "Hook singkat", "Pakai hook 2–9 kata agar selesai dalam tiga detik pertama.");
+    }
     add((20.0..=75.0).contains(&duration_s), 15, "Durasi", "Durasi 20–75 detik lebih mudah ditonton sampai habis.");
     add((3..=6).contains(&hashtags.len()), 10, "Jumlah hashtag", "Pakai 3–6 hashtag yang relevan.");
     let first: String = description.lines().next().unwrap_or("").into();

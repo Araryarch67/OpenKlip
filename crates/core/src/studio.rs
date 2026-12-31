@@ -234,6 +234,9 @@ fn check(t: &Task, mut doc: Doc, a: &Value) -> Result<Edited> {
             errs.push(format!("{} (skor SEO {}/100): {}", c.label, seo.score, c.tip));
         }
     }
+    if hook.is_empty() {
+        errs.push("hook masih kosong".into());
+    }
     if hook.chars().count() > 80 && t.own_hook.is_none() || description.chars().count() > 500 {
         errs.push("hook paling panjang 80 huruf dan description 500 huruf".into());
     }

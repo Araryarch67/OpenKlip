@@ -503,11 +503,15 @@ async fn prepare(ctx: &Ctx, run: i64, c: &Candidate) -> Result<i64> {
         for g in &plan.segments {
             db.flow(&cy, "momen", "info", &format!("{} {}–{}", g.role.label(), clock(g.start), clock(g.end)))?;
         }
-        db.flow(&cy, "momen", "ok", &format!("Momen ditemukan dalam {} ({note}). Judul di video: \"{}\"{}", took(t), plan.hook, opening_note(&plan)))?;
+        db.flow(&cy, "momen", "ok", &format!("Momen ditemukan dalam {} ({note}).{}{}", took(t), on_video(&plan), opening_note(&plan)))?;
         db.create_clip(Some(run), "auto", Some(&entry.id), Some(&ch.id), path.as_deref(), &serde_json::to_string(&plan)?)?
     };
     save_transcript(s, id, &transcript)?;
     Ok(id)
+}
+
+fn on_video(p: &Plan) -> String {
+    if p.hook.is_empty() { " Tanpa teks judul di video".into() } else { format!(" Judul di video: \"{}\"", p.hook) }
 }
 
 fn opening_note(p: &Plan) -> String {
@@ -1094,7 +1098,7 @@ async fn url_clip(ctx: &Ctx, run: i64, id: &str, at: Option<f64>) -> Result<i64>
         for g in &plan.segments {
             db.flow(&cy, "momen", "info", &format!("{} {}–{}", g.role.label(), clock(g.start), clock(g.end)))?;
         }
-        db.flow(&cy, "momen", "ok", &format!("Momen ditemukan. Judul di video: \"{}\"", plan.hook))?;
+        db.flow(&cy, "momen", "ok", &format!("Momen ditemukan.{}", on_video(&plan)))?;
         let clip = db.create_clip(Some(run), URL_KIND, Some(id), Some(&entry.channel_id), local.as_deref().map(|p| p.to_string_lossy()).as_deref(), &serde_json::to_string(&plan)?)?;
         db.set_run_selection(run, id, "Dipilih lewat alamat video", 1)?;
         db.set_run_status(run, RunStatus::Rendering, &format!("Merender klip dari: {}", entry.title))?;

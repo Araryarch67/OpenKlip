@@ -52,8 +52,8 @@ Laman {
             spacing: 16
             ColumnLayout { spacing: 4; Layout.fillWidth: true
                 Txt { text: Store.ai.waiting ? Store.ai.waiting + " klip menunggu AI" : "AI belum bisa dipakai"; bold: true; font.pixelSize: 18; Layout.fillWidth: true }
-                Txt { dim: true; font.pixelSize: 14; Layout.fillWidth: true; text: (Store.ai.note ? Store.ai.note + ". " : "") + "Klip dilanjutkan sendiri begitu AI bisa dipakai lagi. Tidak ada yang diganti teks bawaan." } }
-            Btn { text: "Coba sekarang"; ikon: "segar"; enabled: !Store.preparing; onClicked: Store.call("ai.test") }
+                Txt { dim: true; font.pixelSize: 14; Layout.fillWidth: true; text: (Store.ai.login ? "Kamu belum masuk akun AI-nya. " : Store.ai.note ? Store.ai.note + ". " : "") + "Klip dilanjutkan sendiri begitu AI bisa dipakai lagi. Tidak ada yang diganti teks bawaan." } }
+            Btn { text: Store.ai.login ? "Masuk" : "Coba sekarang"; ikon: Store.ai.login ? "tautan" : "segar"; enabled: !Store.preparing; onClicked: Store.call(Store.ai.login ? "ai.login" : "ai.test") }
         }
     }
 

@@ -22,7 +22,7 @@ Item {
     property bool quit: false
     property var update: ({state: ""})
     property var apps: ({google: false, meta: false})
-    property var ai: ({found: [], note: null, waiting: 0, ok: null})
+    property var ai: ({found: [], note: null, waiting: 0, ok: null, login: null})
     property int raise: 0
     // Mesin posting sendiri tidak butuh sambungan apa pun untuk kalender, ide, dan pustaka.
     readonly property bool sendiri: settings.posting_engine !== "openpost"

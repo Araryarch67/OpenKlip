@@ -217,7 +217,7 @@ fn quota_text(kind: &str, until: &str) -> String {
 
 /// Program tiap AI. ChatGPT desktop membawa Codex sendiri, jadi tidak perlu dipasang terpisah.
 fn programs(s: &Settings) -> [(&'static str, String); 3] {
-    [("claude", s.claude_path.clone()), ("codex", crate::agents::codex(s)), ("antigravity", s.antigravity_path.clone())]
+    [("claude", crate::agents::claude(s)), ("codex", crate::agents::codex(s)), ("antigravity", s.antigravity_path.clone())]
 }
 
 /// Semua AI yang boleh dipakai dan terpasang; yang kuotanya habis di belakang.
@@ -296,7 +296,32 @@ pub fn retry() {
 
 /// Semua AI yang terpasang: (id, nama), yang dipakai lebih dulu di depan.
 pub async fn found(s: &Settings) -> Vec<(&'static str, &'static str)> {
-    find_all(s).await.into_iter().map(|x| (x.0, ai_name(x.0))).collect()
+    find_all(s).await.into_iter().map(|x| (x.0, crate::agents::label(s, x.0))).collect()
+}
+
+/// Claude membungkus alasannya di dalam JSON panjang; ambil kalimatnya saja.
+fn plain(kind: &str, e: anyhow::Error) -> anyhow::Error {
+    let t = format!("{e:#}");
+    let said = t.rsplit_once("\"result\":\"").and_then(|x| x.1.split('"').next()).filter(|x| !x.trim().is_empty());
+    said.map_or(e, |x| anyhow::anyhow!("{}: {x}", ai_name(kind)))
+}
+
+/// AI yang menolak karena belum masuk akun, dari pesan galatnya.
+pub fn needs_login(e: &str) -> Option<&'static str> {
+    let l = e.to_lowercase();
+    let out = ["not logged in", "/login", "please log in", "login expired", "oauth token", "401 unauthorized", "invalid authentication"].iter().any(|k| l.contains(k));
+    out.then(|| if l.contains("claude") { "claude" } else { "codex" })
+}
+
+/// Buka halaman masuk milik AI itu sendiri di browser dan tunggu sampai selesai. OpenKlip tidak melihat sandinya.
+pub async fn login(s: &Settings, kind: &str) -> Result<()> {
+    let mut c = match kind {
+        "claude" => { let mut c = proc::cmd(&crate::agents::claude(s)); c.args(["auth", "login", "--claudeai"]); c }
+        "codex" => { let mut c = proc::cmd(&crate::agents::codex(s)); c.arg("login"); c }
+        _ => bail!("masuk lewat aplikasinya dulu"),
+    };
+    c.current_dir(std::env::temp_dir());
+    proc::run(c, Duration::from_secs(300), ai_name(kind)).await.map(|_| ()).context("belum selesai masuk")
 }
 
 /// AI dinyalakan dan ada yang terpasang.
@@ -372,7 +397,7 @@ pub async fn agent(s: &Settings, dir: &Path, text: &str, done: &Path) -> Result<
             Err(_) if done.exists() => return Ok(Some(name)),
             Err(e) => match out_of_quota(kind, e) {
                 Ok(w) => why.push(w),
-                Err(e) => broken = Some(e),
+                Err(e) => broken = Some(plain(kind, e)),
             },
         }
     }
@@ -405,7 +430,7 @@ pub async fn ask_json_images(settings: &Settings, work: &Path, schema: &Value, t
             Err(e) => match out_of_quota(kind, e) {
                 Ok(w) => why.push(w),
                 // Coba AI berikutnya sebelum menyerah.
-                Err(e) => broken = Some(e),
+                Err(e) => broken = Some(plain(kind, e)),
             },
             ok => return ok,
         }
@@ -608,6 +633,15 @@ pub async fn build(settings: &Settings, work: &Path, script: &Script, progress: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_login_is_understood() {
+        assert_eq!(needs_login("Claude: Not logged in · Please run /login"), Some("claude"));
+        assert_eq!(needs_login("ChatGPT: Not logged in. Run codex login"), Some("codex"));
+        let raw = r#"Claude: keluar dengan exit status: 1 — "is_error":true,"result":"Not logged in · Please run /login","type":"result"}"#;
+        assert_eq!(plain("claude", anyhow::anyhow!(raw)).to_string(), "Claude: Not logged in · Please run /login");
+        assert_eq!(needs_login("Claude: You've hit your weekly limit"), None);
+    }
 
     #[test]
     fn quota_message_is_understood() {

@@ -90,6 +90,8 @@ struct State {
     /// AI yang terpasang dan hasil percobaan terakhir.
     ai: Vec<(&'static str, &'static str)>,
     ai_ok: Option<bool>,
+    /// AI yang menunggu pengguna masuk akun.
+    ai_login: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -795,7 +797,14 @@ impl Engine {
         let schema = json!({"type":"object","additionalProperties":false,"required":["siap"],"properties":{"siap":{"type":"boolean"}}});
         let r = crate::anim::ask_json(&s, &work, &schema, "Ini hanya percobaan sambungan. Jawab siap=true.").await;
         let _ = std::fs::remove_dir_all(&work);
-        self.st().ai_ok = Some(r.is_ok());
+        {
+            let mut st = self.st();
+            st.ai_ok = Some(r.is_ok());
+            st.ai_login = r.as_ref().err().and_then(|e| crate::anim::needs_login(&format!("{e:#}")));
+        }
+        if let Some(k) = self.st().ai_login {
+            bail!("kamu belum masuk akun. Pencet Masuk ke {}", crate::anim::ai_name(k));
+        }
         r?;
         // Klip yang menunggu langsung dilanjutkan, juga saat jadwalnya mati.
         let next = {
@@ -2180,7 +2189,7 @@ impl Engine {
             "job": s.jobs.first().map(|j| json!({"kind":j.kind,"label":j.label,"since":j.since})), "jobs": jobs,
             "version": env!("CARGO_PKG_VERSION"), "quit": s.quit,
             "update": {"state":s.update.state,"version":s.update.release.as_ref().map(|r| &r.version),"notes":s.update.release.as_ref().map(|r| &r.notes),"progress":s.update.progress,"auto":s.update.auto,"error":s.update.error,"page":crate::update::PAGE},
-            "ai": {"found":s.ai.iter().map(|x| json!({"id":x.0,"name":x.1})).collect::<Vec<_>>(),"ok":s.ai_ok,"note":crate::anim::down(),"waiting":waiting},
+            "ai": {"found":s.ai.iter().map(|x| json!({"id":x.0,"name":x.1})).collect::<Vec<_>>(),"ok":s.ai_ok,"login":s.ai_login,"note":crate::anim::down(),"waiting":waiting},
             "linking": s.linking.as_ref().map(|l| json!({"app":l.0,"url":l.1})), "apps": {"google":s.apps.0,"meta":s.apps.1,"google_project":s.apps.2,"in_file":crate::secrets::in_file()},
             "openpost": {
                 "connected": s.token.is_some(), "login": s.conn.login, "url": s.conn.url, "code": s.conn.code, "message": s.conn.message, "local": s.conn.local,
@@ -2261,6 +2270,13 @@ impl Engine {
                 self.prepare("Tidak bisa disambungkan", move |_| async move { crate::mcp_server::connect(&s, &app).await.map(Some) });
             }
             "ai.test" => self.prepare("AI belum bisa dipakai", |e| async move { e.test_ai().await }),
+            "ai.login" => {
+                let kind = self.st().ai_login.context("AI-mu sudah masuk akun")?;
+                self.prepare("Belum bisa masuk", move |e| async move {
+                    crate::anim::login(&e.settings(), kind).await?;
+                    e.test_ai().await
+                });
+            }
             "tools.check" => {
                 self.spawn(|e| async move { e.check_tools().await });
             }

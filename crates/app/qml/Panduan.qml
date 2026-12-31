@@ -130,15 +130,17 @@ Rectangle {
                     Txt { text: "Pasang salah satu, masuk dengan akunmu di sana, lalu kembali ke sini. OpenKlip menemukannya sendiri."; font.pixelSize: 15; Layout.fillWidth: true }
                     Flow { Layout.fillWidth: true; spacing: 8
                         Btn { text: "ChatGPT"; ikon: "unduh"; onClicked: Store.web("https://chatgpt.com/download") }
-                        Btn { text: "Claude Code"; ikon: "unduh"; onClicked: Store.web("https://claude.com/claude-code") }
+                        Btn { text: "Claude desktop"; ikon: "unduh"; onClicked: Store.web("https://claude.com/download") }
                         Btn { text: "Antigravity"; ikon: "unduh"; onClicked: Store.web("https://antigravity.google/download") } } }
                 Tunggu { visible: !parent.ada.length; text: "Menunggu aplikasi AI terpasang…" }
-                Tunggu { visible: parent.ada.length > 0 && Store.preparing; text: "Bertanya ke AI-mu…" }
-                Denyut { visible: parent.ada.length > 0 && !parent.siap && !Store.preparing; text: Store.ai.ok === false ? "Coba lagi" : "Coba AI-nya"; onClicked: { root.galat = ""; if (Store.simpan({ai_planner: true})) Store.call("ai.test") } }
+                Tunggu { visible: parent.ada.length > 0 && Store.preparing; text: Store.ai.login ? "Selesaikan masuknya di browser…" : "Bertanya ke AI-mu…" }
+                Txt { visible: !!Store.ai.login; font.pixelSize: 15; Layout.fillWidth: true; text: "AI-nya ketemu, tinggal masuk sekali supaya OpenKlip boleh memakainya. Pakai akun yang sama dengan aplikasinya." }
+                Denyut { visible: !!Store.ai.login && !Store.preparing; text: Store.ai.login === "claude" ? "Masuk ke Claude" : "Masuk ke ChatGPT"; ikon: "tautan"; onClicked: { root.galat = ""; Store.call("ai.login") } }
+                Denyut { visible: parent.ada.length > 0 && !parent.siap && !Store.preparing && !Store.ai.login; text: Store.ai.ok === false ? "Coba lagi" : "Coba AI-nya"; onClicked: { root.galat = ""; if (Store.simpan({ai_planner: true})) Store.call("ai.test") } }
                 Denyut { visible: parent.siap; text: "Lanjut"; onClicked: root.maju() }
-                Btn { visible: Store.ai.ok === false && !parent.siap && !Store.preparing; text: "Tetap pakai AI ini, lanjut"; onClicked: root.maju() }
+                Btn { visible: Store.ai.ok === false && !Store.ai.login && !parent.siap && !Store.preparing; text: "Tetap pakai AI ini, lanjut"; onClicked: root.maju() }
                 Btn { visible: !parent.siap; flat2: true; text: "Pakai tanpa AI"; onClicked: { if (Store.simpan({ai_planner: false})) root.maju() } }
-                Txt { visible: !parent.siap; dim: true; font.pixelSize: 13; Layout.fillWidth: true; text: "Tanpa AI klip tetap jadi, tapi momennya dicari dari ucapan yang ramai dan teksnya diambil dari ucapan itu. Bisa dinyalakan kapan saja di Pengaturan, bagian AI." }
+                Txt { visible: !parent.siap; dim: true; font.pixelSize: 13; Layout.fillWidth: true; text: "Tanpa AI klip tetap jadi, dengan template dan subtitle, tanpa teks judul di videonya. Judul postingannya memakai judul live aslinya. Bisa dinyalakan kapan saja di Pengaturan, bagian AI." }
                 Timer { running: root.kini === "ai" && !Store.ai.found.length; interval: 5000; repeat: true; onTriggered: Store.call("tools.check") }
             }
             Layar { nama: "kanal"

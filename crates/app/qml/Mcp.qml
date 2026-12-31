@@ -56,7 +56,7 @@ Kartu {
         ColumnLayout { Layout.fillWidth: true; spacing: 2
             Txt { text: "AI yang dipakai OpenKlip"; bold: true; Layout.fillWidth: true }
             Txt { dim: true; font.pixelSize: 13; Layout.fillWidth: true; text: "Memilih momen, mengedit klip, dan menulis judul serta caption. Kalau kuotanya habis, OpenKlip pindah ke AI lain yang terpasang, atau menunggu sampai terisi lagi." } }
-        Pilih { value: Store.settings.ai_tool; opsi: [{id: "auto", name: "Pilih otomatis"}, {id: "codex", name: "ChatGPT atau Codex"}, {id: "claude", name: "Claude Code"}, {id: "antigravity", name: "Antigravity CLI"}]; onDipilih: i => Store.simpan({ai_tool: i}) } }
+        Pilih { value: Store.settings.ai_tool; opsi: [{id: "auto", name: "Pilih otomatis"}, {id: "codex", name: "ChatGPT atau Codex"}, {id: "claude", name: "Claude desktop atau Claude Code"}, {id: "antigravity", name: "Antigravity CLI"}]; onDipilih: i => Store.simpan({ai_tool: i}) } }
     Repeater { model: root.habis; delegate: Txt { required property string modelData; Layout.fillWidth: true; color: Theme.warn; font.pixelSize: 13; text: modelData } }
     Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
     Btn { flat2: true; text: "Pakai agent lain?"; ikon: root.lain ? "atas" : "bawah"; onClicked: root.lain = !root.lain }

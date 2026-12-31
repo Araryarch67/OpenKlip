@@ -83,6 +83,40 @@ pub fn codex(s: &Settings) -> String {
     name.into()
 }
 
+/// Folder data Claude desktop.
+fn claude_data() -> PathBuf {
+    // Aplikasi dari Microsoft Store menyimpan datanya di foldernya sendiri.
+    let store = store_package("Claude_").map(|p| p.join("LocalCache/Roaming/Claude")).filter(|p| p.is_dir());
+    store.unwrap_or_else(|| dirs::config_dir().unwrap_or_default().join("Claude"))
+}
+
+/// Claude Code yang dibawa Claude desktop, versi terbaru: `claude-code/<versi>/[<kode>/]claude`.
+fn bundled_claude(data: &Path) -> Option<PathBuf> {
+    let sub = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect::<Vec<_>>();
+    let exe = if cfg!(windows) { "claude.exe" } else { "claude" };
+    sub(&data.join("claude-code")).into_iter().flat_map(|v| [vec![v.clone()], sub(&v)].concat()).map(|d| d.join(exe)).filter(|p| p.is_file())
+        .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
+}
+
+/// Program Claude: yang dipasang pengguna, atau yang dibawa Claude desktop.
+pub fn claude(s: &Settings) -> String {
+    let name = if s.claude_path.trim().is_empty() { "claude" } else { s.claude_path.trim() };
+    program(name, &[home().join(".local/bin"), home().join(".claude/local")]).or_else(|| bundled_claude(&claude_data()).filter(|_| name == "claude"))
+        .map_or(name.into(), |p| p.to_string_lossy().into_owned())
+}
+
+/// Nama untuk ditampilkan, sesuai aplikasi yang memang ada di komputer ini.
+pub fn label(s: &Settings, kind: &str) -> &'static str {
+    match (kind, found(s, "claude"), found(s, "claude_desktop"), found(s, "chatgpt")) {
+        ("claude", true, true, _) => "Claude desktop dan Claude Code",
+        ("claude", false, true, _) => "Claude desktop",
+        ("claude", ..) => "Claude Code",
+        ("codex", .., true) => "ChatGPT desktop",
+        ("codex", ..) => "Codex",
+        _ => "Antigravity",
+    }
+}
+
 /// Folder pengaturan yang dipakai bersama oleh ChatGPT desktop, Codex CLI, dan ekstensi editornya.
 fn codex_home() -> PathBuf {
     std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join(".codex"))
@@ -114,11 +148,7 @@ fn config(id: &str) -> PathBuf {
     match id {
         "chatgpt" | "codex" => codex_home().join("config.toml"),
         "claude" => h.join(".claude.json"),
-        "claude_desktop" => {
-            // Aplikasi dari Microsoft Store menyimpan pengaturannya di foldernya sendiri.
-            let store = store_package("Claude_").map(|p| p.join("LocalCache/Roaming/Claude")).filter(|p| p.is_dir());
-            store.unwrap_or_else(|| dirs::config_dir().unwrap_or_default().join("Claude")).join("claude_desktop_config.json")
-        }
+        "claude_desktop" => claude_data().join("claude_desktop_config.json"),
         // Dipakai bersama oleh aplikasi, IDE, dan CLI Antigravity.
         "antigravity" => h.join(".gemini/config/mcp_config.json"),
         "cursor" => h.join(".cursor/mcp.json"),
@@ -246,7 +276,7 @@ pub async fn connect(s: &Settings, id: &str, exe: &str) -> Result<String> {
         "chatgpt" | "codex" => write_toml(&config(id), exe)?,
         "claude" => {
             // Berkasnya terus ditulis Claude Code sendiri, jadi lewat perintah resminya. Yang lama dilepas dulu supaya alamatnya ikut diperbarui.
-            let p = if s.claude_path.trim().is_empty() { "claude" } else { s.claude_path.trim() };
+            let p = &claude(s);
             let mut c = crate::proc::cmd(p);
             c.args(["mcp", "remove", "--scope", "user", "openklip"]);
             let _ = crate::proc::run(c, Duration::from_secs(30), a.name).await;
@@ -268,6 +298,20 @@ pub async fn connect(s: &Settings, id: &str, exe: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_inside_claude_desktop_is_found() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(bundled_claude(d.path()).is_none());
+        let exe = if cfg!(windows) { "claude.exe" } else { "claude" };
+        for v in ["2.1.0", "2.2.0/ab12"] {
+            let f = d.path().join("claude-code").join(v);
+            std::fs::create_dir_all(&f).unwrap();
+            std::fs::write(f.join(exe), "x").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            assert_eq!(bundled_claude(d.path()).unwrap(), f.join(exe));
+        }
+    }
 
     #[test]
     fn json_config_keeps_other_servers() {

@@ -43,6 +43,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("sfx.list", "", "Daftar efek suara penutup"),
     ("sfx.add", "path", "Tambah efek suara sendiri dan pakai di akhir klip"),
     ("ai.test", "", "Coba apakah AI yang dipakai OpenKlip benar-benar menjawab"),
+    ("ai.login", "", "Buka halaman masuk akun AI di browser pengguna"),
     ("tools.check", "", "Periksa alat pendukung"),
     ("tools.locate", "id, path", "Pakai alat yang sudah ada di komputer (ffmpeg, ytdlp); path menunjuk program atau foldernya"),
     ("tools.install", "id", "Unduh dan pasang alat pendukung (ytdlp, whisper, skills)"),

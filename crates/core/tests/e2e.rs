@@ -177,7 +177,16 @@ async fn interrupted_clip_resumes_after_restart() {
     };
     assert_eq!(pipeline::recover(&c).await.unwrap(), [clip]);
     let db = c.db.lock().unwrap();
-    assert_eq!(db.clip(clip).unwrap().unwrap().status, "ready");
+    let k = db.clip(clip).unwrap().unwrap();
+    assert_eq!((k.status.as_str(), k.title.as_deref()), ("ready", Some("Ngobrol santai")));
+    // Tanpa AI hanya template dan subtitle: tidak ada teks yang menetap sepanjang klip.
+    let doc: openklip_core::editor::Doc = serde_json::from_str(&db.conn.query_row("SELECT doc_json FROM clips WHERE id=?1", [clip], |r| r.get::<_, String>(0)).unwrap()).unwrap();
+    let long: Vec<&str> = doc.text.iter().filter(|t| t.dur >= 15.0).map(|t| t.text.as_str()).collect();
+    assert_eq!(long, ["OPENKLIP"]);
+    assert!(doc.text.len() > 4);
+    if let Ok(to) = std::env::var("OPENKLIP_UJI_SIMPAN") {
+        std::fs::copy(k.output_path.unwrap(), to).unwrap();
+    }
     let st = |id: i64| db.conn.query_row("SELECT status FROM runs WHERE id=?1", [id], |r| r.get::<_, String>(0)).unwrap();
     assert_eq!((st(run).as_str(), st(lost).as_str()), ("clip_ready", "interrupted"));
 }

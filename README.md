@@ -97,7 +97,7 @@ Nyalakan di **Pengaturan › Alat › Remote dari HP**, lalu scan kode QR-nya di
 
 ## ChatGPT, Claude, dan Antigravity
 
-OpenKlip menemukan sendiri ChatGPT atau Codex, Claude Code, dan Antigravity yang terpasang, lalu memakainya untuk mengedit klip. Kalau kuotanya habis, OpenKlip pindah ke AI lain yang terpasang. Kalau tidak ada, klipnya menunggu dan dilanjutkan sendiri setelah kuotanya terisi.
+OpenKlip menemukan sendiri ChatGPT atau Codex, Claude desktop atau Claude Code, dan Antigravity yang terpasang, lalu memakainya untuk mengedit klip. Kalau kuotanya habis, OpenKlip pindah ke AI lain yang terpasang. Kalau tidak ada, klipnya menunggu dan dilanjutkan sendiri setelah kuotanya terisi.
 
 Mau menyuruh OpenKlip dari percakapan AI? Buka **Pengaturan › AI**, lalu tekan **Sambungkan** di sebelah nama aplikasinya. Untuk agent lain, tekan **Salin prompt**. Setelah itu cukup minta, misalnya "buatkan satu klip dengan OpenKlip".
 
@@ -124,7 +124,7 @@ Hanya video yang memang boleh kamu pakai: milikmu sendiri, atau yang pemiliknya 
 <details>
 <summary><b>Apakah harus punya langganan AI?</b></summary>
 
-Tidak. Tanpa AI, momen dipilih dengan perhitungan bawaan dan teksnya diambil dari ucapan di klip. Dengan AI hasilnya jauh lebih rapi, karena AI yang mengedit dan menulis semua teksnya. AI juga diperlukan untuk revisi lewat agent serta naskah animasi.
+Tidak. Tanpa AI, momen dipilih dengan perhitungan bawaan, lalu klipnya dibuat dengan template dan subtitle, tanpa teks judul di video. Dengan AI hasilnya jauh lebih rapi, karena AI yang mengedit dan menulis semua teksnya. AI juga diperlukan untuk revisi lewat agent serta naskah animasi.
 </details>
 
 <details>
