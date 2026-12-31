@@ -12,6 +12,10 @@ use std::time::Duration;
 pub const PLATFORMS: &[&str] = &["youtube", "facebook", "instagram"];
 /// Batas Instagram Reels, disisakan sedikit.
 const IG_BYTES: u64 = 290_000_000;
+/// Batas Facebook Reels lewat API, dalam detik.
+pub const FB_MAX: f64 = 90.0;
+/// Yang lewat sedikit dipercepat halus (paling banyak 12%) supaya muat tanpa ada cerita yang terpotong.
+const FB_STRETCH: f64 = 1.12;
 const THUMB_BYTES: usize = 2_000_000;
 
 /// Alasan video ini tidak bisa dikirim ke platform itu, dalam kalimat untuk pengguna.
@@ -19,7 +23,7 @@ pub fn problem(platform: &str, m: &MediaInfo) -> Option<String> {
     let d = m.duration;
     let clock = |s: f64| format!("{}:{:02}", s as u64 / 60, s as u64 % 60);
     match platform {
-        "facebook" if d > 90.5 => Some(format!("Facebook Reels paling panjang 90 detik, videomu {}", clock(d))),
+        "facebook" if d > FB_MAX * FB_STRETCH => Some(format!("Facebook Reels paling panjang 90 detik, videomu {}", clock(d))),
         "instagram" if d > 900.0 => Some(format!("Instagram Reels paling panjang 15 menit, videomu {}", clock(d))),
         "facebook" | "instagram" if d < 3.0 => Some("Videonya terlalu pendek, minimal 3 detik".into()),
         "youtube" if d > 12.0 * 3600.0 => Some("YouTube menerima paling panjang 12 jam".into()),
@@ -116,6 +120,18 @@ pub async fn check(s: &Settings, path: &Path) -> Result<Value> {
         "tidy":PLATFORMS.iter().any(|p| untidy(p, &m, path, size)),"title":name.chars().take(100).collect::<String>()}))
 }
 
+/// Percepatan supaya video ini muat di Facebook Reels; `None` bila memang sudah muat.
+fn hurry(platform: &str, d: f64) -> Option<f64> {
+    (platform == "facebook" && d > FB_MAX - 0.2 && d <= FB_MAX * FB_STRETCH).then(|| d / (FB_MAX - 0.5))
+}
+
+/// Buang semua salinan rapi klip ini.
+pub fn forget_tidy(s: &Settings, clip: i64) {
+    for p in [tidy_path(s, clip), tidy_path(s, clip).with_file_name(format!("{clip}-fb.mp4"))] {
+        std::fs::remove_file(p).ok();
+    }
+}
+
 /// Tempat versi rapi disimpan selama video ini belum selesai dikirim.
 pub fn tidy_path(s: &Settings, clip: i64) -> PathBuf {
     s.work_dir.join("unggah").join(format!("{clip}.mp4"))
@@ -123,11 +139,15 @@ pub fn tidy_path(s: &Settings, clip: i64) -> PathBuf {
 
 /// Versi yang diterima platform: berkas aslinya, atau salinan H.264/AAC bila formatnya tidak cocok.
 pub async fn tidy(s: &Settings, platform: &str, path: &Path, clip: i64) -> Result<PathBuf> {
-    let out = tidy_path(s, clip);
+    let mut out = tidy_path(s, clip);
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     // Berkas yang tidak terbaca dibiarkan; platformnya yang akan menjelaskan.
     let Ok(m) = probe(s, path).await else { return Ok(path.into()) };
-    if !untidy(platform, &m, path, size) {
+    let fast = hurry(platform, m.duration);
+    if fast.is_some() {
+        out.set_file_name(format!("{clip}-fb.mp4"));
+    }
+    if fast.is_none() && !untidy(platform, &m, path, size) {
         return Ok(path.into());
     }
     if out.exists() {
@@ -137,11 +157,18 @@ pub async fn tidy(s: &Settings, platform: &str, path: &Path, clip: i64) -> Resul
     let part = out.with_extension("sebagian.mp4");
     let (w, h) = if m.width > m.height { (1920, 1080) } else { (1080, 1920) };
     let kbps = ((IG_BYTES as f64 * 8.0 / 1000.0 / m.duration.max(1.0)) * 0.93 - 160.0).clamp(300.0, 10_000.0);
-    let fps = if m.fps > 60.5 || m.fps < 23.0 { "fps=30," } else { "" };
+    let fps = match fast {
+        Some(k) => format!("setpts=PTS/{k:.5},fps={},", if (23.0..60.5).contains(&m.fps) { m.fps.round() } else { 30.0 }),
+        None if m.fps > 60.5 || m.fps < 23.0 => "fps=30,".into(),
+        None => String::new(),
+    };
     let mut c = proc::cmd(&s.ffmpeg_path);
     c.args(["-v", "error", "-y", "-threads", "2", "-i"]).arg(path).args(["-map", "0:v:0", "-map", "0:a:0?", "-vf"])
-        .arg(format!("{fps}scale=w='min({w},iw)':h='min({h},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,format=yuv420p"))
-        .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-threads", "4", "-maxrate", &format!("{kbps:.0}k"), "-bufsize", &format!("{:.0}k", kbps * 1.5)])
+        .arg(format!("{fps}scale=w='min({w},iw)':h='min({h},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,format=yuv420p"));
+    if let Some(k) = fast.filter(|_| m.audio_codec.is_some()) {
+        c.args(["-af", &format!("atempo={k:.5}")]);
+    }
+    c.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-threads", "4", "-maxrate", &format!("{kbps:.0}k"), "-bufsize", &format!("{:.0}k", kbps * 1.5)])
         .args(["-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart"]).arg(&part);
     proc::run(c, Duration::from_secs(3600), "FFmpeg merapikan video").await?;
     std::fs::rename(&part, &out)?;
@@ -240,5 +267,25 @@ mod tests {
         let t = std::fs::metadata(&out).unwrap().modified().unwrap();
         assert_eq!(tidy(&s, "instagram", &src, 1).await.unwrap(), out);
         assert_eq!(std::fs::metadata(&out).unwrap().modified().unwrap(), t);
+    }
+
+    /// Sedikit lewat 90 detik dipercepat halus, bukan ditolak atau dipotong.
+    #[tokio::test]
+    async fn facebook_gets_a_version_under_ninety_seconds() {
+        assert!(problem("facebook", &info(98.0, 1080, 1920, "h264")).is_none() && problem("instagram", &info(98.0, 1080, 1920, "h264")).is_none());
+        assert!(problem("facebook", &info(102.0, 1080, 1920, "h264")).unwrap().contains("90 detik"));
+        assert_eq!((hurry("facebook", 88.0), hurry("instagram", 98.0)), (None, None));
+        let d = tempfile::tempdir().unwrap();
+        let s = Settings { work_dir: d.path().into(), ..Default::default() };
+        let src = d.path().join("a.mp4");
+        let mut c = proc::cmd(&s.ffmpeg_path);
+        c.args(["-v", "error", "-f", "lavfi", "-i", "color=c=red:s=108x192:r=30:d=97", "-f", "lavfi", "-i", "sine=d=97", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac"]).arg(&src);
+        proc::run(c, Duration::from_secs(60), "contoh").await.unwrap();
+        let out = tidy(&s, "facebook", &src, 7).await.unwrap();
+        let m = probe(&s, &out).await.unwrap();
+        assert!((88.0..90.0).contains(&m.duration), "{}", m.duration);
+        assert_eq!(tidy(&s, "instagram", &src, 7).await.unwrap(), src);
+        forget_tidy(&s, 7);
+        assert!(!out.exists());
     }
 }

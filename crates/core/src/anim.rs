@@ -6,9 +6,12 @@ use crate::config::Settings;
 use crate::editor::{AudioItem, Doc, Look, TextItem, VideoItem, snap};
 use crate::{proc, render, voice};
 use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 pub const SKILLS_REPO: &str = "https://github.com/artemnovitckii/claude-animation-skills";
@@ -186,25 +189,61 @@ pub fn parse_script(v: &Value) -> Result<Script> {
     Ok(s)
 }
 
-/// CLI AI yang dipakai: pilihan pengguna, atau yang pertama ditemukan.
-pub async fn find_ai(settings: &Settings) -> Option<(&'static str, String)> {
-    for (kind, path) in [("claude", &settings.claude_path), ("codex", &settings.codex_path), ("antigravity", &settings.antigravity_path)] {
-        if settings.ai_tool != "auto" && settings.ai_tool != kind {
-            continue;
-        }
-        let mut c = proc::cmd(path);
+/// AI yang kuotanya sedang habis: sampai kapan tidak ditanya lagi, dan kapan terisi menurut pesannya.
+static EMPTY: Mutex<BTreeMap<&str, (DateTime<Utc>, String)>> = Mutex::new(BTreeMap::new());
+
+/// Keterangan kuota habis dari pesan galat CLI; `None` bila galatnya bukan soal kuota.
+fn quota_note(e: &str) -> Option<String> {
+    let l = e.to_lowercase();
+    if !["usage_limit_reached", "usage limit", "weekly limit", "session limit", "rate_limit_error", "rate limit", "resource_exhausted", "quota exceeded", "out of credits"].iter().any(|k| l.contains(k)) {
+        return None;
+    }
+    Some(l.find("resets ").and_then(|i| e.get(i + 7..)).map(|r| r.split(['"', '(', '\n', '\\']).next().unwrap_or("").trim().chars().take(40).collect()).unwrap_or_default())
+}
+
+/// Kapan kuota AI ini terisi lagi, kalau sedang habis. Teksnya kosong bila tidak disebutkan.
+pub fn quota_empty(kind: &str) -> Option<String> {
+    EMPTY.lock().unwrap().get(kind).filter(|x| x.0 > Utc::now()).map(|x| x.1.clone())
+}
+
+/// AI yang kuotanya sedang habis, untuk ditampilkan: nama program dan kapan terisi lagi.
+pub fn quota_all() -> serde_json::Value {
+    serde_json::Value::Object(["claude", "codex", "antigravity"].iter().filter_map(|k| Some((k.to_string(), quota_text(k, &quota_empty(k)?).into()))).collect())
+}
+
+fn quota_text(kind: &str, until: &str) -> String {
+    format!("Kuota {} sedang habis{}", ai_name(kind), if until.is_empty() { String::new() } else { format!(", terisi lagi {until}") })
+}
+
+/// Program tiap AI. ChatGPT desktop membawa Codex sendiri, jadi tidak perlu dipasang terpisah.
+fn programs(s: &Settings) -> [(&'static str, String); 3] {
+    [("claude", s.claude_path.clone()), ("codex", crate::agents::codex(s)), ("antigravity", s.antigravity_path.clone())]
+}
+
+/// Semua AI yang boleh dipakai dan terpasang; yang kuotanya habis di belakang.
+async fn find_all(settings: &Settings) -> Vec<(&'static str, String)> {
+    let l = programs(settings).into_iter().filter(|(k, _)| settings.ai_tool == "auto" || settings.ai_tool == *k);
+    let mut out = vec![];
+    for (kind, path) in l {
+        let mut c = proc::cmd(&path);
         c.arg("--version");
         if proc::run(c, Duration::from_secs(15), kind).await.is_ok() {
-            return Some((kind, path.clone()));
+            out.push((kind, path));
         }
     }
-    None
+    out.sort_by_key(|(k, _)| quota_empty(k).is_some());
+    out
+}
+
+/// CLI AI yang dipakai: pilihan pengguna, atau yang pertama ditemukan dan kuotanya masih ada.
+pub async fn find_ai(settings: &Settings) -> Option<(&'static str, String)> {
+    find_all(settings).await.into_iter().next()
 }
 
 pub fn ai_name(kind: &str) -> &'static str {
     match kind {
         "claude" => "Claude",
-        "codex" => "Codex",
+        "codex" => "ChatGPT",
         _ => "Antigravity",
     }
 }
@@ -229,7 +268,123 @@ fn agy_input(text: &str) -> String {
     format!("{}\n", json!({"event":"user","message":{"content":text}}))
 }
 
-const NO_AI: &str = "AI belum terpasang. Pasang Claude Code, Codex, atau Antigravity CLI lalu masuk ke akunmu, atau tulis naskahnya sendiri.";
+/// Semua AI pengguna sedang tidak bisa dipakai karena kuota. Pekerjaannya menunggu, bukan gagal.
+#[derive(Debug)]
+pub struct Waiting(pub String);
+
+impl std::fmt::Display for Waiting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Waiting {}
+
+/// Terakhir kali semua AI kehabisan kuota: jangan dicoba dulu sampai waktu ini.
+static DOWN: Mutex<Option<(DateTime<Utc>, String)>> = Mutex::new(None);
+
+/// Alasan AI sedang ditunggu, kalau ada.
+pub fn down() -> Option<String> {
+    DOWN.lock().unwrap().as_ref().filter(|x| x.0 > Utc::now()).map(|x| x.1.clone())
+}
+
+/// Lupakan catatan kuota habis: pengguna minta dicoba sekarang.
+pub fn retry() {
+    EMPTY.lock().unwrap().clear();
+    *DOWN.lock().unwrap() = None;
+}
+
+/// Semua AI yang terpasang: (id, nama), yang dipakai lebih dulu di depan.
+pub async fn found(s: &Settings) -> Vec<(&'static str, &'static str)> {
+    find_all(s).await.into_iter().map(|x| (x.0, ai_name(x.0))).collect()
+}
+
+/// AI dinyalakan dan ada yang terpasang.
+pub async fn active(s: &Settings) -> bool {
+    s.ai_planner && s.planner_command.trim().is_empty() && find_ai(s).await.is_some()
+}
+
+/// Catat bila galatnya karena kuota habis; `Err` untuk galat lain.
+fn out_of_quota(kind: &'static str, e: anyhow::Error) -> Result<String> {
+    let Some(until) = quota_note(&format!("{e:#}")) else { return Err(e) };
+    let t = quota_text(kind, &until);
+    // Jangan tanya yang ini dulu selama setengah jam.
+    EMPTY.lock().unwrap().insert(kind, (Utc::now() + chrono::Duration::minutes(30), until));
+    Ok(t)
+}
+
+fn waiting(why: Vec<String>) -> anyhow::Error {
+    if why.is_empty() {
+        return anyhow::anyhow!(NO_AI);
+    }
+    let t = why.join(". ");
+    let until = EMPTY.lock().unwrap().values().map(|x| x.0).filter(|t| *t > Utc::now()).min().unwrap_or_else(|| Utc::now() + chrono::Duration::minutes(30));
+    *DOWN.lock().unwrap() = Some((until, t.clone()));
+    Waiting(t).into()
+}
+
+const EDITOR: &str = "Kamu editor video yang bekerja di dalam aplikasi OpenKlip. Kerjakan tugasnya sampai selesai hanya dengan alat klip_*, tanpa bertanya balik.";
+
+/// Jalankan agent pengguna dengan alat edit untuk klip di `dir`. `None` bila tidak ada agent terpasang yang bisa memakainya.
+pub async fn agent(s: &Settings, dir: &Path, text: &str, done: &Path) -> Result<Option<&'static str>> {
+    // Tanpa server MCP, suntingannya diminta sebagai daftar.
+    let Ok(exe) = crate::mcp_server::cli() else { return Ok(None) };
+    let args = ["mcp".to_string(), "--klip".into(), dir.to_string_lossy().into_owned()];
+    let mut why = vec![];
+    let (mut other, mut broken) = (false, None);
+    for (kind, path) in find_all(s).await {
+        if let Some(until) = quota_empty(kind) {
+            why.push(quota_text(kind, &until));
+            continue;
+        }
+        let mut c = proc::cmd(&path);
+        c.current_dir(dir);
+        match kind {
+            "claude" => {
+                let f = dir.join("mcp.json");
+                std::fs::write(&f, json!({"mcpServers":{"klip":{"command":exe,"args":args}}}).to_string())?;
+                c.args(["-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--allowedTools", "mcp__klip", "--no-session-persistence", "--setting-sources", "", "--system-prompt", EDITOR, "--mcp-config"]).arg(f);
+            }
+            "codex" => {
+                c.args(["exec", "--sandbox", "read-only", "--skip-git-repo-check"]);
+                // Server MCP lain milik pengguna tidak ikut dipakai.
+                for n in crate::agents::codex_servers() {
+                    c.arg("-c").arg(format!("mcp_servers.{n}.enabled=false"));
+                }
+                for o in [format!("mcp_servers.klip.command={}", json!(exe)), format!("mcp_servers.klip.args={}", json!(args)), "mcp_servers.klip.default_tools_approval_mode=\"approve\"".into(), "mcp_servers.klip.tool_timeout_sec=300".into(), "approval_policy=\"never\"".into()] {
+                    c.arg("-c").arg(o);
+                }
+                c.arg("-");
+            }
+            _ => {
+                other = true;
+                continue;
+            }
+        }
+        let name = ai_name(kind);
+        let r = proc::run_with_input(c, &if kind == "codex" { format!("{EDITOR}\n\n{text}") } else { text.into() }, Duration::from_secs(1500), name).await.and_then(|o| {
+            let v: Value = serde_json::from_slice(&o.stdout).unwrap_or_default();
+            if v["is_error"].as_bool() == Some(true) { bail!("{name}: {}", v["result"].as_str().unwrap_or("gagal")) }
+            Ok(())
+        });
+        match r {
+            Ok(()) => return Ok(Some(name)),
+            Err(_) if done.exists() => return Ok(Some(name)),
+            Err(e) => match out_of_quota(kind, e) {
+                Ok(w) => why.push(w),
+                Err(e) => broken = Some(e),
+            },
+        }
+    }
+    match broken {
+        _ if other => Ok(None),
+        Some(e) => Err(e),
+        None if why.is_empty() => Ok(None),
+        None => Err(waiting(why)),
+    }
+}
+
+const NO_AI: &str = "AI belum terpasang. Pasang ChatGPT desktop, Codex, Claude Code, atau Antigravity CLI lalu masuk ke akunmu, atau tulis naskahnya sendiri.";
 
 /// Tanya CLI AI milik pengguna tanpa alat apa pun; jawabannya JSON sesuai skema.
 pub async fn ask_json(settings: &Settings, work: &Path, schema: &Value, text: &str) -> Result<Value> {
@@ -238,13 +393,36 @@ pub async fn ask_json(settings: &Settings, work: &Path, schema: &Value, text: &s
 
 /// Seperti `ask_json`, dengan gambar (nama berkas di dalam `work`) yang boleh dilihat AI.
 pub async fn ask_json_images(settings: &Settings, work: &Path, schema: &Value, text: &str, images: &[String]) -> Result<Value> {
-    let (kind, path) = find_ai(settings).await.context(NO_AI)?;
+    let all = find_all(settings).await;
+    let mut why = vec![];
+    let mut broken = None;
+    for (kind, path) in all {
+        if let Some(until) = quota_empty(kind) {
+            why.push(quota_text(kind, &until));
+            continue;
+        }
+        match ask_one(kind, &path, work, schema, text, images).await {
+            Err(e) => match out_of_quota(kind, e) {
+                Ok(w) => why.push(w),
+                // Coba AI berikutnya sebelum menyerah.
+                Err(e) => broken = Some(e),
+            },
+            ok => return ok,
+        }
+    }
+    Err(broken.unwrap_or_else(|| waiting(why)))
+}
+
+/// Pengganti petunjuk bawaan CLI yang panjang; tidak ada alat yang dipakai, jadi petunjuk itu hanya memakan kuota.
+const SYSTEM: &str = "Kamu membantu aplikasi OpenKlip. Jawab hanya dalam bentuk terstruktur yang diminta, tanpa penjelasan tambahan.";
+
+async fn ask_one(kind: &str, path: &str, work: &Path, schema: &Value, text: &str, images: &[String]) -> Result<Value> {
     std::fs::create_dir_all(work)?;
-    let mut c = proc::cmd(&path);
+    let mut c = proc::cmd(path);
     c.current_dir(work);
     let timeout = Duration::from_secs(300);
     if kind == "claude" {
-        c.args(["-p", "--output-format", "json", "--tools", if images.is_empty() { "" } else { "Read" }, "--strict-mcp-config", "--no-session-persistence", "--setting-sources", "", "--json-schema"])
+        c.args(["-p", "--output-format", "json", "--tools", if images.is_empty() { "" } else { "Read" }, "--strict-mcp-config", "--no-session-persistence", "--setting-sources", "", "--system-prompt", SYSTEM, "--json-schema"])
             .arg(schema.to_string());
         let out = proc::run_with_input(c, text, timeout, "Claude").await?;
         let v: Value = serde_json::from_slice(&out.stdout).context("jawaban Claude")?;
@@ -430,6 +608,14 @@ pub async fn build(settings: &Settings, work: &Path, script: &Script, progress: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quota_message_is_understood() {
+        let e = r#"Claude: keluar dengan exit status: 1 — "api_error":"usage_limit_reached","result":"You've hit your weekly limit · resets Jan 2, 2027, 11pm (Asia/Jakarta)""#;
+        assert_eq!(quota_note(e).as_deref(), Some("Jan 2, 2027, 11pm"));
+        assert_eq!(quota_note("ERROR: You've hit your usage limit.").as_deref(), Some(""));
+        assert!(quota_note("Claude: gagal dijalankan (No such file)").is_none());
+    }
 
     #[test]
     fn reads_antigravity_answers() {

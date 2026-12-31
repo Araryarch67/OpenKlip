@@ -8,19 +8,19 @@ use crate::{paths, proc};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// (perintah, argumen, kegunaan)
 pub const COMMANDS: &[(&str, &str, &str)] = &[
-    ("run.now", "automation?: id dari settings.automations", "Cari satu momen dari live yang sudah selesai di channel terdaftar, sunting, lalu simpan klipnya. Berjalan beberapa menit."),
+    ("run.now", "automation?: id dari settings.automations", "Cari satu momen dari live yang sudah selesai di channel terdaftar, sunting, lalu simpan klipnya. Berjalan beberapa menit. Panggil lagi untuk menjalankan automation lain bersamaan, sampai batas parallel_runs."),
     ("flow.list", "", "Daftar putaran otomatis yang pernah berjalan"),
     ("flow.get", "cycle: misalnya r12", "Catatan rinci satu putaran, langkah demi langkah"),
-    ("run.stop", "", "Hentikan pekerjaan yang sedang berjalan"),
+    ("run.stop", "automation?: id dari settings.automations", "Hentikan pekerjaan yang sedang berjalan; semuanya bila automation kosong"),
     ("run.pause", "paused: bool", "Jeda atau lanjutkan jadwal otomatis"),
     ("clip.long", "clips: [id, ...], title?", "Gabungkan beberapa klip menjadi satu video panjang landscape 16:9 dengan cuplikan pembuka, kartu judul, transisi, dan musik"),
     ("news.seen", "id? (kosong = semua)", "Tandai kabar views dan SEO sudah dibaca"),
-    ("clip.delete", "id", "Hapus video klip dan bahan kerjanya. Riwayat postingnya tetap ada. Tidak bisa dibatalkan"),
+    ("clip.delete", "id, atau ids: [id, ...] untuk beberapa sekaligus", "Hapus video klip dan bahan kerjanya. Riwayat postingnya tetap ada. Tidak bisa dibatalkan"),
     ("clip.storage", "", "Ruang penyimpanan yang dipakai tiap klip, dalam byte"),
     ("clip.clean", "", "Hapus klip lama yang melewati batas keep_clips sekarang juga"),
     ("learn.get", "", "Hasil riset SEO dan pola video ramai yang dikumpulkan selama jeda"),
@@ -42,14 +42,17 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("outro.preview", "", "Buat contoh penutup memakai pengaturan sekarang; lihat dengan openklip_lihat sumber outro"),
     ("sfx.list", "", "Daftar efek suara penutup"),
     ("sfx.add", "path", "Tambah efek suara sendiri dan pakai di akhir klip"),
+    ("ai.test", "", "Coba apakah AI yang dipakai OpenKlip benar-benar menjawab"),
     ("tools.check", "", "Periksa alat pendukung"),
     ("tools.locate", "id, path", "Pakai alat yang sudah ada di komputer (ffmpeg, ytdlp); path menunjuk program atau foldernya"),
     ("tools.install", "id", "Unduh dan pasang alat pendukung (ytdlp, whisper, skills)"),
     ("phone.info", "", "Alamat, PIN, dan kode QR untuk remote dari HP"),
     ("phone.forget", "", "Keluarkan semua HP yang pernah masuk"),
+    ("update.check", "", "Cari versi baru OpenKlip lalu unduh; hasilnya di bagian update pada status"),
+    ("update.apply", "", "Pasang versi baru yang sudah diunduh. OpenKlip menutup diri lalu terbuka lagi"),
     ("mcp.info", "", "Cara menyambungkan server MCP ini"),
-    ("mcp.connect", "app: claude|codex|antigravity", "Daftarkan server MCP ini ke Claude Code, Codex, atau Antigravity"),
-    ("accounts.connect", "platform: youtube|meta", "Mulai menyambungkan akun; hasilnya alamat yang harus dibuka dan disetujui sendiri oleh pengguna di browser"),
+    ("mcp.connect", "app: chatgpt|codex|claude|claude_desktop|antigravity|cursor|gemini", "Daftarkan server MCP ini ke aplikasi AI di komputer pengguna"),
+    ("accounts.connect", "platform: youtube|facebook|instagram", "Mulai menyambungkan akun; hasilnya alamat yang harus dibuka dan disetujui sendiri oleh pengguna di browser"),
     ("accounts.cancel", "", "Batalkan penyambungan akun"),
     ("accounts.disconnect", "id", "Putuskan akun dan hapus tokennya"),
     ("accounts.google_find", "", "Cari berkas klien Google yang baru diunduh di folder Downloads"),
@@ -181,7 +184,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
 
 /// Pengaturan yang aman diubah tanpa izin khusus. Sisanya (alamat program, akun, posting) harus lewat izin.
 const FREE: &[&str] = &[
-    "channels", "schedule_minutes", "ai_planner", "ai_tool", "watermark_text", "outro_text", "outro_brand", "outro_style", "end_sfx", "long_every", "long_minutes", "max_attempts_per_run",
+    "channels", "schedule_minutes", "parallel_runs", "ai_planner", "ai_tool", "watermark_text", "outro_text", "outro_brand", "outro_style", "end_sfx", "long_every", "long_minutes", "max_attempts_per_run",
     "recent_window_hours", "entries_per_channel", "duplicate_title_window_hours", "min_content_seconds", "max_content_seconds", "target_content_seconds",
     "quota_retry_minutes", "analytics_min_sample", "seo_research_enabled", "tray", "news", "accent",
 ];
@@ -198,7 +201,7 @@ pub fn sensitive(name: &str, a: &Value, publishing: bool) -> Option<&'static str
         "accounts.connect" | "accounts.disconnect" | "accounts.google_app" | "accounts.meta_app" | "openpost.local" | "openpost.login" | "openpost.logout" => "mengubah sambungan akun",
         "saran.save" | "saran.forget" => "mengubah catatan yang selalu diikuti AI",
         "phone.info" | "phone.forget" => "mengatur HP yang boleh mengendalikan OpenKlip",
-        "tools.install" | "tools.locate" | "mcp.connect" => "memasang sesuatu di komputer",
+        "tools.install" | "update.apply" | "tools.locate" | "mcp.connect" => "memasang sesuatu di komputer",
         "settings.save" if a.as_object().is_none_or(|m| m.keys().any(|k| !FREE.contains(&k.as_str()))) => "mengubah pengaturan akun, posting, jadwal, folder, atau program",
         _ => return None,
     })
@@ -251,7 +254,7 @@ fn snapshot() -> Result<Value> {
 }
 
 fn brief(s: &Value) -> Value {
-    json!({"sibuk":working(s),"pekerjaan":s["job"],"langkah":s["events"].get(0),"pemberitahuan":s["notices"]})
+    json!({"sibuk":working(s),"pekerjaan":s["jobs"],"langkah":s["events"].get(0),"pemberitahuan":s["notices"]})
 }
 
 fn working(s: &Value) -> bool {
@@ -347,7 +350,7 @@ fn look(a: &Value) -> Result<Vec<Value>> {
     Ok(out)
 }
 
-fn base64(b: &[u8]) -> String {
+pub(crate) fn base64(b: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut s = String::with_capacity(b.len().div_ceil(3) * 4);
     for c in b.chunks(3) {
@@ -378,17 +381,17 @@ fn call_tool(name: &str, a: &Value) -> Result<Vec<Value>> {
 }
 
 /// Jawaban untuk satu pesan JSON-RPC; `None` untuk notifikasi.
-fn handle(m: &Value) -> Option<Value> {
+fn handle(m: &Value, studio: Option<&crate::studio::Studio>) -> Option<Value> {
     let id = m.get("id").filter(|i| !i.is_null())?.clone();
     let p = &m["params"];
     let r = match m["method"].as_str().unwrap_or("") {
         "initialize" => {
             let v = p["protocolVersion"].as_str().filter(|v| ["2024-11-05", "2025-03-26", "2025-06-18"].contains(v)).unwrap_or("2025-06-18");
-            json!({"protocolVersion":v,"capabilities":{"tools":{}},"serverInfo":{"name":"openklip","title":"OpenKlip","version":env!("CARGO_PKG_VERSION")},"instructions":GUIDE})
+            json!({"protocolVersion":v,"capabilities":{"tools":{}},"serverInfo":{"name":"openklip","title":"OpenKlip","version":env!("CARGO_PKG_VERSION")},"instructions":if studio.is_some() { "" } else { GUIDE }})
         }
         "ping" => json!({}),
-        "tools/list" => json!({"tools":tools()}),
-        "tools/call" => match call_tool(p["name"].as_str().unwrap_or(""), &p["arguments"]) {
+        "tools/list" => json!({"tools":if studio.is_some() { crate::studio::Studio::tools() } else { tools() }}),
+        "tools/call" => match studio.map_or_else(|| call_tool(p["name"].as_str().unwrap_or(""), &p["arguments"]), |s| s.call(p["name"].as_str().unwrap_or(""), &p["arguments"])) {
             Ok(c) => json!({"content":c}),
             Err(e) => json!({"content":[{"type":"text","text":format!("{e:#}")}],"isError":true}),
         },
@@ -398,6 +401,12 @@ fn handle(m: &Value) -> Option<Value> {
 }
 
 pub fn serve() -> Result<()> {
+    // `--klip <folder>`: hanya alat untuk mengedit satu klip, dipakai AI yang dijalankan OpenKlip sendiri.
+    let a: Vec<String> = std::env::args().collect();
+    let studio = match a.iter().position(|x| x == "--klip") {
+        Some(i) => Some(std::sync::Arc::new(crate::studio::Studio::open(std::path::Path::new(a.get(i + 1).context("sebutkan folder klipnya")?))?)),
+        None => None,
+    };
     let out = std::sync::Arc::new(std::sync::Mutex::new(std::io::stdout()));
     let mut jobs = vec![];
     for line in std::io::stdin().lock().lines() {
@@ -405,11 +414,11 @@ pub fn serve() -> Result<()> {
         if line.trim().is_empty() {
             continue;
         }
-        let out = out.clone();
+        let (out, studio) = (out.clone(), studio.clone());
         // Tiap permintaan berjalan sendiri, supaya openklip_tunggu tidak menahan yang lain.
         let work = move || {
             let r = match serde_json::from_str::<Value>(&line) {
-                Ok(m) => handle(&m),
+                Ok(m) => handle(&m, studio.as_deref()),
                 Err(_) => Some(json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"JSON tidak valid"}})),
             };
             if let Some(r) = r {
@@ -428,44 +437,21 @@ pub fn serve() -> Result<()> {
 }
 
 /// Program yang dijalankan aplikasi AI: `openklip-cli` di folder aplikasi, atau berkas AppImage-nya.
-fn cli() -> Result<PathBuf> {
+pub(crate) fn cli() -> Result<PathBuf> {
     if let Some(p) = remote::appimage() {
         return Ok(p);
     }
     let p = std::env::current_exe()?.with_file_name(if cfg!(windows) { "openklip-cli.exe" } else { "openklip-cli" });
+    // Program tes berada beberapa tingkat di dalam folder hasil build.
+    if cfg!(debug_assertions) && !p.is_file()
+        && let Some(up) = p.file_name().and_then(|n| p.ancestors().skip(2).map(|d| d.join(n)).find(|u| u.is_file()))
+    {
+        return Ok(up);
+    }
     if !p.is_file() {
         bail!("openklip-cli tidak ada di folder aplikasi ({})", p.display());
     }
     Ok(p)
-}
-
-fn home() -> PathBuf {
-    dirs::home_dir().unwrap_or_default()
-}
-
-/// Program ada di PATH atau di folder pemasangannya yang lazim.
-fn installed(name: &str, extra: &[PathBuf]) -> bool {
-    let names: Vec<String> = if cfg!(windows) { ["exe", "cmd", "bat"].iter().map(|e| format!("{name}.{e}")).collect() } else { vec![name.into()] };
-    let path = Path::new(name).components().count() > 1 && Path::new(name).is_file();
-    path || std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).chain(extra.iter().cloned()).any(|d| names.iter().any(|n| d.join(n).is_file()))
-}
-
-/// Berkas MCP yang dipakai bersama oleh aplikasi, IDE, dan CLI Antigravity.
-fn agy_config(home: &Path) -> PathBuf {
-    home.join(".gemini/config/mcp_config.json")
-}
-
-fn agents(s: &Settings) -> Value {
-    let h = home();
-    let local = dirs::data_local_dir().unwrap_or_default();
-    let bins = [h.join(".local/bin"), h.join(".claude/local"), local.join("Programs/Antigravity"), local.join("Programs/Antigravity/bin"), PathBuf::from("/Applications/Antigravity.app/Contents/MacOS")];
-    let has = |p: PathBuf, f: &dyn Fn(&str) -> bool| std::fs::read_to_string(p).is_ok_and(|t| f(&t));
-    let named = |t: &str| serde_json::from_str::<Value>(t).is_ok_and(|v| v["mcpServers"]["openklip"].is_object());
-    json!([
-        {"id":"claude","name":"Claude Code","found":installed(&s.claude_path, &bins),"connected":has(h.join(".claude.json"), &named)},
-        {"id":"codex","name":"Codex","found":installed(&s.codex_path, &bins),"connected":has(h.join(".codex/config.toml"), &|t| t.contains("[mcp_servers.openklip]"))},
-        {"id":"antigravity","name":"Antigravity","found":installed("antigravity", &bins) || installed(&s.antigravity_path, &bins) || h.join(".gemini/antigravity").is_dir(),"connected":has(agy_config(&h), &named)},
-    ])
 }
 
 /// Pesan siap tempel untuk agent AI lain; agent itu sendiri yang memasang sambungannya.
@@ -481,49 +467,13 @@ Aturan: tanya aku dulu sebelum memposting, mengirim pesan, menghapus, atau mengu
 
 pub fn info(s: &Settings) -> Value {
     let c = cli().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    json!({"command":c,"args":["mcp"],"data":paths::data_dir(),"apps":agents(s),"prompt":prompt(&c),
+    json!({"command":c,"args":["mcp"],"data":paths::data_dir(),"apps":crate::agents::list(s, &c),"quota":crate::anim::quota_all(),"prompt":prompt(&c),
         "json":serde_json::to_string_pretty(&json!({"mcpServers":{"openklip":{"command":c,"args":["mcp"]}}})).unwrap_or_default()})
 }
 
-/// Tambahkan OpenKlip ke berkas MCP Antigravity tanpa menyentuh server lain.
-fn write_agy(file: &Path, exe: &str) -> Result<()> {
-    let old = match std::fs::read_to_string(file) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e).context("pengaturan MCP Antigravity tidak bisa dibaca"),
-    };
-    let mut v: Value = if old.trim().is_empty() { json!({}) } else { serde_json::from_str(&old).context("pengaturan MCP Antigravity sedang rusak, jadi tidak diubah. Perbaiki dulu lewat Manage MCP Servers di Antigravity")? };
-    let root = v.as_object_mut().context("pengaturan MCP Antigravity bentuknya tidak dikenal, jadi tidak diubah")?;
-    root.entry("mcpServers").or_insert_with(|| json!({})).as_object_mut().context("pengaturan MCP Antigravity bentuknya tidak dikenal, jadi tidak diubah")?
-        .insert("openklip".into(), json!({"command":exe,"args":["mcp"]}));
-    std::fs::create_dir_all(file.parent().context("folder Antigravity")?)?;
-    let tmp = file.with_extension("openklip-tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(&v)?)?;
-    std::fs::rename(&tmp, file)?;
-    Ok(())
-}
-
-/// Daftarkan ke Claude Code dan Codex lewat perintah resminya, dan ke Antigravity lewat berkas pengaturannya.
+/// Daftarkan OpenKlip ke aplikasi AI pilihan pengguna.
 pub async fn connect(s: &Settings, app: &str) -> Result<String> {
-    let exe = cli()?.to_string_lossy().into_owned();
-    if app == "antigravity" {
-        write_agy(&agy_config(&home()), &exe)?;
-        return Ok("Tersambung ke Antigravity. Buka ulang Antigravity, lalu minta misalnya: buatkan satu klip dengan OpenKlip.".into());
-    }
-    let (program, scope, label): (&str, &[&str], _) = match app {
-        "claude" => (&s.claude_path, &["--scope", "user"], "Claude Code"),
-        "codex" => (&s.codex_path, &[], "Codex"),
-        _ => bail!("pilih claude, codex, atau antigravity"),
-    };
-    let program = if program.trim().is_empty() { app } else { program };
-    // Lepas yang lama supaya alamat program ikut diperbarui.
-    let mut c = proc::cmd(program);
-    c.args(["mcp", "remove"]).args(scope).arg("openklip");
-    let _ = proc::run(c, Duration::from_secs(30), label).await;
-    let mut c = proc::cmd(program);
-    c.args(["mcp", "add"]).args(scope).args(["openklip", "--", &exe, "mcp"]);
-    proc::run(c, Duration::from_secs(30), label).await.with_context(|| format!("{label} belum terpasang atau menolak"))?;
-    Ok(format!("Tersambung ke {label}. Buka percakapan baru, lalu minta misalnya: buatkan satu klip dengan OpenKlip."))
+    crate::agents::connect(s, app, &cli()?.to_string_lossy()).await
 }
 
 #[cfg(test)]
@@ -542,6 +492,7 @@ mod tests {
         let s = &s[s.find("pub async fn call(").unwrap()..s.find("mod tests").unwrap()];
         let mut all = names(e, "            ");
         all.extend(names(s, "        "));
+        all.extend(crate::edit_cmd::NAMES.iter().map(|n| n.to_string()));
         assert!(all.len() > 100, "{}", all.len());
         for n in &all {
             assert!(COMMANDS.iter().any(|c| c.0 == n), "belum ada di MCP: {n}");
@@ -549,22 +500,6 @@ mod tests {
         for c in COMMANDS {
             assert!(all.iter().any(|n| n == c.0), "sudah tidak ada: {}", c.0);
         }
-    }
-
-    #[test]
-    fn antigravity_config_keeps_other_servers() {
-        let d = tempfile::tempdir().unwrap();
-        let f = agy_config(d.path());
-        write_agy(&f, "/x/openklip-cli").unwrap();
-        std::fs::write(&f, r#"{"mcpServers":{"lain":{"command":"a"}},"z":1}"#).unwrap();
-        write_agy(&f, "/x/openklip-cli").unwrap();
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
-        assert_eq!((v["mcpServers"]["lain"]["command"].as_str(), v["mcpServers"]["openklip"]["args"][0].as_str(), v["z"].as_i64()), (Some("a"), Some("mcp"), Some(1)));
-        std::fs::write(&f, "").unwrap();
-        write_agy(&f, "/x/openklip-cli").unwrap();
-        std::fs::write(&f, "{rusak").unwrap();
-        assert!(write_agy(&f, "/x").is_err() && std::fs::read_to_string(&f).unwrap() == "{rusak");
-        assert!(prompt("/x/openklip-cli").contains("/x/openklip-cli"));
     }
 
     #[test]
@@ -578,11 +513,11 @@ mod tests {
 
     #[test]
     fn speaks_json_rpc() {
-        let r = handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}})).unwrap();
+        let r = handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}), None).unwrap();
         assert_eq!(r["result"]["protocolVersion"], "2025-03-26");
-        assert!(handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
-        assert_eq!(handle(&json!({"id":"a","method":"x"})).unwrap()["error"]["code"], -32601);
-        assert_eq!(handle(&json!({"id":2,"method":"tools/call","params":{"name":"openklip_jalankan","arguments":{"perintah":"tidak.ada"}}})).unwrap()["result"]["isError"], true);
+        assert!(handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}), None).is_none());
+        assert_eq!(handle(&json!({"id":"a","method":"x"}), None).unwrap()["error"]["code"], -32601);
+        assert_eq!(handle(&json!({"id":2,"method":"tools/call","params":{"name":"openklip_jalankan","arguments":{"perintah":"tidak.ada"}}}), None).unwrap()["result"]["isError"], true);
         assert_eq!((base64(b"M"), base64(b"Ma"), base64(b"Man")), ("TQ==".into(), "TWE=".into(), "TWFu".into()));
     }
 }

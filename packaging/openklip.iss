@@ -20,6 +20,7 @@ SolidCompression=yes
 WizardStyle=modern
 ; Menutup jendela hanya menyembunyikan OpenKlip ke tray, jadi pembaruan perlu menghentikannya.
 CloseApplications=force
+RestartApplications=no
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"
@@ -33,3 +34,17 @@ Name: "{autodesktop}\OpenKlip"; Filename: "{app}\openklip.exe"; Tasks: desktopic
 
 [Run]
 Filename: "{app}\openklip.exe"; Description: "{cm:LaunchProgram,OpenKlip}"; Flags: nowait postinstall skipifsilent
+; Dipanggil OpenKlip saat memperbarui dirinya: versi barunya langsung dibuka.
+Filename: "{app}\openklip.exe"; Parameters: "--baru"; Flags: nowait; Check: Buka and not Diam
+Filename: "{app}\openklip.exe"; Parameters: "--baru --tersembunyi"; Flags: nowait; Check: Buka and Diam
+
+[Code]
+function Buka: Boolean;
+begin
+  Result := ExpandConstant('{param:buka|0}') = '1';
+end;
+
+function Diam: Boolean;
+begin
+  Result := ExpandConstant('{param:diam|0}') = '1';
+end;

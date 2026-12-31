@@ -27,6 +27,8 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 tower-http = { version = "0.6", default-features = false, features = ["fs"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 qrcode = { version = "0.14", default-features = false }
+tract-onnx = "0.23"
+toml_edit = "0.25"
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }

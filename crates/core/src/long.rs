@@ -177,15 +177,9 @@ pub async fn produce(ctx: &Ctx, row: &ClipRow) -> Result<()> {
         Some(x) => x,
         None => {
             let base = plain_script(&parts, &req.title);
-            let x = if s.ai_planner {
+            let x = if crate::anim::active(s).await {
                 ctx.say(&cy, "momen", "mulai", "AI menyusun urutan, judul, dan cuplikan pembuka");
-                match ai_script(s, &dir, &parts, &base, &req.title).await {
-                    Ok(x) => x,
-                    Err(e) => {
-                        ctx.say(&cy, "momen", "info", format!("Memakai susunan bawaan: {e:#}"));
-                        base
-                    }
-                }
+                ai_script(s, &dir, &parts, &base, &req.title).await?
             } else {
                 base
             };
@@ -219,6 +213,7 @@ pub async fn produce(ctx: &Ctx, row: &ClipRow) -> Result<()> {
         credits.iter().for_each(|c| desc += &format!("\n{c}"));
     }
     let out = pipeline::output_path(s, &script.title, clip);
+    let _turn = ctx.heavy(&cy, "sunting").await;
     let (info, engine) = render::render_doc(&Settings { renderer: "bawaan".into(), ..s.clone() }, &doc, None, &out, &dir).await?;
     ctx.say(&cy, "sunting", "ok", format!("Selesai dalam {} ({engine})", pipeline::took(t)));
     ctx.say(&cy, "cek", "ok", format!("Lolos: {}×{}, {:.0} fps, {}", info.width, info.height, info.fps, pipeline::clock(info.duration)));

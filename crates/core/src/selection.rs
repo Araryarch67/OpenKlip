@@ -52,6 +52,17 @@ pub fn duplicate_reason(e: &SourceEntry, usage: &[UsageRecord], window_hours: i6
     let norm = normalize_title(&e.title);
     let ended = e.ended_at?;
     let window = Duration::hours(window_hours);
+    // Satu acara sering disiarkan banyak channel dengan judul yang sedikit berbeda.
+    if e.channel_id.starts_with(crate::config::TOPIC) {
+        let a: HashSet<&str> = norm.split(' ').collect();
+        let same = |t: &str| {
+            let b: HashSet<&str> = t.split(' ').collect();
+            a.intersection(&b).count() * 10 >= a.union(&b).count() * 6
+        };
+        if usage.iter().any(|u| u.channel_id == e.channel_id && same(&u.title_norm) && u.ended_at.is_some_and(|t| (t - ended).abs() <= window)) {
+            return Some("Acara yang sama sudah pernah dijadikan klip".into());
+        }
+    }
     for u in usage.iter().filter(|u| u.channel_id == e.channel_id && u.title_norm == norm) {
         if let Some(ue) = u.ended_at
             && (ue - ended).abs() <= window

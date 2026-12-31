@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bridge;
+mod jendela;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};
 
@@ -21,8 +22,13 @@ fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "openklip=info,openklip_core=info".into()))
         .init();
-    // Dibuka lagi saat masih bekerja di latar: cukup munculkan jendelanya.
-    if openklip_core::remote::show() {
+    let has = |x: &str| std::env::args().any(|a| a == x);
+    if has(openklip_core::update::AFTER) {
+        // Versi lama harus benar-benar berhenti dulu.
+        openklip_core::remote::wait_closed(std::time::Duration::from_secs(40));
+    }
+    // Hanya satu OpenKlip: dibuka lagi saat masih bekerja di latar cukup memunculkan jendelanya.
+    if openklip_core::remote::show() || openklip_core::update::on_start() {
         return;
     }
     match openklip_core::engine::Engine::start() {
@@ -33,6 +39,13 @@ fn main() {
             let _ = bridge::ENGINE.set(e);
         }
         Err(e) => {
+            // Dibuka dua kali nyaris bersamaan: yang pertama masih menyiapkan diri, jadi ditunggu lalu ditampilkan.
+            for _ in 0..20 {
+                if openklip_core::remote::show() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
             eprintln!("OpenKlip tidak bisa dibuka: {e:#}");
             std::process::exit(1);
         }

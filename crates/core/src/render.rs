@@ -187,6 +187,17 @@ pub(crate) fn accents(title: &str) -> Vec<usize> {
     l
 }
 
+/// Judul yang menetap sepanjang klip.
+pub fn headline(hook: &str, dur: f64, stacked: bool) -> TextItem {
+    let title = hook.to_uppercase();
+    let lines = crate::outro::balanced(&title, if title.chars().count() > 16 { 2 } else { 1 });
+    // Selebar mungkin tanpa keluar dari pita judul.
+    let longest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(1) as f64;
+    let size = (2850.0 / longest).clamp(56.0, if lines.len() > 1 { 118.0 } else { 150.0 }).round();
+    let style = TextStyle { font: COMIC.into(), accent: accents(&title), ..Default::default() };
+    TextItem { style, ..TextItem::new(&lines.join("\n"), 0.0, dur, size, if stacked { 0.066 } else { 0.18 }) }
+}
+
 /// Susun dokumen edit dari rencana cerita: hook, isi, subtitle kinetik, watermark, outro.
 pub async fn doc_from_job(settings: &Settings, job: &RenderJob) -> Result<Doc> {
     let info = probe(settings, &job.video).await?;
@@ -249,15 +260,7 @@ pub async fn doc_from_job(settings: &Settings, job: &RenderJob) -> Result<Doc> {
         if simple {
             d.push_text(text(hook, 0.0, hook_len, 92.0, 0.225));
         } else {
-            // Judul menetap sepanjang klip.
-            let title = hook.to_uppercase();
-            let lines = crate::outro::balanced(&title, if title.chars().count() > 16 { 2 } else { 1 });
-            // Selebar mungkin tanpa keluar dari pita judul.
-            let longest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(1) as f64;
-            let size = (2850.0 / longest).clamp(56.0, if lines.len() > 1 { 118.0 } else { 150.0 }).round();
-            let style = TextStyle { font: COMIC.into(), accent: accents(&title), ..Default::default() };
-            let title = lines.join("\n");
-            d.push_text(TextItem { style, ..text(&title, 0.0, d.video_end(), size, if job.cam.is_some() { 0.066 } else { 0.18 }) });
+            d.push_text(headline(hook, d.video_end(), job.cam.is_some()));
         }
     }
     let all = early.into_iter().chain(subtitles(&job.plan, &job.words).into_iter().map(|s| (content, s)));

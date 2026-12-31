@@ -39,6 +39,20 @@ fn truncate_chars(s: &str, n: usize) -> String {
     }
 }
 
+/// Kalimat umum yang bisa ditempel di video mana pun, jadi tidak boleh dipakai.
+pub fn generic(t: &str) -> bool {
+    // Per kata utuh: "sampai akhirnya menang" bukan "sampai akhir".
+    let t = format!(" {} ", t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
+    ["sampai akhir", "sampai habis", "sampe akhir", "sampe habis", "ketebak", "tertebak", "tunggu reaksinya", "momen ini kejadian", "begini caranya dapat tiga bintang", "jangan di skip", "jangan diskip", "wajib nonton", "momen seru dari live"].iter().any(|k| t.contains(&format!(" {k} ")))
+}
+
+/// Dua judul yang praktis sama.
+pub fn similar(a: &str, b: &str) -> bool {
+    let set = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect::<std::collections::HashSet<_>>();
+    let (a, b) = (set(a), set(b));
+    a.len().min(b.len()) > 0 && a.intersection(&b).count() * 10 >= a.union(&b).count() * 7
+}
+
 pub(crate) fn tag(s: &str) -> String {
     let t: String = s.trim_start_matches('#').chars().filter(|c| c.is_alphanumeric()).collect();
     format!("#{}", t.to_lowercase())
@@ -62,7 +76,7 @@ pub fn build(plan: &Plan, source_title: &str, channel_name: &str, source_id: Opt
         .clone()
         .filter(|d| !d.trim().is_empty())
         .or_else(|| plan.summary.clone())
-        .unwrap_or_else(|| format!("Momen seru dari live {channel_name}."));
+        .unwrap_or_else(|| format!("Dari live {channel_name}."));
     if !source_title.is_empty() {
         description.push_str(&format!("\n\nDari live: {}", source_title.trim()));
     }
@@ -82,6 +96,15 @@ pub fn build(plan: &Plan, source_title: &str, channel_name: &str, source_id: Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stock_lines_and_copies_are_refused() {
+        for x in ["Lihat sampai akhir, reaksinya nggak ketebak!", "Tunggu reaksinya di akhir, ngakak!", "Akhirnya momen ini kejadian juga!", "JANGAN DI-SKIP!!"] {
+            assert!(generic(x), "{x}");
+        }
+        assert!(!generic("Windah mencoba terus sampai akhirnya menang"));
+        assert!(similar("Kucing hitam ini jangan sampai kabur", "kucing hitam ini jangan sampai kabur!") && !similar("Kurir pizza maksa masuk", "Kucing hitam jangan kabur"));
+    }
+
     #[test]
     fn builds_copy() {
         let p = Plan { hook: "Akhirnya menang juga!".into(), hashtags: vec!["Gaming".into()], ..Default::default() };

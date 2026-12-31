@@ -8,6 +8,9 @@ import openklip
 ApplicationWindow {
     id: win
     Component.onCompleted: Store.jendela = win
+    // Title bar bawaan sistem dilepas; gantinya BarJudul.qml.
+    flags: Store.barSendiri ? Qt.Window | Qt.FramelessWindowHint : Qt.Window
+    onVisibleChanged: if (visible && Store.barSendiri) Qt.callLater(() => { if (Store.lepasBingkai(bj.height, bj.lebarTombol, bj.tepi)) bj.asli = true })
     // Menutup jendela hanya menyembunyikannya; jadwal dan posting tetap jalan.
     readonly property bool latar: tray.available && Store.settings.tray !== false
     property bool keluar: false // Qt.quit() juga menutup jendela lewat onClosing
@@ -17,6 +20,9 @@ ApplicationWindow {
         hide()
         if (!Store.settings.tray_told) { tray.showMessage("OpenKlip masih bekerja", "Klik ikonnya untuk membuka lagi. Untuk berhenti, pilih Keluar."); Store.simpan({tray_told: true}) }
     }
+    // Versi baru dipasang sendiri saat jendelanya sedang tidak dipakai.
+    Timer { interval: 60000; repeat: true; running: Store.update.state === "siap" && !!Store.update.auto && !!Store.settings.auto_update && !win.visible && !Store.job; onTriggered: Store.call("update.apply", {hidden: true}) }
+    Connections { target: Store; function onQuitChanged() { if (Store.quit) { win.keluar = true; Qt.quit() } } }
     function tampil() { show(); raise(); requestActivate() }
     Connections { target: Store; property int awal: Store.raise; function onRaiseChanged() { win.tampil() }
         function onAdaKabar(k) {
@@ -27,13 +33,13 @@ ApplicationWindow {
         id: tray
         visible: available && Store.settings.tray !== false && !win.uji
         icon.source: Theme.url(Store.catalog.icon)
-        tooltip: "OpenKlip" + (Store.job ? "\n" + Store.job.label : Store.paused ? "\nDijeda" : Store.next_run ? "\nMulai lagi " + Theme.waktu(Store.next_run) : "")
+        tooltip: "OpenKlip" + (Store.job ? "\n" + Store.kerjaan : Store.paused ? "\nDijeda" : Store.next_run ? "\nMulai lagi " + Theme.waktu(Store.next_run) : "")
         onActivated: r => { if (r !== SystemTrayIcon.Context) { if (win.visible && win.active) win.hide(); else win.tampil() } }
         menu: Menu {
             MenuItem { text: "Buka OpenKlip"; onTriggered: win.tampil() }
             MenuSeparator {}
-            MenuItem { enabled: false; text: Store.job ? Store.job.label : Store.paused ? "Jadwal dijeda" : Store.settings.schedule_enabled ? "Menunggu putaran berikutnya" : "Tidak ada pekerjaan" }
-            MenuItem { text: "Jalankan sekarang"; enabled: !Store.job; onTriggered: Store.call("run.now") }
+            MenuItem { enabled: false; text: Store.job ? Store.kerjaan : Store.paused ? "Jadwal dijeda" : Store.settings.schedule_enabled ? "Menunggu putaran berikutnya" : "Tidak ada pekerjaan" }
+            MenuItem { text: "Jalankan sekarang"; enabled: { Store.jobs; return Store.bisaJalan("") } onTriggered: Store.call("run.now") }
             MenuItem { visible: !!Store.settings.schedule_enabled; text: Store.paused ? "Lanjutkan jadwal" : "Jeda jadwal"; onTriggered: Store.call("run.pause", {paused: !Store.paused}) }
             MenuSeparator {}
             MenuItem { text: "Keluar"; onTriggered: { win.keluar = true; Qt.quit() } }
@@ -41,7 +47,7 @@ ApplicationWindow {
     }
     width: 1440; height: 900
     minimumWidth: 1024; minimumHeight: 680
-    visible: true
+    visible: !(Qt.application.arguments.includes("--tersembunyi") && tray.available)
     title: "OpenKlip"
     color: Theme.bg
     font.family: Theme.font
@@ -69,7 +75,8 @@ ApplicationWindow {
     Loader { source: win.uji ? Theme.url(win.uji) : ""; onLoaded: item.jendela = win }
 
     property alias akar: akar
-    Rectangle { id: akar; anchors.fill: parent; color: Theme.bg
+    BarJudul { id: bj; visible: Store.barSendiri && win.visibility !== Window.FullScreen; width: parent.width; height: visible ? implicitHeight : 0; jendela: win; atasMax: Store.atasMax; kiri: Theme.panel; lebarKiri: win.penuh || pdu.active ? 0 : 210 }
+    Rectangle { id: akar; anchors { fill: parent; topMargin: bj.height } color: Theme.bg
     RowLayout {
         anchors.fill: parent
         spacing: 0
@@ -82,6 +89,7 @@ ApplicationWindow {
                 anchors { fill: parent; margins: 12 }
                 spacing: 4
                 RowLayout {
+                    visible: !bj.visible
                     Layout.margins: 8; Layout.bottomMargin: 12
                     spacing: 9
                     Rectangle { width: 28; height: 28; radius: 8; color: Theme.accent; Ikon { anchors.centerIn: parent; name: "gunting"; color: Theme.diAccent; size: 18 } }
@@ -92,13 +100,14 @@ ApplicationWindow {
                     delegate: NavBtn { required property var modelData; Layout.fillWidth: true; text: modelData.t || modelData.n; ikon: modelData.i; halaman: modelData.n; aktif: win.milik(modelData, Store.page) }
                 }
                 Item { Layout.fillHeight: true }
+                Btn { visible: ["siap", "tersedia"].includes(Store.update.state); Layout.fillWidth: true; Layout.bottomMargin: 6; primary: true; ikon: "unduh"; text: "Versi " + (Store.update.version || "") + " siap"; tip: "Lihat dan pasang"; onClicked: Store.buka("Pengaturan", "Alat") }
                 NavBtn { Layout.fillWidth: true; text: "Pengaturan"; ikon: "gir"; halaman: "Pengaturan" }
                 RowLayout {
                     Layout.margins: 10
                     spacing: 8
                     Rectangle { width: 8; height: 8; radius: 4; color: Store.job ? Theme.accent : Store.adaAkun ? Theme.ok : Theme.faint }
                     Txt { Layout.fillWidth: true; dim: true; font.pixelSize: 12; elide: Text.ElideRight; wrapMode: Text.NoWrap
-                        text: Store.job ? Store.job.label : Store.adaAkun ? Store.sendiri ? Store.accounts.length + " akun tersambung" : "OpenPost terhubung" : "Medsos belum terhubung" }
+                        text: Store.job ? Store.kerjaan : Store.adaAkun ? Store.sendiri ? Store.accounts.length + " akun tersambung" : "OpenPost terhubung" : "Medsos belum terhubung" }
                 }
             }
         }
@@ -137,7 +146,7 @@ ApplicationWindow {
             }
         }
     }
-    Loader { anchors.fill: parent; active: !!Store.panduan || !Store.settings.setup_done && Store.settings.setup_done !== undefined && !win.uji; source: "Panduan.qml" }
+    Loader { id: pdu; anchors.fill: parent; active: !!Store.panduan || !Store.settings.setup_done && Store.settings.setup_done !== undefined && !win.uji; source: "Panduan.qml" }
 
     Rectangle {
         id: toast
@@ -162,5 +171,28 @@ ApplicationWindow {
         onIsiChanged: if (isi) timerUlang.restart()
         Timer { id: timerUlang; interval: 1 }
     }
+    }
+
+    // Di Linux tepi jendela tanpa bingkai harus bisa ditarik sendiri; di Windows sudah diurus sistemnya.
+    Item {
+        anchors.fill: parent; z: 100
+        visible: Store.barSendiri && !bj.asli && win.visibility === Window.Windowed
+        Rectangle { anchors.fill: parent; color: "transparent"; border { width: 1; color: Theme.line } }
+        Repeater {
+            model: [[Qt.TopEdge, Qt.SizeVerCursor], [Qt.BottomEdge, Qt.SizeVerCursor], [Qt.LeftEdge, Qt.SizeHorCursor], [Qt.RightEdge, Qt.SizeHorCursor],
+                [Qt.TopEdge | Qt.LeftEdge, Qt.SizeFDiagCursor], [Qt.BottomEdge | Qt.RightEdge, Qt.SizeFDiagCursor], [Qt.TopEdge | Qt.RightEdge, Qt.SizeBDiagCursor], [Qt.BottomEdge | Qt.LeftEdge, Qt.SizeBDiagCursor]]
+            delegate: MouseArea {
+                required property var modelData
+                readonly property int e: modelData[0]
+                readonly property bool sudut: !!(e & (Qt.TopEdge | Qt.BottomEdge)) && !!(e & (Qt.LeftEdge | Qt.RightEdge))
+                readonly property int t: sudut ? 10 : 5
+                x: e & Qt.RightEdge ? parent.width - t : 0
+                y: e & Qt.BottomEdge ? parent.height - t : 0
+                width: e & (Qt.LeftEdge | Qt.RightEdge) ? t : parent.width
+                height: e & (Qt.TopEdge | Qt.BottomEdge) ? t : parent.height
+                cursorShape: modelData[1]
+                onPressed: win.startSystemResize(e)
+            }
+        }
     }
 }

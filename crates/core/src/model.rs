@@ -53,11 +53,12 @@ status_enum!(RunStatus {
     Exhausted => "exhausted", "Kandidat habis";
     Failed => "failed", "Gagal";
     Interrupted => "interrupted", "Terputus";
+    Waiting => "waiting_ai", "Menunggu AI";
 });
 
 impl RunStatus {
     pub fn is_terminal(self) -> bool {
-        matches!(self, Self::ClipReady | Self::Queued | Self::Exhausted | Self::Failed | Self::Interrupted)
+        matches!(self, Self::ClipReady | Self::Queued | Self::Exhausted | Self::Failed | Self::Interrupted | Self::Waiting)
     }
 }
 
@@ -68,6 +69,7 @@ status_enum!(ClipStatus {
     Queued => "queued", "Diantrekan";
     Exported => "exported", "Diekspor lokal";
     Failed => "failed", "Gagal render";
+    Waiting => "waiting_ai", "Menunggu AI";
     Imported => "imported", "Riwayat impor";
 });
 

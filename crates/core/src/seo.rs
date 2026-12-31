@@ -161,6 +161,16 @@ pub fn used(copy: &ClipCopy, r: &Research) -> Vec<String> {
     out
 }
 
+/// Hanya kata kunci dan hashtag yang memang ada hubungannya dengan isi klip.
+pub fn relevant(r: &Research, context: &str) -> Research {
+    let words: HashSet<String> = tokens(context).into_iter().collect();
+    let compact: String = context.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+    let mut r = r.clone();
+    r.keywords.retain(|k| k.text.split(' ').all(|w| words.contains(w)));
+    r.hashtags.retain(|h| h.len() > 3 && compact.contains(h.trim_start_matches('#')));
+    r
+}
+
 /// Gabungkan riset topik dengan riset channel; yang topik didahulukan.
 pub fn merge(a: Option<Research>, b: Option<Research>) -> Option<Research> {
     let (Some(mut a), Some(b)) = (a.clone(), b.clone()) else { return a.or(b) };

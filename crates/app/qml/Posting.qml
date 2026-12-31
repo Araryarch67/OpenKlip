@@ -14,10 +14,17 @@ ColumnLayout {
     }
     AkunLangsung {
         visible: Store.sendiri
-        aplikasi: "meta"; platform: ["facebook", "instagram"]
-        judul: "Facebook dan Instagram"
-        info: "Untuk Halaman Facebook, dan akun Instagram profesional yang terhubung ke Halaman itu."
+        aplikasi: "meta"; platform: ["facebook"]
+        judul: "Facebook"
+        info: "Untuk Halaman Facebook, bukan akun pribadi. Klip dikirim sebagai Reels, paling lama 90 detik."
         siapkan: "Lebih panjang dari YouTube, tapi cukup sekali. Kupandu satu per satu."
+    }
+    AkunLangsung {
+        visible: Store.sendiri
+        aplikasi: "meta"; platform: ["instagram"]
+        judul: "Instagram"
+        info: "Untuk akun profesional yang terhubung ke Halaman Facebook. Halamannya tidak ikut dipakai memposting."
+        siapkan: "Kalau Facebook sudah pernah diatur, tinggal masuk. Kupandu satu per satu."
     }
     Kartu {
         judul: "Posting otomatis"

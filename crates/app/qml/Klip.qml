@@ -15,6 +15,15 @@ Laman {
     property var dipilih: []
     property var ruang: ({total: 0, sizes: {}, excess: 0})
     property bool hapus: false
+    // Memilih beberapa klip untuk dihapus sekaligus.
+    property bool banyak: false
+    property bool yakinBanyak: false
+    property var tanda: []
+    readonly property var bisaHapus: Store.clips.filter(c => c.publications.every(p => ["published", "failed"].includes(p.status))).map(c => c.id)
+    readonly property var ditandai: tanda.filter(i => bisaHapus.includes(i))
+    onDitandaiChanged: yakinBanyak = false
+    function tandai(id) { if (bisaHapus.includes(id)) tanda = tanda.includes(id) ? tanda.filter(x => x !== id) : tanda.concat([id]) }
+    function selesaiPilih() { banyak = false; yakinBanyak = false; tanda = [] }
     function ukur() { if (visible) Store.ask("clip.storage", {}, r => ruang = r) }
     readonly property var isiKlip: [Store.clips.map(c => c.id + c.status).join(), Store.settings.keep_clips].join("|")
     onIsiKlipChanged: ukur()
@@ -87,21 +96,40 @@ Laman {
           Kartu {
             Layout.preferredWidth: 270; Layout.fillWidth: false; Layout.alignment: Qt.AlignTop
             jarak: 4
+            Btn { visible: !root.banyak && Store.clips.length > 1; Layout.fillWidth: true; ikon: "daftar"; text: "Pilih beberapa"; tip: "Untuk menghapus banyak klip sekaligus"; onClicked: { root.banyak = true; root.tanda = [] } }
+            ColumnLayout {
+                visible: root.banyak; Layout.fillWidth: true; Layout.bottomMargin: 6; spacing: 8
+                Txt { Layout.fillWidth: true; bold: true; text: root.ditandai.length ? root.ditandai.length + " klip dipilih, " + root.ukuran(root.ditandai.reduce((n, i) => n + (root.ruang.sizes[i] || 0), 0)) : "Pencet klip yang mau dihapus" }
+                RowLayout { Layout.fillWidth: true; spacing: 8; visible: !root.yakinBanyak
+                    Btn { Layout.fillWidth: true; text: root.ditandai.length === root.bisaHapus.length && root.ditandai.length ? "Kosongkan" : "Pilih semua"; onClicked: root.tanda = root.ditandai.length === root.bisaHapus.length ? [] : root.bisaHapus.slice() }
+                    Btn { Layout.fillWidth: true; text: "Batal"; onClicked: root.selesaiPilih() } }
+                Btn { Layout.fillWidth: true; visible: !root.yakinBanyak; primary: true; danger: true; ikon: "hapus"; enabled: root.ditandai.length > 0 && !Store.job; tip: Store.job ? "Tunggu pekerjaan yang berjalan selesai" : ""; text: root.ditandai.length ? "Hapus " + root.ditandai.length + " klip" : "Hapus"; onClicked: root.yakinBanyak = true }
+                Txt { visible: root.yakinBanyak; Layout.fillWidth: true; dim: true; font.pixelSize: 13; text: "Video dan bahan editnya dihapus dari komputer ini dan tidak bisa dikembalikan. Yang sudah tayang di medsos tetap ada." }
+                Btn { visible: root.yakinBanyak; Layout.fillWidth: true; primary: true; danger: true; ikon: "hapus"; text: "Ya, hapus " + root.ditandai.length + " klip"; onClicked: if (Store.call("clip.delete", {ids: root.ditandai}) !== undefined) { root.selesaiPilih(); root.ukur() } }
+                Btn { visible: root.yakinBanyak; Layout.fillWidth: true; text: "Tidak jadi"; onClicked: root.yakinBanyak = false }
+            }
             Repeater {
                 model: Store.clips
                 delegate: Rectangle {
+                    id: baris
                     required property var modelData
+                    readonly property bool dipilih: root.banyak ? root.ditandai.includes(modelData.id) : !!root.k && root.k.id === modelData.id
+                    readonly property bool boleh: !root.banyak || root.bisaHapus.includes(modelData.id)
                     Layout.fillWidth: true
                     implicitHeight: cc.implicitHeight + 16
                     radius: Theme.r
-                    color: root.k && root.k.id === modelData.id ? Theme.accentSoft : hh.hovered ? Theme.hover : "transparent"
+                    opacity: boleh ? 1 : 0.45
+                    color: dipilih ? Theme.accentSoft : hh.hovered ? Theme.hover : "transparent"
                     HoverHandler { id: hh; cursorShape: Qt.PointingHandCursor }
-                    TapHandler { onTapped: root.pilihan = modelData.id }
+                    TapHandler { onTapped: if (root.banyak) root.tandai(modelData.id); else root.pilihan = modelData.id }
                     ColumnLayout {
                         id: cc
                         x: 10; y: 8; width: parent.width - 20
                         spacing: 5
-                        Txt { text: modelData.title || "Tanpa judul"; font.pixelSize: 13; Layout.fillWidth: true; maximumLineCount: 2; elide: Text.ElideRight }
+                        RowLayout { Layout.fillWidth: true; spacing: 8
+                            Centang { visible: root.banyak; on: baris.dipilih; Layout.alignment: Qt.AlignTop }
+                            Txt { text: modelData.title || "Tanpa judul"; font.pixelSize: 13; Layout.fillWidth: true; maximumLineCount: 2; elide: Text.ElideRight } }
+                        Txt { visible: root.banyak && !baris.boleh; text: "Masih menunggu diunggah"; dim: true; font.pixelSize: 12 }
                         Flow {
                             Layout.fillWidth: true; spacing: 5
                             Pill { text: modelData.label; kind: dari(modelData.status) }

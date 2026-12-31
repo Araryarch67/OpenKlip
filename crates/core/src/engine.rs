@@ -25,7 +25,10 @@ use tokio::runtime::Runtime;
 type Listener = Box<dyn Fn(String) + Send + Sync>;
 
 struct Job {
+    id: u64,
     kind: &'static str,
+    /// Automation yang dikerjakan; kosong untuk pekerjaan lain.
+    who: String,
     label: String,
     since: DateTime<Utc>,
     task: Option<tokio::task::JoinHandle<()>>,
@@ -56,7 +59,9 @@ struct State {
     phone: Option<crate::phone::Phone>,
     paused: bool,
     next_run: Option<DateTime<Utc>>,
-    job: Option<Job>,
+    /// Lebih dari satu hanya bila semuanya putaran automation yang berbeda.
+    jobs: Vec<Job>,
+    job_id: u64,
     conn: Conn,
     tools: Vec<tools::Tool>,
     installing: HashSet<String>,
@@ -79,11 +84,30 @@ struct State {
     review_after: Option<DateTime<Utc>>,
     /// Olahan klip berefek yang sedang berjalan atau sudah gagal, supaya tidak diulang.
     baking: HashSet<PathBuf>,
+    update: Update,
+    /// Aplikasi harus menutup dirinya karena versi baru sudah dipasang.
+    quit: bool,
+    /// AI yang terpasang dan hasil percobaan terakhir.
+    ai: Vec<(&'static str, &'static str)>,
+    ai_ok: Option<bool>,
+}
+
+#[derive(Default)]
+struct Update {
+    /// kosong | tersedia | unduh | siap | gagal
+    state: &'static str,
+    release: Option<crate::update::Release>,
+    file: Option<PathBuf>,
+    progress: u8,
+    /// Boleh dipasang sendiri saat jendelanya disembunyikan.
+    auto: bool,
+    error: String,
 }
 
 pub struct Engine {
     rt: Runtime,
     db: SharedDb,
+    shared: Arc<pipeline::Shared>,
     st: Mutex<State>,
     hub: Arc<Hub>,
     listener: OnceLock<Listener>,
@@ -180,6 +204,7 @@ impl Engine {
         let e = Arc::new_cyclic(|me| Engine {
             rt: tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime"),
             db: Arc::new(Mutex::new(db)),
+            shared: Default::default(),
             st: Mutex::new(st),
             hub,
             listener: OnceLock::new(),
@@ -230,7 +255,7 @@ impl Engine {
 
     fn ctx(&self) -> Ctx {
         let settings = self.settings();
-        Ctx { db: self.db.clone(), discovery: Discovery::from_settings(&settings), settings }
+        Ctx { db: self.db.clone(), discovery: Discovery::from_settings(&settings), settings, shared: self.shared.clone() }
     }
 
     // ---------- latar ----------
@@ -279,6 +304,15 @@ impl Engine {
                 Ok((n > 0).then(|| format!("{n} klip yang terputus sudah selesai")))
             });
         }
+        if self.schedule {
+            self.spawn(|e| async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                loop {
+                    e.update_check(false).await;
+                    tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+                }
+            });
+        }
         self.spawn(|e| async move {
             loop {
                 e.schedule_tick();
@@ -319,6 +353,85 @@ impl Engine {
         });
     }
 
+    /// Cari versi baru dan unduh; `ask` berarti pengguna menekan tombolnya, jadi hasilnya selalu dikabarkan.
+    async fn update_check(&self, ask: bool) {
+        if ["unduh", "siap"].contains(&self.st().update.state) {
+            return;
+        }
+        let i = crate::update::install();
+        let auto = self.settings().auto_update;
+        if !ask && (!auto || cfg!(debug_assertions) && std::env::var_os("OPENKLIP_UJI_RILIS").is_none()) {
+            return;
+        }
+        let r = match crate::update::check(&i).await {
+            Ok(Some(r)) => r,
+            Ok(None) => {
+                self.st().update = Update::default();
+                if ask {
+                    self.notice("ok", "OpenKlip sudah versi terbaru");
+                }
+                return;
+            }
+            Err(x) => {
+                tracing::warn!("cek pembaruan: {x:#}");
+                if ask {
+                    self.notice("error", format!("Versi baru tidak bisa dicek: {x:#}"));
+                }
+                return;
+            }
+        };
+        self.st().update = Update { state: if i == crate::update::Install::Manual { "tersedia" } else { "unduh" }, release: Some(r.clone()), ..Default::default() };
+        if i == crate::update::Install::Manual {
+            return;
+        }
+        let r2 = crate::update::download(&r, |p| self.st().update.progress = p).await.and_then(|f| crate::update::remember(&r, &f, auto).map(|fresh| (f, fresh)));
+        let mut s = self.st();
+        match r2 {
+            Ok((f, fresh)) => {
+                s.update.state = "siap";
+                s.update.auto = fresh && i.silent();
+                s.update.file = Some(f);
+            }
+            Err(x) => {
+                s.update.state = "gagal";
+                s.update.error = format!("{x:#}");
+            }
+        }
+    }
+
+    /// Pasang versi baru lalu minta aplikasi menutup diri. Versi barunya terbuka setelah yang ini berhenti.
+    fn update_apply(&self, hidden: bool) -> Result<()> {
+        if self.busy() {
+            bail!("tunggu pekerjaan yang berjalan selesai dulu, baru diperbarui");
+        }
+        let (r, f) = {
+            let s = self.st();
+            (s.update.release.clone(), s.update.file.clone())
+        };
+        let (Some(r), Some(f)) = (r, f) else { bail!("pembaruannya belum selesai diunduh") };
+        // Cadangan data, untuk berjaga-jaga kalau versi baru mengubah isinya.
+        let dir = crate::paths::data_dir().join("cadangan");
+        std::fs::create_dir_all(&dir)?;
+        let copy = dir.join("sebelum-pembaruan.db");
+        let _ = std::fs::remove_file(&copy);
+        self.db().conn.execute("VACUUM INTO ?1", [copy.to_string_lossy()]).context("data tidak bisa dicadangkan")?;
+        if let Err(x) = crate::update::apply(&crate::update::install(), &r, &f, hidden) {
+            let mut s = self.st();
+            s.update.state = "gagal";
+            s.update.error = format!("{x:#}");
+            return Err(x);
+        }
+        let mut s = self.st();
+        s.quit = true;
+        s.paused = true;
+        // Kalau jendelanya macet, prosesnya tetap harus berhenti supaya versi baru bisa jalan.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(10));
+            std::process::exit(0);
+        });
+        Ok(())
+    }
+
     fn schedule_tick(&self) {
         let start = {
             let mut s = self.st();
@@ -328,7 +441,10 @@ impl Engine {
             } else {
                 let now = Utc::now();
                 let next = *s.next_run.get_or_insert(now + Span::seconds(20));
-                if now >= next && s.job.is_none() {
+                let running: Vec<String> = s.jobs.iter().map(|j| j.who.clone()).collect();
+                let room = running.is_empty()
+                    || running.len() < s.settings.parallel_runs as usize && s.jobs.iter().all(|j| j.kind == "run") && s.settings.next_automation("", &running).is_some();
+                if now >= next && room {
                     s.next_run = Some(now + Span::minutes(s.settings.schedule_minutes as i64));
                     true
                 } else {
@@ -337,16 +453,53 @@ impl Engine {
             }
         };
         if start {
-            let (s, next) = (self.settings(), self.st().next_run.unwrap_or_else(Utc::now));
-            match crate::pace::rest(&self.db(), &s, next) {
-                Ok(Some(why)) => {
+            let (s, next, alone) = {
+                let st = self.st();
+                (st.settings.clone(), st.next_run.unwrap_or_else(Utc::now), st.jobs.is_empty())
+            };
+            let turn = {
+                let db = self.db();
+                let study = crate::learn::due(&db, &s, Utc::now()).is_some();
+                if !alone && crate::pace::study_next(&db, &s, study) {
+                    // Riset butuh giliran sendiri: tunggu yang masih berjalan, lalu coba lagi.
+                    drop(db);
+                    self.st().next_run = Some(Utc::now() + Span::seconds(30));
+                    return;
+                }
+                crate::pace::turn(&db, &s, next, study)
+            };
+            match turn {
+                Ok(crate::pace::Turn::Wait(why)) => {
+                    let db = self.db();
+                    // Dicatat sekali saja, bukan tiap putaran.
+                    let last: Option<(String, String)> = db.conn.query_row("SELECT cycle,step FROM flow ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?))).ok();
+                    if let Some((c, _)) = last.filter(|x| x.1 != "tunggu") {
+                        let _ = db.flow(&c, "tunggu", "info", &why);
+                    }
+                    return;
+                }
+                Ok(crate::pace::Turn::Research(why)) => {
                     self.spawn(move |e| async move { e.rest(why).await });
                     return;
                 }
-                Ok(None) => {}
+                Ok(crate::pace::Turn::Clip) => {
+                    if let Some(why) = crate::anim::down().filter(|_| s.ai_planner) {
+                        let db = self.db();
+                        let last: Option<(String, String)> = db.conn.query_row("SELECT cycle,step FROM flow ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?))).ok();
+                        if let Some((c, _)) = last.filter(|x| x.1 != "tunggu") {
+                            let _ = db.flow(&c, "tunggu", "info", &format!("Menunggu AI. {why}"));
+                        }
+                        return;
+                    }
+                }
                 Err(x) => tracing::error!("giliran riset: {x:#}"),
             }
-            let _ = self.run("auto", "");
+            // Isi semua tempat kosong dengan automation yang berbeda.
+            for _ in 0..s.parallel_runs {
+                if self.run("auto", "").is_err() {
+                    break;
+                }
+            }
         }
     }
 
@@ -355,19 +508,37 @@ impl Engine {
     where
         F: Future<Output = Result<Option<String>>> + Send + 'static,
     {
+        self.begin_for(kind, "", label, f)
+    }
+
+    /// Seperti `begin`, tapi putaran automation yang berbeda boleh berjalan bersamaan.
+    fn begin_for<F>(&self, kind: &'static str, who: &str, label: impl Into<String>, f: impl FnOnce(Arc<Engine>) -> F) -> Result<()>
+    where
+        F: Future<Output = Result<Option<String>>> + Send + 'static,
+    {
         let label = label.into();
         let mut s = self.st();
-        if let Some(j) = &s.job {
+        if let Some(j) = s.jobs.iter().find(|j| kind != "run" || j.kind != "run" || j.who == who) {
             bail!("tunggu sampai selesai: {}", j.label);
         }
-        s.job = Some(Job { kind, label, since: Utc::now(), task: None });
+        if !s.jobs.is_empty() && s.jobs.len() >= s.settings.parallel_runs as usize {
+            bail!("sudah {} automation berjalan. Tunggu salah satu selesai, atau naikkan batasnya di halaman Automation", s.jobs.len());
+        }
+        s.job_id += 1;
+        let id = s.job_id;
+        s.jobs.push(Job { id, kind, who: who.into(), label, since: Utc::now(), task: None });
         let e = self.arc();
         let work = f(e.clone());
         // Kunci `st` masih dipegang, jadi tugas tidak bisa menghapus `job` sebelum pegangannya tersimpan.
         let task = self.rt.spawn(async move {
             let r = work.await;
-            e.st().job = None;
-            match e.prune() {
+            let last = {
+                let mut st = e.st();
+                st.jobs.retain(|j| j.id != id);
+                st.jobs.is_empty()
+            };
+            // Klip lama baru dihapus saat tidak ada putaran lain yang mungkin memakainya.
+            match if last { e.prune() } else { Ok((0, 0)) } {
                 Ok((n, b)) if n > 0 => e.notice("ok", format!("{n} klip lama dihapus otomatis, {} ruang kembali", crate::clean::size(b))),
                 Err(x) => tracing::warn!("hapus klip lama: {x:#}"),
                 _ => {}
@@ -378,7 +549,7 @@ impl Engine {
                 Err(x) => e.notice("error", format!("{x:#}")),
             }
         });
-        if let Some(j) = &mut s.job {
+        if let Some(j) = s.jobs.last_mut() {
             j.task = Some(task);
         }
         Ok(())
@@ -412,7 +583,7 @@ impl Engine {
             {
                 let mut st = self.st();
                 let waiting = st.next_run.is_some_and(|n| n - Utc::now() > Span::seconds(40));
-                if st.job.is_some() || !now && (!waiting || st.paused || st.learn_after.is_some_and(|t| Utc::now() < t)) || st.learning.is_some() {
+                if !st.jobs.is_empty() || !now && (!waiting || st.paused || st.learn_after.is_some_and(|t| Utc::now() < t)) || st.learning.is_some() {
                     return;
                 }
                 st.learning = Some(name.clone());
@@ -464,7 +635,7 @@ impl Engine {
         let s = self.settings();
         {
             let st = self.st();
-            if !s.ai_planner || st.job.is_some() || st.reviewing.is_some() || !now && st.review_after.is_some_and(|t| Utc::now() < t) {
+            if !s.ai_planner || !st.jobs.is_empty() || st.reviewing.is_some() || !now && st.review_after.is_some_and(|t| Utc::now() < t) {
                 return;
             }
         }
@@ -538,40 +709,65 @@ impl Engine {
         const LAST: &str = "automation_terakhir";
         let mut ctx = self.ctx();
         let last = self.db().get_state(LAST)?.unwrap_or_default();
+        let running: Vec<String> = self.st().jobs.iter().filter(|j| j.kind == "run").map(|j| j.who.clone()).collect();
         let s = &ctx.settings;
         let next = match which {
-            "" => s.next_automation(&last),
+            "" => s.next_automation(&last, &running),
             id => Some(s.automations.iter().find(|a| a.id == id && a.channels.iter().any(|c| s.channel(c).is_some())).context("pilih dulu channel untuk automation ini")?),
         }.map(|a| (a.id.clone(), a.name.clone()));
         if next.is_none() && !s.automations.is_empty() {
-            bail!("belum ada automation yang siap: nyalakan satu dan pilih channel-nya");
+            bail!(if running.is_empty() { "belum ada automation yang siap: nyalakan satu dan pilih channel-nya" } else { "semua automation yang siap sudah berjalan" });
         }
         let label = next.as_ref().map_or("Mencari satu momen".into(), |(_, n)| format!("Mencari satu momen untuk {n}"));
         if let Some((id, _)) = &next {
             ctx.settings = ctx.settings.for_automation(id);
         }
-        self.begin("run", &label, move |e| async move {
-            if let Some((id, _)) = next {
-                e.db().set_state(LAST, &id)?;
+        let who = next.map(|x| x.0).unwrap_or_default();
+        self.begin_for("run", &who.clone(), &label, move |e| async move {
+            if !who.is_empty() {
+                e.db().set_state(LAST, &who)?;
             }
             Ok(match pipeline::run_auto(&ctx, kind).await? {
                 pipeline::Outcome::Clip(_) => Some("Klip baru siap".into()),
+                pipeline::Outcome::Waiting(why) => {
+                    e.notice("error", format!("Menunggu AI. {why}. Dilanjutkan sendiri begitu AI bisa dipakai lagi."));
+                    None
+                }
                 pipeline::Outcome::Exhausted => (kind == "manual").then(|| "Kandidat habis. Alasannya ada di Ringkasan.".into()),
             })
         })
     }
 
-    fn stop(&self) -> Result<()> {
-        let task = self.st().job.as_mut().and_then(|j| j.task.take()).context("tidak ada pekerjaan yang berjalan")?;
+    /// `which` kosong = hentikan semuanya.
+    fn stop(&self, which: &str) -> Result<()> {
+        let tasks: Vec<(u64, tokio::task::JoinHandle<()>)> = self.st().jobs.iter_mut().filter(|j| which.is_empty() || j.who == which).filter_map(|j| Some((j.id, j.task.take()?))).collect();
+        if tasks.is_empty() {
+            bail!("tidak ada pekerjaan yang berjalan");
+        }
+        let which = which.to_string();
         self.spawn(|e| async move {
-            task.abort();
-            if task.await.is_ok() {
-                return; // selesai sendiri tepat sebelum dihentikan
+            let mut stopped = vec![];
+            for (id, t) in &tasks {
+                t.abort();
+                stopped.push(*id);
             }
-            let _ = pipeline::mark_stopped(&e.db);
+            for (id, t) in tasks {
+                if t.await.is_ok() {
+                    stopped.retain(|x| *x != id); // selesai sendiri tepat sebelum dihentikan
+                }
+            }
+            if stopped.is_empty() {
+                return;
+            }
+            let _ = pipeline::mark_stopped(&e.db, (!which.is_empty()).then_some(which.as_str()));
+            if !which.is_empty() {
+                e.st().jobs.retain(|j| !stopped.contains(&j.id));
+                e.notice("info", "Automation dihentikan");
+                return;
+            }
             let _ = e.db().conn.execute("UPDATE revisions SET status='failed', reply='Dihentikan' WHERE status='running'", []);
             let _ = e.db().conn.execute("UPDATE animations SET status='review', error='Dihentikan' WHERE status='rendering'", []);
-            e.st().job = None;
+            e.st().jobs.retain(|j| !stopped.contains(&j.id));
             e.notice("info", "Pekerjaan dihentikan");
         });
         Ok(())
@@ -585,7 +781,29 @@ impl Engine {
             self.notice("error", format!("{x:#}"));
         }
         let t = tools::check(&s).await;
-        self.st().tools = t;
+        let ai = crate::anim::found(&s).await;
+        let mut st = self.st();
+        st.tools = t;
+        st.ai = ai;
+    }
+
+    /// Tanya AI satu kali, supaya ketahuan benar-benar bisa dipakai atau tidak.
+    async fn test_ai(&self) -> Result<Option<String>> {
+        crate::anim::retry();
+        let s = self.settings();
+        let work = s.work_dir.join("coba-ai");
+        let schema = json!({"type":"object","additionalProperties":false,"required":["siap"],"properties":{"siap":{"type":"boolean"}}});
+        let r = crate::anim::ask_json(&s, &work, &schema, "Ini hanya percobaan sambungan. Jawab siap=true.").await;
+        let _ = std::fs::remove_dir_all(&work);
+        self.st().ai_ok = Some(r.is_ok());
+        r?;
+        // Klip yang menunggu langsung dilanjutkan, juga saat jadwalnya mati.
+        let next = {
+            let db = self.db();
+            let w = db.clips_with_status(ClipStatus::Waiting)?;
+            w.first().map(|c| db.clip_automation(c.id)).transpose()?
+        };
+        Ok(Some(if next.is_some_and(|a| self.run("manual", &a).is_ok()) { "AI menjawab. Klip yang menunggu dilanjutkan sekarang".into() } else { "AI menjawab dan siap dipakai".into() }))
     }
 
     /// Hanya path alat yang disimpan, supaya perubahan pengaturan lain yang terjadi bersamaan tidak hilang.
@@ -706,13 +924,14 @@ impl Engine {
 
     /// Mulai menyambungkan akun. Mengembalikan alamat yang dibuka di peramban pengguna.
     fn link(&self, what: &str) -> Result<Value> {
-        let google = match what {
-            "youtube" | "google" => true,
-            "facebook" | "instagram" | "meta" => false,
+        let platform = match what {
+            "youtube" | "google" => "youtube",
+            "facebook" => "facebook",
+            "instagram" => "instagram",
             _ => bail!("platform tidak dikenal"),
         };
         self.unlink();
-        let l = self.rt.block_on(self.hub.begin(google))?;
+        let l = self.rt.block_on(self.hub.begin(platform))?;
         let url = l.url.clone();
         let mut s = self.st();
         let task = self.spawn(move |e| async move {
@@ -723,7 +942,7 @@ impl Engine {
                 Err(x) => e.notice("error", format!("Akun belum tersambung: {x:#}")),
             }
         });
-        s.linking = Some((if google { "google" } else { "meta" }, url.clone(), task));
+        s.linking = Some((platform, url.clone(), task));
         Ok(json!({"url":url}))
     }
 
@@ -1091,10 +1310,6 @@ impl Engine {
     }
 
     /// Template teks bawaan atau buatan pengguna.
-    fn text_template(&self, id: &str) -> Result<Value> {
-        crate::letters::templates().into_iter().chain(self.settings().text_styles).find(|x| x["id"] == id).context("template teks tidak ditemukan")
-    }
-
     fn overlay(&self, a: &Value) -> Result<()> {
         let t = a["t"].as_f64().unwrap_or(0.0).max(0.0);
         let shape = text(a, "shape").to_string();
@@ -1905,7 +2120,7 @@ impl Engine {
         let s = self.settings();
         let e = self.arc();
         let doc = anim::build(&s, dir, script, &move |m| {
-            if let Some(j) = &mut e.st().job {
+            if let Some(j) = e.st().jobs.first_mut() {
                 j.label = m;
             }
         })
@@ -1935,11 +2150,37 @@ impl Engine {
 
     pub fn snapshot(&self) -> Result<Value> {
         let settings = self.settings();
-        let mut v = snapshot::build(&self.db(), &settings)?;
+        let jobs: Vec<(&'static str, String, String, DateTime<Utc>)> = self.st().jobs.iter().map(|j| (j.kind, j.who.clone(), j.label.clone(), j.since)).collect();
+        let (mut v, jobs) = {
+            let db = self.db();
+            let mut v = snapshot::build(&db, &settings)?;
+            let mut open = std::collections::HashMap::new();
+            for (id, _) in db.unfinished_runs()? {
+                open.insert(db.run_automation(id)?, format!("r{id}"));
+            }
+            let mut l = vec![];
+            for (kind, who, label, since) in jobs {
+                let cycle = if kind == "run" { open.get(&who).cloned() } else { None };
+                let rows = match &cycle {
+                    Some(c) => snapshot::flow(&db, c)?,
+                    None => vec![],
+                };
+                l.push(json!({"kind":kind,"automation":who,"label":label,"since":since,"cycle":cycle,"rows":rows}));
+            }
+            // Beberapa putaran sekaligus: yang tampil tetap satu, tidak berganti tiap ada catatan baru.
+            if l.len() > 1 && let Some(j) = l.iter().find(|j| j["cycle"].is_string()) {
+                v["flow"] = json!({"cycle":j["cycle"],"rows":j["rows"]});
+            }
+            (v, l)
+        };
+        let waiting = self.db().clips_with_status(ClipStatus::Waiting).map_or(0, |l| l.len());
         let s = self.st();
         let extra = json!({
             "raise": s.raise, "learning": s.learning, "reviewing": s.reviewing, "paused": s.paused, "next_run": s.next_run,
-            "job": s.job.as_ref().map(|j| json!({"kind":j.kind,"label":j.label,"since":j.since})),
+            "job": s.jobs.first().map(|j| json!({"kind":j.kind,"label":j.label,"since":j.since})), "jobs": jobs,
+            "version": env!("CARGO_PKG_VERSION"), "quit": s.quit,
+            "update": {"state":s.update.state,"version":s.update.release.as_ref().map(|r| &r.version),"notes":s.update.release.as_ref().map(|r| &r.notes),"progress":s.update.progress,"auto":s.update.auto,"error":s.update.error,"page":crate::update::PAGE},
+            "ai": {"found":s.ai.iter().map(|x| json!({"id":x.0,"name":x.1})).collect::<Vec<_>>(),"ok":s.ai_ok,"note":crate::anim::down(),"waiting":waiting},
             "linking": s.linking.as_ref().map(|l| json!({"app":l.0,"url":l.1})), "apps": {"google":s.apps.0,"meta":s.apps.1,"google_project":s.apps.2,"in_file":crate::secrets::in_file()},
             "openpost": {
                 "connected": s.token.is_some(), "login": s.conn.login, "url": s.conn.url, "code": s.conn.code, "message": s.conn.message, "local": s.conn.local,
@@ -1993,9 +2234,16 @@ impl Engine {
             if l.is_empty() { bail!("pilih klip di timeline dulu") } else { Ok(l) }
         };
         let item = || a["id"].as_u64().map(|x| x as u32).context("pilih klip di timeline dulu");
+        if crate::edit_cmd::NAMES.contains(&name) {
+            let s = self.settings();
+            return self.edit(|d| crate::edit_cmd::run(d, &s, name, a));
+        }
         match name {
-            "run.now" => self.run("manual", text(a, "automation"))?,
-            "run.stop" => self.stop()?,
+            "run.now" => {
+                crate::anim::retry();
+                self.run("manual", text(a, "automation"))?;
+            }
+            "run.stop" => self.stop(text(a, "automation"))?,
             "run.pause" => {
                 let p = a["paused"].as_bool().unwrap_or(true);
                 self.db().set_state("paused", if p { "1" } else { "0" })?;
@@ -2012,6 +2260,7 @@ impl Engine {
                 let s = self.settings();
                 self.prepare("Tidak bisa disambungkan", move |_| async move { crate::mcp_server::connect(&s, &app).await.map(Some) });
             }
+            "ai.test" => self.prepare("AI belum bisa dipakai", |e| async move { e.test_ai().await }),
             "tools.check" => {
                 self.spawn(|e| async move { e.check_tools().await });
             }
@@ -2024,6 +2273,10 @@ impl Engine {
             }
             "tools.locate" => self.locate_tool(text(a, "id").into(), local_path(text(a, "path"))),
             "tools.install" => self.install(text(a, "id").into())?,
+            "update.check" => {
+                self.spawn(|e| async move { e.update_check(true).await });
+            }
+            "update.apply" => self.update_apply(a["hidden"].as_bool() == Some(true))?,
             "accounts.connect" => return self.link(text(a, "platform")),
             "accounts.cancel" => self.unlink(),
             "accounts.disconnect" => self.disconnect(text(a, "id"))?,
@@ -2082,32 +2335,53 @@ impl Engine {
                     "" => t,
                     x => Some(media::parse_timestamp(x).context("tulis menitnya seperti 12:30")?),
                 };
+                crate::anim::retry();
                 self.begin("url", "Membuat klip dari video", move |e| async move {
                     pipeline::from_url(&e.ctx(), &id, at).await?;
                     Ok(Some("Klip dari video siap ditonton".into()))
                 })?;
             }
             "clip.delete" => {
-                let i = id(a)?;
+                let mut ids: Vec<i64> = match a["ids"].as_array() {
+                    Some(l) => l.iter().map(|x| x.as_i64().context("daftar klip tidak valid")).collect::<Result<_>>()?,
+                    None => vec![id(a)?],
+                };
+                ids.sort();
+                ids.dedup();
+                if ids.is_empty() {
+                    bail!("pilih klip yang mau dihapus");
+                }
                 let s = self.settings();
-                {
+                let open = {
                     let st = self.st();
-                    if let Some(j) = &st.job {
+                    if let Some(j) = st.jobs.first() {
                         bail!("tunggu sampai selesai: {}", j.label);
                     }
-                    if st.editor_clip == Some(i) {
-                        bail!("klip ini sedang terbuka di editor. Buka proyek lain atau buat proyek baru di editor dulu");
+                    st.editor_clip
+                };
+                let (mut n, mut freed, mut kept) = (0, 0, vec![]);
+                for i in &ids {
+                    let r = if open == Some(*i) { Err(anyhow::anyhow!("klip ini sedang terbuka di editor. Buka proyek lain atau buat proyek baru di editor dulu")) } else { crate::clean::delete(&self.db(), &s, *i) };
+                    match r {
+                        Ok(b) => {
+                            n += 1;
+                            freed += b;
+                        }
+                        Err(x) => kept.push(format!("{x:#}")),
                     }
                 }
-                let n = crate::clean::delete(&self.db(), &s, i)?;
-                self.notice("ok", format!("Klip dihapus, {} ruang kembali", crate::clean::size(n)));
+                if n == 0 {
+                    bail!("{}", kept[0]);
+                }
+                let left = if kept.is_empty() { String::new() } else { format!(". {} dilewati: {}", kept.len(), kept[0]) };
+                self.notice(if kept.is_empty() { "ok" } else { "info" }, format!("{} dihapus, {} ruang kembali{left}", if n == 1 { "Klip".into() } else { format!("{n} klip") }, crate::clean::size(freed)));
             }
             "clip.storage" => {
                 let (s, e) = (self.settings(), self.st().editor_clip);
                 return crate::clean::storage(&self.db(), &s, e);
             }
             "clip.clean" => {
-                if let Some(j) = &self.st().job {
+                if let Some(j) = self.st().jobs.first() {
                     bail!("tunggu sampai selesai: {}", j.label);
                 }
                 let (n, b) = self.prune()?;
@@ -2133,7 +2407,7 @@ impl Engine {
                 if !self.settings().ai_planner {
                     bail!("AI sedang dimatikan di Pengaturan");
                 }
-                if let Some(j) = &self.st().job {
+                if let Some(j) = self.st().jobs.first() {
                     bail!("tunggu sampai selesai: {}", j.label);
                 }
                 if self.st().reviewing.is_some() {
@@ -2150,7 +2424,7 @@ impl Engine {
             "clip.long" => {
                 let clips: Vec<i64> = a["clips"].as_array().into_iter().flatten().filter_map(|c| c.as_i64()).collect();
                 let title = text(a, "title").to_string();
-                if let Some(j) = &self.st().job {
+                if let Some(j) = self.st().jobs.first() {
                     bail!("tunggu sampai selesai: {}", j.label);
                 }
                 let id = crate::long::create(&self.db(), &clips, &title, false)?;
@@ -2162,7 +2436,7 @@ impl Engine {
             "clip.revise" => self.revise(id(a)?, text(a, "note").trim())?,
             "clip.revise_undo" => {
                 let clip = id(a)?;
-                if let Some(j) = &self.st().job {
+                if let Some(j) = self.st().jobs.first() {
                     bail!("tunggu sampai selesai: {}", j.label);
                 }
                 let doc = crate::revise::undo(&self.db(), clip)?;
@@ -2228,45 +2502,6 @@ impl Engine {
                 };
                 return self.open_editor(doc, Some(clip), title);
             }
-            "editor.split" => {
-                let (i, t) = (item()?, num("t"));
-                return self.edit(|d| d.split(i, t));
-            }
-            "editor.delete" => {
-                let l = ids()?;
-                let ripple = a["ripple"].as_bool();
-                return self.edit(|d| {
-                    // Bawaannya: video merapat, jenis lain dihapus di tempat.
-                    let ripple = ripple.unwrap_or_else(|| l.iter().any(|i| d.kind(*i) == Some(Kind::Video)));
-                    d.remove(&l, ripple)
-                });
-            }
-            "editor.trim" => {
-                let (i, t) = (item()?, num("t"));
-                return self.edit(|d| d.trim(i, a["left"].as_bool().unwrap_or(false), t));
-            }
-            "editor.move" => {
-                let (l, t) = (ids()?, num("t"));
-                let lead = a["id"].as_u64().map_or(l[0], |x| x as u32);
-                return self.edit(|d| d.move_many(&l, lead, t));
-            }
-            "editor.join" => {
-                let i = item()?;
-                return self.edit(|d| d.join(i));
-            }
-            "editor.slip" | "editor.slide" | "editor.roll" | "editor.split_edit" => {
-                let (i, x) = (item()?, num("d"));
-                return self.edit(|d| match name {
-                    "editor.slip" => d.slip(i, x),
-                    "editor.slide" => d.slide(i, x),
-                    "editor.roll" => d.roll(i, x),
-                    _ => d.split_edit(i, x),
-                });
-            }
-            "editor.group" => {
-                let (l, on) = (ids()?, a["on"].as_bool().unwrap_or(true));
-                return self.edit(|d| d.set_group(&l, on));
-            }
             "editor.copy" => {
                 let l = ids()?;
                 let mut s = self.st();
@@ -2286,49 +2521,6 @@ impl Engine {
             "editor.paste_attributes" => {
                 let (c, l) = (self.st().clipboard.clone(), ids()?);
                 return self.edit(|d| d.paste_attributes(&c, &l));
-            }
-            "editor.track" => {
-                let gain = a["gain_db"].as_f64();
-                let on = a["on"].as_bool().or(gain.map(|_| true)).context("isi on dengan true atau false")?;
-                let (t, k) = (text(a, "track").to_string(), text(a, "key").to_string());
-                return self.edit(|d| {
-                    let t = match t.as_str() {
-                        "video" => &mut d.tracks.video,
-                        "overlay" => &mut d.tracks.overlay,
-                        "audio" => &mut d.tracks.audio,
-                        "text" => &mut d.tracks.text,
-                        _ => bail!("track harus video, overlay, audio, atau text"),
-                    };
-                    if let Some(g) = gain {
-                        t.gain_db = g.clamp(-60.0, 20.0);
-                        return Ok(());
-                    }
-                    match k.as_str() {
-                        "lock" => t.lock = on,
-                        "hide" => t.hide = on,
-                        "mute" => t.mute = on,
-                        "solo" => t.solo = on,
-                        _ => bail!("key harus lock, hide, mute, atau solo"),
-                    }
-                    Ok(())
-                });
-            }
-            "editor.loudness" => {
-                let i = text(a, "id").to_string();
-                if !crate::sound::LOUDS.iter().any(|l| l.0 == i) {
-                    bail!("pilihan volume akhir tidak dikenal");
-                }
-                return self.edit(|d| {
-                    d.loudness = i;
-                    Ok(())
-                });
-            }
-            "editor.volume_key" => {
-                let (i, t) = (item()?, num("t"));
-                return self.edit(|d| {
-                    d.guard(i)?;
-                    d.volume_key(i, t, text(a, "action"), a["db"].as_f64())
-                });
             }
             "editor.guides" => {
                 let mut g: Vec<editor::Guide> = serde_json::from_value(a["guides"].clone()).context("guide tidak terbaca")?;
@@ -2367,35 +2559,6 @@ impl Engine {
                     Ok(None)
                 });
             }
-            "editor.detach" => {
-                let i = item()?;
-                return self.edit(|d| {
-                    d.guard(i)?;
-                    d.detach_audio(i)
-                });
-            }
-            "editor.set" => {
-                let i = item()?;
-                return self.edit(|d| {
-                    d.guard(i)?;
-                    d.set(i, &a["props"])
-                });
-            }
-            "editor.set_many" => {
-                let l = ids()?;
-                return self.edit(|d| d.set_many(&l, &a["props"]));
-            }
-            "editor.key" => {
-                let (i, t) = (item()?, num("t"));
-                return self.edit(|d| {
-                    d.guard(i)?;
-                    match text(a, "action") {
-                        "move" => d.key_shape(i, t, Some(a["to"].as_f64().context("isi to dengan waktu tujuan")?), None),
-                        "bend" => d.key_shape(i, t, None, Some(serde_json::from_value(a["bend"].clone()).context("isi bend dengan [x, y]")?)),
-                        x => d.key(i, t, x, text(a, "ease")),
-                    }
-                });
-            }
             "editor.mask" => {
                 let (i, s) = (item()?, self.settings());
                 let d = self.st().editor.doc.clone();
@@ -2405,46 +2568,6 @@ impl Engine {
                     _ => bail!("klip tidak ditemukan"),
                 };
                 return Ok(json!(crate::motion::preview_mask(&s, cut.as_ref(), &base, aspect)?));
-            }
-            "editor.text" => {
-                let t = num("t");
-                let look = match text(a, "template") { "" => None, i => Some(self.text_template(i)?) };
-                return self.edit(|d| {
-                    d.unlocked(Kind::Text)?;
-                    let i = d.push_text(TextItem::new("Teks baru", t, 3.0, 92.0, 0.5));
-                    if let Some(x) = &look {
-                        let mut p = x["props"].clone();
-                        p["text"] = x["text"].clone();
-                        d.set(i, &p)?;
-                    }
-                    Ok(i)
-                });
-            }
-            "editor.text_style" => {
-                let look = self.text_template(text(a, "template"))?;
-                let ids: Vec<u32> = serde_json::from_value(a["ids"].clone()).unwrap_or_default();
-                return self.edit(|d| {
-                    let ids = if ids.is_empty() { d.text.iter().filter(|t| t.style.caption).map(|t| t.id).collect() } else { ids };
-                    if ids.is_empty() {
-                        bail!("pilih dulu teksnya");
-                    }
-                    for i in ids {
-                        d.guard(i)?;
-                        let t = d.text.iter_mut().find(|t| t.id == i).context("pilih klip teks")?;
-                        // Mulai dari gaya bawaan, supaya sisa gaya lama tidak bercampur.
-                        let old = std::mem::take(&mut t.style);
-                        t.style = crate::editor::TextStyle { x: old.x, times: old.times, accent: old.accent, second: old.second, caption: old.caption, timer: old.timer, ..Default::default() };
-                        let mut p = look["props"].clone();
-                        if t.style.caption && let Some(m) = p.as_object_mut() {
-                            m.remove("size");
-                        }
-                        if let Some(m) = p["style"].as_object_mut() {
-                            m.remove("timer");
-                        }
-                        d.set(i, &p)?;
-                    }
-                    Ok(())
-                });
             }
             "editor.save_text_style" => {
                 let i = item()?;
@@ -2464,49 +2587,12 @@ impl Engine {
                 l.retain(|x| x["id"] != a["template"]);
                 self.save_settings(&json!({"text_styles":l}))?;
             }
-            "editor.cut_text" => {
-                let ids: Vec<u32> = serde_json::from_value(a["ids"].clone()).context("ids")?;
-                return self.edit(|d| d.cut_text(&ids));
-            }
-            "editor.cut_words" => {
-                let (i, w): (u32, Vec<usize>) = (item()?, serde_json::from_value(a["words"].clone()).context("words")?);
-                return self.edit(|d| d.cut_words(i, &w));
-            }
-            "editor.keywords" => {
-                let on = a["on"].as_bool().unwrap_or(true);
-                return self.edit(|d| {
-                    d.unlocked(Kind::Text)?;
-                    let mut n = 0;
-                    for t in d.text.iter_mut().filter(|t| t.style.caption) {
-                        t.style.accent = if on { crate::letters::keyword(&t.text).into_iter().collect() } else { vec![] };
-                        n += 1;
-                    }
-                    if n == 0 {
-                        bail!("belum ada subtitle");
-                    }
-                    Ok(())
-                });
-            }
             "editor.undo" | "editor.redo" => {
                 let mut s = self.st();
                 if name == "editor.undo" { s.editor.undo() } else { s.editor.redo() }
                 s.editor_rev += 1;
                 self.save_editor(&s)?;
                 return Ok(Self::editor_json(&s));
-            }
-            "editor.duplicate" => {
-                let i = item()?;
-                return self.edit(|d| {
-                    d.guard(i)?;
-                    d.duplicate(i)
-                });
-            }
-            "editor.all" => {
-                let i = item()?;
-                return self.edit(|d| {
-                    d.guard(i)?;
-                    d.apply_to_all(i, a["transition"].as_bool().unwrap_or(false))
-                });
             }
             "editor.canvas" => {
                 let c = (num("w") as u32, num("h") as u32);
@@ -2536,16 +2622,6 @@ impl Engine {
                 });
             }
             "editor.overlay" => self.overlay(a)?,
-            "editor.shape" => {
-                let (i, c) = (item()?, text(a, "color").to_string());
-                let s = self.settings();
-                return self.edit(|d| {
-                    d.set(i, &json!({"color":c}))?;
-                    let o = d.overlay.iter_mut().find(|o| o.id == i && !o.shape.is_empty()).context("pilih bentuk dulu")?;
-                    o.src = fx::shape_png(&s, &o.shape, &o.color)?.0.to_string_lossy().into_owned();
-                    Ok(())
-                });
-            }
             "editor.captions" => {
                 let t = media::load_transcript(&local_path(text(a, "path")))?;
                 if a["second"].as_bool() == Some(true) {
@@ -2556,19 +2632,6 @@ impl Engine {
                     let end = d.duration();
                     Self::captions(d, t.cues.iter().filter(|c| c.start < end).map(|c| (c.start, c.end.min(end), c.text.clone())).collect());
                     Ok(())
-                });
-            }
-            "editor.caption_style" => {
-                return self.edit(|d| {
-                    let ids: Vec<u32> = d.text.iter().filter(|t| t.style.caption).map(|t| t.id).collect();
-                    if ids.is_empty() {
-                        bail!("belum ada subtitle");
-                    }
-                    let mut p = a["props"].clone();
-                    if let Some(m) = p.as_object_mut() {
-                        m.remove("text");
-                    }
-                    ids.into_iter().try_for_each(|i| d.set(i, &p))
                 });
             }
             "editor.export_srt" => {
@@ -2601,17 +2664,6 @@ impl Engine {
                 // Letak di dalam mask dihitung terhadap bentuk gambar yang diwarnai.
                 let aspect = a["aspect"].as_f64().filter(|x| (0.05..=20.0).contains(x)).unwrap_or(d.w as f64 / d.h as f64);
                 return Ok(json!({"lut":g.strip(&s)?,"mask":g.mask(&s, aspect)?,"areas":g.areas().len()}));
-            }
-            "editor.adjust" => {
-                let t = editor::snap(num("t"));
-                return self.edit(|d| {
-                    d.unlocked(Kind::Overlay)?;
-                    let dur = a["dur"].as_f64().unwrap_or((d.duration() - t).clamp(1.0, 10.0)).clamp(0.2, 36000.0);
-                    let id = d.id();
-                    let aspect = d.w as f64 / d.h as f64;
-                    d.overlay.push(Overlay { id, adjust: true, start: t, dur: editor::snap(dur), w: 1.0, aspect, ..Default::default() });
-                    Ok(())
-                });
             }
             "editor.scopes" => {
                 let s = self.settings();
@@ -2695,7 +2747,7 @@ impl Engine {
 
     pub fn busy(&self) -> bool {
         let s = self.st();
-        if s.job.is_some() || s.preparing > 0 || !s.installing.is_empty() {
+        if !s.jobs.is_empty() || s.preparing > 0 || !s.installing.is_empty() {
             return true;
         }
         drop(s);
@@ -2705,7 +2757,7 @@ impl Engine {
     }
 
     pub fn wait_idle(&self) {
-        while self.st().job.is_some() {
+        while !self.st().jobs.is_empty() {
             std::thread::sleep(Duration::from_millis(200));
         }
     }

@@ -10,7 +10,7 @@ Laman {
     lebar: 1100
     readonly property var langkah: [
         {id: "mulai", n: "Mulai", d: "Dijalankan jadwal atau tombol", i: "main"},
-        {id: "pindai", n: "Periksa channel", d: "Membaca live yang sudah selesai di tiap channel", i: "segar"},
+        {id: "pindai", n: "Periksa channel", d: "Membaca live yang sudah selesai di tiap channel dan topik", i: "segar"},
         {id: "pilih", n: "Urutkan live", d: "Membuang yang sudah dipakai atau tidak diizinkan", i: "daftar"},
         {id: "momen", n: "Cari momen", d: "Membaca transkrip dan memilih satu kejadian utuh", i: "lampu"},
         {id: "unduh", n: "Ambil video", d: "Hanya bagian momennya", i: "unduh"},
@@ -24,10 +24,15 @@ Laman {
     property string pilihan: ""            // putaran lama yang dibuka; kosong = yang terbaru
     property var lama: []
     property var riwayat: []
-    readonly property bool terkini: !pilihan || pilihan === Store.flow.cycle
-    readonly property var baris: terkini ? Store.flow.rows : lama
+    // Putaran yang sedang berjalan; bisa lebih dari satu sekaligus.
+    readonly property var serentak: Store.jobs.filter(j => !!j.cycle)
+    readonly property string tampil: pilihan || Store.flow.cycle
+    readonly property var dilihat: serentak.find(j => j.cycle === tampil) || null
+    readonly property bool terkini: !!dilihat || tampil === Store.flow.cycle
+    readonly property var baris: dilihat ? dilihat.rows : terkini ? Store.flow.rows : lama
+    function namaAuto(id) { const a = (Store.settings.automations || []).find(x => x.id === id); return a ? a.name : "Automation" }
     readonly property bool jalan: terkini && !!Store.job && ["run", "recover", "manual", "url"].includes(Store.job.kind)
-    readonly property string kini: { if (!jalan || !baris.length) return ""; const b = baris[baris.length - 1]; return ["selesai", "riset"].includes(b.step) ? "" : b.step }
+    readonly property string kini: { if (!jalan || !baris.length) return ""; const b = baris[baris.length - 1]; return ["selesai", "riset", "tunggu"].includes(b.step) ? "" : b.step }
     property double sekarang: Date.now()
     Timer { interval: 1000; repeat: true; running: root.visible; triggeredOnStart: true; onTriggered: root.sekarang = Date.now() }
     function muat() { riwayat = Store.coba("flow.list") || [] }
@@ -38,6 +43,8 @@ Laman {
     readonly property var kerja: Store.job
     onSiklusChanged: { muat(); if (visible) pilihan = "" }
     onKerjaChanged: muat()
+    // Putaran yang sedang dilihat baru saja selesai: catatannya diambil sekali lagi dari riwayat.
+    onDilihatChanged: if (!dilihat && !terkini) lama = Store.coba("flow.get", {cycle: pilihan}) || []
     function catatanDari(id) { return baris.filter(b => b.step === id) }
     function keadaan(id) {
         const l = catatanDari(id)
@@ -79,14 +86,17 @@ Laman {
     aksi: [
         Btn { text: Store.settings.schedule_enabled ? Store.paused ? "Lanjutkan" : "Jeda" : "Nyalakan pengulangan"; ikon: Store.settings.schedule_enabled && !Store.paused ? "jeda" : "putar"
             onClicked: { if (!Store.settings.schedule_enabled) Store.simpan({schedule_enabled: true}); else Store.call("run.pause", {paused: !Store.paused}) } },
-        Btn { text: "Hentikan"; danger: true; visible: !!Store.job && ["run", "url"].includes(Store.job.kind); onClicked: Store.call("run.stop") },
-        Btn { text: "Jalankan sekarang"; primary: true; ikon: "main"; enabled: !Store.job; onClicked: Store.call("run.now") }
+        Btn { text: "Hentikan"; danger: true; visible: !!Store.job && ["run", "url"].includes(Store.job.kind); onClicked: Store.call("run.stop", {automation: root.serentak.length > 1 && root.dilihat ? root.dilihat.automation : ""}) },
+        Btn { text: "Jalankan sekarang"; primary: true; ikon: "main"; enabled: { Store.jobs; return Store.bisaJalan("") } onClicked: Store.call("run.now") }
     ]
 
     // Peta langkah: terlihat sekaligus, berputar kembali ke awal.
     Kartu {
         id: peta
         judul: root.terkini ? root.jalan ? "Sedang berjalan" : root.baris.length ? "Putaran terakhir" : "Belum pernah berjalan" : ({r: "Putaran ", s: "Riset "}[root.pilihan[0]] || "Klip manual ") + root.pilihan.slice(1)
+        aksi: GrupAlir { visible: root.serentak.length > 1
+            Repeater { model: root.serentak.length
+                delegate: Btn { required property int index; readonly property var j: root.serentak[index] || ({cycle: "", automation: ""}); text: root.namaAuto(j.automation); on: j.cycle === root.tampil; ikon: "putar"; onClicked: root.baca(j.cycle) } } }
         info: root.berikut + (Store.settings.schedule_enabled ? ". Berulang tiap " + Store.settings.schedule_minutes + " menit." : "")
         Rectangle {
             Layout.fillWidth: true; radius: 16; color: Theme.bg
@@ -194,7 +204,7 @@ Laman {
                 delegate: AbstractButton {
                     id: rw
                     required property var modelData
-                    readonly property bool dipilih: root.terkini ? modelData.cycle === Store.flow.cycle : modelData.cycle === root.pilihan
+                    readonly property bool dipilih: modelData.cycle === root.tampil
                     Layout.fillWidth: true; padding: 9
                     Accessible.name: judulnya.text
                     onClicked: root.baca(modelData.cycle)

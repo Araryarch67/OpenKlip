@@ -32,8 +32,8 @@ ColumnLayout {
                 id: rl
                 anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 12; rightMargin: 12 }
                 spacing: 12
-                Rectangle {
-                    Layout.preferredWidth: 26; Layout.preferredHeight: 26; radius: 13
+                Bunga {
+                    Layout.preferredWidth: 28; Layout.preferredHeight: 28
                     color: br.beres ? Theme.ok : br.kini ? Theme.accent : Theme.raised
                     Ikon { visible: br.beres; anchors.centerIn: parent; name: "cek"; size: 15; color: Theme.diOk }
                     Text { visible: !br.beres; anchors.centerIn: parent; text: br.index + 1; font.pixelSize: 13; font.weight: Font.Bold; color: br.kini ? Theme.diAccent : Theme.dim }

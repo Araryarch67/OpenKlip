@@ -341,8 +341,11 @@ async fn each_automation_has_its_own_channels_and_accounts() {
         {"id":"kosong","name":"Kosong","enabled":true},
         {"id":"b","name":"Dua","channels":[ids[1]],"accounts":["yt:B","ig:9"],"enabled":true}])).unwrap();
     s.validate().unwrap();
-    let next = |l: &str| s.next_automation(l).unwrap().id.clone();
+    let next = |l: &str| s.next_automation(l, &[]).unwrap().id.clone();
     assert_eq!([next(""), next("a"), next("b"), next("mati"), next("hilang")], ["a", "b", "a", "b", "a"]);
+    // Yang sedang berjalan dilewati, dan tidak pernah dijalankan dua kali.
+    assert_eq!(s.next_automation("a", &["b".into()]).unwrap().id, "a");
+    assert!(s.next_automation("", &["a".into(), "b".into()]).is_none());
     let b = s.for_automation("b");
     assert_eq!(b.channels.iter().filter(|c| c.enabled).map(|c| &c.id).collect::<Vec<_>>(), [&ids[1]]);
     assert_eq!(b.targets()["youtube"], ["yt:B"]);

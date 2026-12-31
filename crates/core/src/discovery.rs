@@ -58,6 +58,14 @@ impl Discovery {
                 .take(limit as usize)
                 .map(|e| SourceEntry { verified: false, ..e.entry.clone() })
                 .collect()),
+            Discovery::YtDlp { program } if ch.is_topic() => {
+                // Tanpa bahasa: tanda "Streamed" hanya dikenali yt-dlp dalam bahasa Inggris.
+                let mut c = proc::cmd(program);
+                c.args(["--flat-playlist", "-J", "--no-warnings", "--extractor-args", "youtubetab:approximate_date", "--"]).arg(format!("ytsearch{limit}:{} live", ch.name.trim()));
+                let out = proc::run(c, Duration::from_secs(180), "yt-dlp cari topik").await?;
+                let v: Value = serde_json::from_slice(&out.stdout).context("JSON yt-dlp")?;
+                Ok(parse_topic(&v, ch))
+            }
             Discovery::YtDlp { program } => {
                 let mut c = proc::cmd(program);
                 c.args(["--flat-playlist", "-J", "--no-warnings", "--playlist-end"])
@@ -127,6 +135,23 @@ fn offset(t: &str) -> Option<f64> {
         sum += std::mem::take(&mut n).parse::<f64>().ok()? * match c { 'h' => 3600.0, 'm' => 60.0, 's' => 1.0, _ => return None };
     }
     Some(sum + if n.is_empty() { 0.0 } else { n.parse().ok()? })
+}
+
+/// Hasil pencarian topik: hanya live yang sudah selesai dan judulnya memang menyebut topiknya, terbaru dulu.
+fn parse_topic(v: &Value, ch: &ChannelConfig) -> Vec<SourceEntry> {
+    let words = |t: &str| crate::db::normalize_title(t).split(' ').filter(|w| w.chars().count() > 1).map(String::from).collect::<Vec<_>>();
+    let topic = words(&ch.name);
+    let date: HashMap<&str, i64> = v["entries"].as_array().into_iter().flatten().filter_map(|e| Some((e["id"].as_str()?, e["timestamp"].as_i64()?))).collect();
+    let mut out = parse_flat_playlist(v, &ch.id);
+    out.retain(|e| {
+        let t = words(&e.title);
+        e.live_status.as_deref() == Some("was_live") && topic.iter().filter(|w| t.contains(w)).count() * 2 >= topic.len().max(1)
+    });
+    out.sort_by_key(|e| std::cmp::Reverse(date.get(e.id.as_str()).copied().unwrap_or(0)));
+    for (i, e) in out.iter_mut().enumerate() {
+        e.list_index = i as i64;
+    }
+    out
 }
 
 pub fn parse_flat_playlist(v: &Value, channel_id: &str) -> Vec<SourceEntry> {
@@ -219,6 +244,20 @@ mod tests {
     }
 
     #[test]
+    fn topics_keep_only_finished_lives_about_them() {
+        let ch = ChannelConfig { id: "topik:timnas-indonesia".into(), name: "Timnas Indonesia".into(), ..crate::config::default_channels()[0].clone() };
+        let v = json!({"entries":[
+            {"id":"a","title":"LIVE Timnas Indonesia vs Jepang","live_status":"was_live","timestamp":100},
+            {"id":"b","title":"Cuplikan Timnas Indonesia","timestamp":300},
+            {"id":"c","title":"Kumpul bareng warga","live_status":"was_live","timestamp":400},
+            {"id":"d","title":"🔴 TIMNAS menang!","live_status":"was_live","timestamp":200},
+            {"id":"e","title":"Timnas Indonesia sekarang","live_status":"is_live","timestamp":500}
+        ]});
+        let l = parse_topic(&v, &ch);
+        assert_eq!(l.iter().map(|e| (e.id.as_str(), e.list_index)).collect::<Vec<_>>(), [("d", 0), ("a", 1)]);
+    }
+
+    #[test]
     fn parses_ytdlp_json() {
         let flat = json!({"entries":[
             {"id":"A","title":"Live A","view_count":1000,"live_status":"was_live"},
@@ -234,5 +273,18 @@ mod tests {
         assert_eq!(v.ended_at.unwrap().timestamp(), 1_700_003_600);
         assert_eq!(v.has_transcript, Some(true));
         assert_eq!(v.likes, Some(50));
+    }
+
+    /// Pencarian topik sungguhan: `OPENKLIP_UJI_YTDLP=… cargo test topic_search -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "butuh internet dan yt-dlp"]
+    async fn topic_search_finds_finished_lives() {
+        let ch = ChannelConfig { id: "topik:prabowo".into(), name: "Prabowo".into(), ..crate::config::default_channels()[0].clone() };
+        let d = Discovery::YtDlp { program: std::env::var("OPENKLIP_UJI_YTDLP").unwrap_or_else(|_| "yt-dlp".into()) };
+        let l = d.list_lives(&ch, 60).await.unwrap();
+        println!("{} live", l.len());
+        let v = d.verify(&l[0]).await.unwrap();
+        println!("{} | selesai {:?} | subtitle {:?} | {:?}", v.title, v.ended_at, v.has_transcript, v.live_status);
+        assert!(l.len() > 5 && v.is_finished_live() && v.channel_id == ch.id);
     }
 }

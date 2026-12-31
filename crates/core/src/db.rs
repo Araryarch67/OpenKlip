@@ -546,13 +546,17 @@ impl Db {
     }
 
     /// Putaran yang belum selesai saat aplikasi berhenti.
+    pub fn run_automation(&self, run: i64) -> Result<String> {
+        Ok(self.conn.query_row("SELECT automation FROM runs WHERE id=?1", [run], |r| r.get(0))?)
+    }
+
     pub fn clip_automation(&self, clip: i64) -> Result<String> {
         Ok(self.conn.query_row("SELECT automation FROM clips WHERE id=?1", [clip], |r| r.get(0))?)
     }
 
     pub fn unfinished_runs(&self) -> Result<Vec<(i64, String)>> {
         let mut st = self.conn.prepare(
-            "SELECT id, status FROM runs WHERE status NOT IN ('clip_ready','queued','exhausted','failed','interrupted')",
+            "SELECT id, status FROM runs WHERE status NOT IN ('clip_ready','queued','exhausted','failed','interrupted','waiting_ai')",
         )?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)

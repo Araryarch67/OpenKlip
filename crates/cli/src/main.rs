@@ -97,7 +97,7 @@ fn compare(path: PathBuf) -> Result<()> {
         db.mark_channel_turn(c)?;
         db.conn.execute("UPDATE channels SET last_turn_at=?2 WHERE id=?1", (c, t))?;
     }
-    let ctx = pipeline::Ctx { db: Arc::new(Mutex::new(db)), settings, discovery };
+    let ctx = pipeline::Ctx { db: Arc::new(Mutex::new(db)), settings, discovery, shared: Default::default() };
     let (recent, archive, _) = pipeline::candidates(&ctx)?;
     let got: Vec<String> = recent.iter().chain(&archive).map(|c| c.entry.id.clone()).collect();
     for (i, id) in got.iter().take(expected.len().max(20)).enumerate() {

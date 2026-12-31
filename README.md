@@ -39,7 +39,7 @@ sudo apt install ffmpeg
 
 ## Mulai
 
-1. **Ikuti panduannya.** Saat pertama dibuka, OpenKlip menuntun satu per satu: pasang alat, pilih channel, sambungkan akun.
+1. **Ikuti panduannya.** Saat pertama dibuka, OpenKlip menuntun satu per satu: pasang alat, sambungkan AI (atau pilih tanpa AI), pilih channel, sambungkan akun.
 2. **Buat klip.** Pilih **Aku punya videonya** untuk satu alamat YouTube, atau **Carikan untukku** untuk mencari dari channel pilihanmu.
 3. **Lihat hasilnya di halaman Klip.** Revisi atau edit kalau perlu, lalu tekan **Posting**.
 
@@ -51,7 +51,10 @@ sudo apt install ffmpeg
 <img src="docs/gambar/automation.png" alt="Halaman Automation yang menampilkan tiap langkah dari memeriksa channel sampai posting">
 
 **Klip otomatis**
-- Memeriksa live terbaru, memilih satu momen yang utuh, lalu menyunting awal, kejadian, dan reaksinya.
+- Memeriksa live terbaru dari channel atau topik pilihanmu, lalu memilih satu momen yang utuh.
+- **AI-mu yang jadi editornya.** OpenKlip menyiapkan draf dari template, lalu AI melihat gambar dan transkripnya, memoles potongan, zoom, dan efek lewat alat edit OpenKlip, dan menulis hook, judul, serta caption.
+- Skor SEO diperiksa sebelum render. Kalimat umum dan judul yang mirip klip sebelumnya ditolak dan ditulis ulang.
+- Beberapa automation bisa berjalan bersamaan tanpa memakai live yang sama.
 - Wajah di atas, gameplay di bawah, subtitle kinetik, efek suara, dan animasi penutup.
 - Tiap langkahnya terlihat, termasuk alasan sebuah live ditolak.
 - Menggabungkan beberapa klip jadi video panjang landscape.
@@ -73,6 +76,7 @@ sudo apt install ffmpeg
 - Memilih jam posting dari views klipmu sendiri, dan menunjukkan progres menuju monetisasi YouTube.
 
 **Lainnya**
+- Menghapus banyak klip sekaligus, dan pembaruan aplikasi otomatis.
 - Editor foto, pembuat animasi dari ide, remote dari HP, dan kendali lewat MCP.
 
 ## Menyambungkan akun
@@ -80,7 +84,7 @@ sudo apt install ffmpeg
 OpenKlip mengunggah tanpa server perantara, jadi kamu mendaftarkan aplikasimu sendiri, cukup sekali. Buka **Pengaturan › Posting › Pandu aku** dan ikuti langkahnya.
 
 - **YouTube:** OpenKlip membuka halaman Google yang tepat dan menemukan sendiri berkas yang kamu unduh.
-- **Facebook dan Instagram:** butuh aplikasi di Meta for Developers, Halaman Facebook, dan akun Instagram profesional. Selama aplikasinya masih mode Development, postingannya hanya terlihat oleh orang yang punya peran di sana.
+- **Facebook dan Instagram:** disambungkan terpisah, masing-masing dengan tombolnya sendiri. Keduanya butuh aplikasi di Meta for Developers, Halaman Facebook, dan untuk Instagram akun profesional. Selama aplikasinya masih mode Development, postingannya hanya terlihat oleh orang yang punya peran di sana.
 
 Video tegak atau kotak sampai 3 menit masuk ke Shorts. Reels di Facebook paling lama 90 detik. Pengguna [OpenPost](https://github.com/getopenpost/openpost) juga bisa menyambungkannya.
 
@@ -91,16 +95,19 @@ Nyalakan di **Pengaturan › Alat › Remote dari HP**, lalu scan kode QR-nya di
 > [!WARNING]
 > Sambungannya HTTP tanpa enkripsi. Pakai di WiFi rumah, jangan di WiFi umum. Dari luar rumah, pakai [Tailscale](https://tailscale.com).
 
-## Claude, Codex, dan Antigravity (MCP)
+## ChatGPT, Claude, dan Antigravity
 
-Buka **Pengaturan › Alat**, lalu tekan **Sambungkan** di sebelah nama agent-nya. Untuk agent lain, tekan **Salin prompt**. Setelah itu cukup minta, misalnya "buatkan satu klip dengan OpenKlip".
+OpenKlip menemukan sendiri ChatGPT atau Codex, Claude Code, dan Antigravity yang terpasang, lalu memakainya untuk mengedit klip. Kalau kuotanya habis, OpenKlip pindah ke AI lain yang terpasang. Kalau tidak ada, klipnya menunggu dan dilanjutkan sendiri setelah kuotanya terisi.
+
+Mau menyuruh OpenKlip dari percakapan AI? Buka **Pengaturan › AI**, lalu tekan **Sambungkan** di sebelah nama aplikasinya. Untuk agent lain, tekan **Salin prompt**. Setelah itu cukup minta, misalnya "buatkan satu klip dengan OpenKlip".
 
 Memposting, mengirim pesan, menghapus, dan mengubah akun memakai alat terpisah yang ditandai butuh izinmu.
 
 ## Privasi dan keamanan
 
 - Video disunting di komputermu. Isinya keluar hanya saat kamu memposting.
-- Kalau fitur AI dipakai, transkrip dan judul dikirim ke agent AI milikmu, seperti Claude atau Codex, dan memakai kuotamu.
+- Kalau fitur AI dipakai, transkrip, judul, dan beberapa cuplikan gambar klip dikirim ke AI milikmu, seperti Claude atau ChatGPT, dan memakai kuotamu.
+- Saat dibuka dan tiap 6 jam, OpenKlip memeriksa versi baru di GitHub. Bisa dimatikan di Pengaturan.
 - Kredensial disimpan di Windows Credential Manager atau Secret Service di Linux.
 - Di Linux tanpa Secret Service, kredensial ada di `rahasia.json` yang hanya bisa dibaca akunmu tapi **tidak dienkripsi**. Pasang GNOME Keyring atau KWallet untuk memindahkannya otomatis.
 
@@ -117,7 +124,7 @@ Hanya video yang memang boleh kamu pakai: milikmu sendiri, atau yang pemiliknya 
 <details>
 <summary><b>Apakah harus punya langganan AI?</b></summary>
 
-Tidak. Tanpa AI, momen dipilih dengan perhitungan bawaan. AI membuat pilihan momen, judul, dan potongannya lebih baik, dan diperlukan untuk revisi lewat agent serta naskah animasi.
+Tidak. Tanpa AI, momen dipilih dengan perhitungan bawaan dan teksnya diambil dari ucapan di klip. Dengan AI hasilnya jauh lebih rapi, karena AI yang mengedit dan menulis semua teksnya. AI juga diperlukan untuk revisi lewat agent serta naskah animasi.
 </details>
 
 <details>
@@ -170,6 +177,7 @@ OpenKlip masih versi awal. Upload YouTube sudah dicoba ke akun asli, sedangkan F
 Komponen pihak ketiga:
 
 - Font [Inter](crates/core/assets/OFL-Inter.txt), [Space Grotesk](crates/core/assets/OFL-SpaceGrotesk.txt), dan [Bangers](crates/core/assets/OFL-Bangers.txt): OFL
+- Model wajah [YuNet](crates/core/assets/wajah/LICENSE): MIT
 - [Material Symbols](crates/core/assets/LICENSE-MaterialSymbols.txt): Apache 2.0
 - Qt dan pustaka FFmpeg-nya di paket siap pakai: LGPL
 - [claude-animation-skills](https://github.com/artemnovitckii/claude-animation-skills), diunduh saat kamu memasangnya: MIT

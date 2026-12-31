@@ -39,6 +39,15 @@ pub struct ChannelConfig {
     pub facecam: String,
 }
 
+/// Awalan ID untuk sumber berupa topik (misalnya "Prabowo"), bukan satu channel.
+pub const TOPIC: &str = "topik:";
+
+impl ChannelConfig {
+    pub fn is_topic(&self) -> bool {
+        self.id.starts_with(TOPIC)
+    }
+}
+
 /// Satu automation: ambil dari channel ini, kirim ke akun ini. Putaran berjalan bergantian antar-automation.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -152,6 +161,8 @@ pub struct Settings {
     pub advice_path: PathBuf,
     /// Menutup jendela hanya menyembunyikannya ke area ikon sistem.
     pub tray: bool,
+    /// Unduh dan pasang versi baru sendiri.
+    pub auto_update: bool,
     /// Remote dari HP lewat jaringan rumah.
     pub phone: bool,
     pub tray_told: bool,
@@ -161,6 +172,8 @@ pub struct Settings {
     pub text_styles: Vec<serde_json::Value>,
     /// Panduan awal sudah selesai.
     pub setup_done: bool,
+    /// Automation yang boleh berjalan bersamaan.
+    pub parallel_runs: u32,
     /// Batas video per akun; 0 = tanpa batas.
     pub posts_per_hour: u32,
     pub posts_per_day: u32,
@@ -235,10 +248,12 @@ impl Default for Settings {
             tray: true,
             phone: false,
             tray_told: false,
+            auto_update: true,
             news: true,
             text_styles: vec![],
             setup_done: false,
             accent: String::new(),
+            parallel_runs: 2,
             posts_per_hour: 2,
             posts_per_day: 10,
             best_hours: true,
@@ -281,6 +296,7 @@ impl Settings {
     pub fn validate(&self) -> anyhow::Result<()> {
         use anyhow::ensure;
         ensure!((5..=1440).contains(&self.schedule_minutes), "jadwal harus 5–1440 menit");
+        ensure!((1..=4).contains(&self.parallel_runs), "automation bersamaan harus 1–4");
         ensure!(["semua", "giliran"].contains(&self.account_mode.as_str()), "pembagian akun harus semua atau giliran");
         ensure!((1..=50).contains(&self.max_attempts_per_run), "percobaan per putaran harus 1–50");
         ensure!((1..=100).contains(&self.entries_per_channel), "entri per channel harus 1–100");
@@ -302,7 +318,8 @@ impl Settings {
         let mut ids = std::collections::HashSet::new();
         for c in &self.channels {
             ensure!(!c.id.is_empty() && ids.insert(&c.id), "ID channel harus unik");
-            ensure!(c.url.starts_with("https://www.youtube.com/"), "alamat channel {} harus https://www.youtube.com/…", c.name);
+            ensure!(!c.name.trim().is_empty(), "nama channel atau topik masih kosong");
+            ensure!(c.is_topic() || c.url.starts_with("https://www.youtube.com/"), "alamat channel {} harus https://www.youtube.com/…", c.name);
         }
         Ok(())
     }
@@ -340,9 +357,9 @@ impl Settings {
         s
     }
 
-    /// Automation berikutnya setelah `last`. `None` bila tidak ada yang siap jalan.
-    pub fn next_automation(&self, last: &str) -> Option<&Automation> {
-        let l: Vec<&Automation> = self.automations.iter().filter(|a| a.enabled && a.channels.iter().any(|c| self.channel(c).is_some())).collect();
+    /// Automation berikutnya setelah `last` yang belum berjalan. `None` bila tidak ada yang siap.
+    pub fn next_automation(&self, last: &str, running: &[String]) -> Option<&Automation> {
+        let l: Vec<&Automation> = self.automations.iter().filter(|a| a.enabled && !running.contains(&a.id) && a.channels.iter().any(|c| self.channel(c).is_some())).collect();
         // Urutannya mengikuti daftar, walau yang terakhir jalan sudah dimatikan.
         let from = self.automations.iter().position(|a| a.id == last).map_or(0, |i| i + 1);
         l.iter().find(|a| self.automations.iter().position(|x| x.id == a.id) >= Some(from)).or(l.first()).copied()

@@ -29,7 +29,9 @@ const META_APP: &str = "aplikasi-meta";
 /// Meta mencocokkan alamat kembali, jadi portnya tetap.
 const META_PORT: u16 = 8737;
 const GOOGLE_SCOPES: &str = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly";
-const META_SCOPES: &str = "pages_show_list,pages_read_engagement,pages_manage_posts,instagram_basic,instagram_content_publish,business_management";
+const FB_SCOPES: &str = "pages_show_list,pages_read_engagement,pages_manage_posts,business_management";
+/// Unggah video dari komputer ke Instagram hanya dibuka Meta untuk login Facebook, bukan login Instagram.
+const IG_SCOPES: &str = "pages_show_list,pages_read_engagement,instagram_basic,instagram_content_publish,business_management";
 /// Post teks dan foto Facebook tidak punya penanda sesi, jadi hanya boleh dikirim sekali.
 const ONCE: &str = "sekali";
 const RECONNECT: &str = "Sambungkan ulang akun ini di Pengaturan, bagian Posting";
@@ -171,7 +173,7 @@ impl Drop for Sending<'_> {
 /// Proses masuk yang menunggu persetujuan pengguna di browser.
 pub struct Login {
     pub url: String,
-    google: bool,
+    platform: &'static str,
     state: String,
     verifier: String,
     redirect: String,
@@ -293,7 +295,8 @@ impl Hub {
     // ---------- masuk ----------
 
     /// Siapkan alamat masuk. Peramban kembali ke komputer ini, bukan ke server lain.
-    pub async fn begin(&self, google: bool) -> Result<Login> {
+    pub async fn begin(&self, platform: &'static str) -> Result<Login> {
+        let google = platform == "youtube";
         let app = self.app(google).await?.context(if google {
             "pilih dulu berkas klien Google di Pengaturan, bagian Posting"
         } else {
@@ -315,18 +318,19 @@ impl Hub {
             redirect = format!("http://localhost:{port}/");
             url = format!(
                 "{}/{GRAPH}/dialog/oauth?client_id={}&redirect_uri={}&response_type=code&scope={}&state={state}",
-                self.hosts.dialog, enc(&app.id), enc(&redirect), enc(META_SCOPES)
+                self.hosts.dialog, enc(&app.id), enc(&redirect), enc(if platform == "instagram" { IG_SCOPES } else { FB_SCOPES })
             );
         }
-        Ok(Login { url, google, state, verifier, redirect, listener })
+        Ok(Login { url, platform, state, verifier, redirect, listener })
     }
 
     /// Tunggu persetujuan, tukar kodenya, lalu ambil akun yang bisa dipakai.
     pub async fn finish(&self, l: Login) -> Result<Vec<NewAccount>> {
         let listener = tokio::net::TcpListener::from_std(l.listener)?;
         let code = tokio::time::timeout(Span::from_secs(600), wait_code(listener, &l.state)).await.context("waktu masuk habis, coba lagi")??;
-        let app = self.app(l.google).await?.context("aplikasi belum diatur")?;
-        let r = if l.google { self.google_accounts(&app, &code, &l.verifier, &l.redirect).await } else { self.meta_accounts(&app, &code, &l.redirect).await };
+        let google = l.platform == "youtube";
+        let app = self.app(google).await?.context("aplikasi belum diatur")?;
+        let r = if google { self.google_accounts(&app, &code, &l.verifier, &l.redirect).await } else { self.meta_accounts(&app, &code, &l.redirect, l.platform).await };
         let list = r?;
         for a in &list {
             self.keep(&format!("akun-{}", a.id), &a.token).await?;
@@ -355,7 +359,7 @@ impl Hub {
         Ok(list)
     }
 
-    async fn meta_accounts(&self, app: &App, code: &str, redirect: &str) -> Result<Vec<NewAccount>> {
+    async fn meta_accounts(&self, app: &App, code: &str, redirect: &str, platform: &str) -> Result<Vec<NewAccount>> {
         let get = |q: String| async move {
             meta(self.http.get(format!("{}/{GRAPH}/{q}", self.hosts.graph)).timeout(Span::from_secs(30)).send().await.map_err(Fail::from)?).await
         };
@@ -366,13 +370,19 @@ impl Hub {
         let mut out = vec![];
         for p in pages["data"].as_array().into_iter().flatten() {
             let Some(token) = p["access_token"].as_str() else { continue };
-            out.push(NewAccount { id: format!("fb:{}", text(&p["id"])), platform: "facebook", name: text(&p["name"]), followers: count(&p["followers_count"]), token: token.into() });
+            if platform == "facebook" {
+                out.push(NewAccount { id: format!("fb:{}", text(&p["id"])), platform: "facebook", name: text(&p["name"]), followers: count(&p["followers_count"]), token: token.into() });
+                continue;
+            }
             let ig = &p["instagram_business_account"];
             if let Some(id) = ig["id"].as_str() {
                 out.push(NewAccount { id: format!("ig:{id}"), platform: "instagram", name: text(&ig["username"]), followers: count(&ig["followers_count"]), token: token.into() });
             }
         }
         if out.is_empty() {
+            if platform == "instagram" {
+                bail!("tidak ada akun Instagram yang diizinkan. Akunnya harus akun profesional (kreator atau bisnis) yang terhubung ke Halaman Facebook, dan dicentang saat menyambungkan.");
+            }
             bail!("tidak ada Halaman Facebook yang diizinkan. Akun pribadi tidak bisa diposting lewat API, jadi buat Halaman dulu dan centang saat menyambungkan.");
         }
         Ok(out)
@@ -575,7 +585,6 @@ struct Item {
     tags: Vec<String>,
     files: Vec<PathBuf>,
     privacy: String,
-    duration: Option<f64>,
     long: bool,
     /// Ditulis sendiri oleh pengguna: teksnya dipakai apa adanya.
     own: bool,
@@ -616,7 +625,6 @@ fn item(c: &ClipRow, s: &Settings) -> Item {
         },
         files,
         privacy: plan["privacy"].as_str().filter(|p| !p.is_empty()).unwrap_or(&s.youtube_privacy).into(),
-        duration: c.duration_s,
         long: plan["kind"].as_str() == Some("video"),
         own: post,
         kids: plan["kids"].as_bool().unwrap_or(false),
@@ -704,7 +712,7 @@ impl Poster<'_> {
             // Salinan rapi dibuang setelah semua tujuan terbit.
             let db = self.db.lock().unwrap();
             if db.publications_for_clip(p.clip_id)?.iter().all(|x| x.status == S::Published.code()) {
-                std::fs::remove_file(crate::upload::tidy_path(self.settings, p.clip_id)).ok();
+                crate::upload::forget_tidy(self.settings, p.clip_id);
             }
             return Ok(());
         };
@@ -919,8 +927,10 @@ impl Poster<'_> {
         let Some(file) = it.files.first().filter(|f| is_video(f)) else {
             return self.facebook_once(p, it, page).await;
         };
-        if it.duration.is_some_and(|d| d > 90.5) {
-            return Err(Fail::Reject("Facebook Reels paling panjang 90 detik. Pendekkan klipnya di editor.".into()));
+        if let Ok(m) = crate::render::probe(self.settings, file).await
+            && let Some(why) = crate::upload::problem("facebook", &m)
+        {
+            return Err(Fail::Reject(format!("{why}. Pendekkan klipnya di editor.")));
         }
         let file = if p.submitted_at.is_none() { self.tidy(p, file).await? } else { file.clone() };
         let size = file_size(&file)?;

@@ -18,7 +18,11 @@ Item {
     property var accounts: []
     property var posts: []
     property var linking: null
+    property string version: ""
+    property bool quit: false
+    property var update: ({state: ""})
     property var apps: ({google: false, meta: false})
+    property var ai: ({found: [], note: null, waiting: 0, ok: null})
     property int raise: 0
     // Mesin posting sendiri tidak butuh sambungan apa pun untuk kalender, ide, dan pustaka.
     readonly property bool sendiri: settings.posting_engine !== "openpost"
@@ -38,6 +42,16 @@ Item {
     function muatRiset(jadi) { ask("learn.get", {}, r => { kataRiset = [].concat.apply([], r.channels.map(c => c.keywords.slice(0, 2))).slice(0, 8); if (jadi) jadi(r) }) }
     property var next_run: null
     property var job: null
+    property var jobs: []
+    // Label pekerjaan yang berjalan, untuk tempat yang sempit.
+    readonly property string kerjaan: jobs.length > 1 ? jobs.length + " automation berjalan" : job ? job.label : ""
+    // Masih ada tempat untuk satu putaran lagi; `id` kosong = automation mana pun.
+    function bisaJalan(id) {
+        if (!jobs.length) return true
+        const jalan = jobs.map(j => j.automation)
+        return jobs.every(j => j.kind === "run") && jobs.length < settings.parallel_runs
+            && (id ? !jalan.includes(id) : (settings.automations || []).some(a => a.enabled && a.channels.length > 0 && !jalan.includes(a.id)))
+    }
     property var openpost: ({connected: false, login: "off", accounts: [], workspaces: []})
     property var tools: []
     property var notices: []
@@ -106,6 +120,16 @@ Item {
         backend.request(i, name, JSON.stringify(args || {}))
     }
     // Tambah kanal cukup dari alamatnya; nama diambil dari alamat itu.
+    readonly property bool barSendiri: backend.ownBar()
+    readonly property bool atasMax: backend.overMax
+    function lepasBingkai(t, l, r) { return backend.frame(t, l, r) }
+    // Topik (misalnya "Prabowo") dicari sebagai live yang sudah selesai dari banyak channel.
+    function topik(c) { return String(c.id).startsWith("topik:") }
+    function tambahTopik(t) {
+        const nama = t.trim().replace(/\s+/g, " "), id = "topik:" + (nama.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || Date.now())
+        if (settings.channels.some(c => c.id === id)) { gagal("Topik itu sudah ada"); return false }
+        return simpan({channels: settings.channels.concat([{id: id, name: nama, url: "", rule: "general", media_policy: "local_only", enabled: true, hashtags: [nama.toLowerCase().replace(/[^a-z0-9]+/g, "")].filter(x => x)}])})
+    }
     function kanalSah(a) { return /youtube\.com\/(@|channel\/|c\/)[^\/\s]+/.test(a) }
     function tambahKanal(a) {
         const u = a.trim().split(/[?#]/)[0].replace(/\/+$/, "").replace(/\/(streams|videos|featured|live|shorts)$/, "")

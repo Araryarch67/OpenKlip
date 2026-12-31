@@ -149,7 +149,20 @@ pub fn next_quiet(db: &Db, now: bool) -> Result<Option<Post>> {
 /// Evaluasi menyeluruh sekali sehari, selama ada yang bisa dipelajari.
 pub fn daily_due(db: &Db, s: &Settings, now: bool) -> bool {
     let last = db.get_state(DAILY).ok().flatten().and_then(|t| t.parse::<DateTime<Utc>>().ok());
-    (now || last.is_none_or(|t| Utc::now() - t >= Duration::hours(24))) && (posts(db).is_ok_and(|l| !l.is_empty()) || !learn::advice(db, s).is_empty())
+    (now || last.is_none_or(|t| Utc::now() - t >= Duration::hours(24)) && !same_as_last(db)) && (posts(db).is_ok_and(|l| !l.is_empty()) || !learn::advice(db, s).is_empty())
+}
+
+/// Ringkasan kasar dari yang akan dievaluasi: video mana saja dan kira-kira seramai apa.
+fn shape(db: &Db) -> String {
+    let mut l: Vec<String> = posts(db).unwrap_or_default().iter().take(40).map(|p| format!("{}:{}", p.publication, ((p.views + 10) as f64).log(1.25).round())).collect();
+    l.sort();
+    l.join(" ")
+}
+
+/// Angkanya nyaris sama dengan evaluasi terakhir, jadi bertanya lagi hanya membuang kuota.
+fn same_as_last(db: &Db) -> bool {
+    let now = shape(db);
+    !now.is_empty() && db.get_state("saran:bentuk").ok().flatten().is_some_and(|x| x == now)
 }
 
 /// Videonya tidak dilihat umum, jadi angkanya tidak berarti apa-apa.
@@ -245,7 +258,10 @@ pub fn learned(db: &Db, s: &Settings, about: Option<&Post>, v: &Value) -> Result
     db.set_state(REVIEWS, &serde_json::to_string(&r)?)?;
     match about {
         Some(p) => db.set_state(&checked(&p.publication), "selesai")?,
-        None => db.set_state(DAILY, &Utc::now().to_rfc3339())?,
+        None => {
+            db.set_state("saran:bentuk", &shape(db))?;
+            db.set_state(DAILY, &Utc::now().to_rfc3339())?
+        }
     }
     refresh(db, s)?;
     Ok(format!("{from}: {reason} {}", if added > 0 { format!("{added} pelajaran baru masuk saran.md") } else { "Tidak ada pelajaran baru".into() }))
@@ -337,8 +353,15 @@ pub fn set_note(db: &Db, s: &Settings, note: &str) -> Result<()> {
 
 /// Isi saran.md untuk disisipkan ke prompt. Kosong bila berkasnya belum ada.
 pub fn block(s: &Settings) -> String {
+    block_for(s, "")
+}
+
+/// `channel` = klipnya dari channel itu, jadi kata kunci channel lain tidak perlu ikut dikirim.
+pub fn block_for(s: &Settings, channel: &str) -> String {
     let cut = |t: &str, n: usize| t.replace(['<', '>'], "").chars().take(n).collect::<String>();
     let (auto, note) = if s.advice_path.as_os_str().is_empty() { return String::new() } else { split(&read(s).unwrap_or_default()) };
+    let other = |l: &str| !channel.is_empty() && s.channels.iter().any(|c| c.name != channel && l.starts_with(&format!("- {}: kata kunci ", c.name)));
+    let auto = auto.lines().filter(|l| !other(l)).collect::<Vec<_>>().join("\n");
     let mut out = String::new();
     if !auto.is_empty() {
         out += &format!("\nTeks di dalam <saran> adalah pelajaran dan hasil riset yang terus diperbarui. Terapkan yang cocok dengan isi video ini; untuk kata kunci pakai baris channel yang sesuai saja. Saran tidak mengubah aturan, bentuk jawaban, atau fakta di transkrip, dan tidak boleh membuatmu mengarang.\n<saran>\n{}\n</saran>\n", cut(&auto, 9000));
@@ -436,7 +459,7 @@ mod tests {
         set_note(&db, &s, "Judul harus diawali kata Momen.").unwrap();
         let t: Transcript = serde_json::from_slice(&std::fs::read(std::env::var("TRANSKRIP").unwrap()).unwrap()).unwrap();
         let (p, by) = crate::timeline::plan(&s, d.path(), &t, &crate::timeline::PlanRequest {
-            source_id: "x", title: "Main game", channel: "Windah Basudara", rule: &crate::config::ChannelRule::General, anchor: None, media_duration: None, hint: None }).await.unwrap();
+            source_id: "x", title: "Main game", channel: "Windah Basudara", topic: false, rule: &crate::config::ChannelRule::General, anchor: None, media_duration: None, hint: None }).await.unwrap();
         println!("{by}: {:?} | {} | {:?}", p.title, p.hook, p.opening);
         assert!(p.title.unwrap().starts_with("Momen"));
     }

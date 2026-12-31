@@ -6,9 +6,12 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Hanya alamat web dan folder yang ada; berkas lain tidak dibuka supaya tidak ada program yang ikut dijalankan.
+/// Percakapan baru di ChatGPT desktop; hanya mengisi kotak ketik, pengguna sendiri yang mengirim.
+const CHAT: &str = "codex://new?prompt=";
+
+/// Hanya alamat web, percakapan ChatGPT, dan folder yang ada; berkas lain tidak dibuka supaya tidak ada program yang ikut dijalankan.
 fn allowed(target: &str) -> bool {
-    let web = target.strip_prefix("https://").or_else(|| target.strip_prefix("http://"));
+    let web = target.strip_prefix(CHAT).or_else(|| target.strip_prefix("https://")).or_else(|| target.strip_prefix("http://"));
     web.is_some_and(|x| !x.is_empty() && !x.starts_with('/')) && !target.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"') || Path::new(target).is_dir()
 }
 
@@ -17,7 +20,7 @@ fn openers(target: &str) -> Vec<Vec<String>> {
         if target.contains("://") { vec![vec!["rundll32", "url.dll,FileProtocolHandler"], vec!["explorer"]] } else { vec![vec!["explorer"]] }
     } else {
         let mut l = vec![vec!["xdg-open"], vec!["gio", "open"]];
-        if target.contains("://") {
+        if target.starts_with("http") {
             l.extend(["x-www-browser", "firefox", "google-chrome-stable", "google-chrome", "chromium", "brave", "microsoft-edge-stable"].map(|x| vec![x]));
         }
         l
@@ -26,7 +29,7 @@ fn openers(target: &str) -> Vec<Vec<String>> {
 }
 
 /// Browser tidak boleh ikut memakai pustaka yang dibawa AppImage; banyak yang gagal terbuka karenanya.
-fn clean(c: &mut Command) {
+pub(crate) fn clean(c: &mut Command) {
     let Some(dir) = std::env::var("APPDIR").ok().filter(|d| !d.is_empty()) else { return };
     for (k, v) in std::env::vars() {
         if ["LD_LIBRARY_PATH", "LD_PRELOAD", "QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "QML_IMPORT_PATH", "QML2_IMPORT_PATH"].contains(&k.as_str()) {
@@ -67,7 +70,7 @@ pub fn open(target: &str) -> Result<()> {
     // Folder boleh ditulis relatif terhadap tempat OpenKlip bekerja.
     let full = if target.contains("://") { target.to_string() } else { std::path::absolute(target)?.to_string_lossy().into_owned() };
     if !first(&openers(&full), Duration::from_secs(4)) {
-        bail!("Browser tidak bisa dibuka otomatis");
+        bail!("{}", if target.starts_with(CHAT) { "ChatGPT tidak bisa dibuka otomatis. Buka sendiri aplikasinya, lalu minta sesuatu ke OpenKlip" } else { "Browser tidak bisa dibuka otomatis" });
     }
     Ok(())
 }
@@ -128,11 +131,11 @@ mod tests {
 
     #[test]
     fn only_web_and_folders() {
-        for x in ["https://console.cloud.google.com/auth/overview/personal", "http://localhost:3000/a?b=c&d=e"] {
+        for x in ["https://console.cloud.google.com/auth/overview/personal", "http://localhost:3000/a?b=c&d=e", "codex://new?prompt=Halo%20OpenKlip"] {
             assert!(allowed(x), "{x}");
         }
         assert!(allowed(&std::env::temp_dir().to_string_lossy()));
-        for x in ["", "https://", "file:///etc/passwd", "javascript:alert(1)", "--help", "https://a b", "/tidak/ada", "calc.exe"] {
+        for x in ["", "https://", "file:///etc/passwd", "javascript:alert(1)", "--help", "https://a b", "/tidak/ada", "calc.exe", "codex://settings", "codex://new?prompt="] {
             assert!(!allowed(x), "{x}");
         }
     }

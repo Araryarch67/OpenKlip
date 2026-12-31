@@ -8,7 +8,7 @@ Rectangle {
     // Warna status dari mesin.
     function dari(s) {
         return ["ready", "published", "clip_ready", "exported", "queued", "done"].includes(s) ? "ok" : ["failed", "needs_check", "interrupted", "publish_failed", "partially_failed"].includes(s) ? "bad"
-            : ["waiting_quota", "retry_scheduled", "exhausted", "scheduled", "cancelled"].includes(s) ? "warn" : ["rendering", "scanning", "selecting", "planning", "writing", "publishing", "submitting", "submitted"].includes(s) ? "accent" : ""
+            : ["waiting_quota", "waiting_ai", "retry_scheduled", "exhausted", "scheduled", "cancelled"].includes(s) ? "warn" : ["rendering", "scanning", "selecting", "planning", "writing", "publishing", "submitting", "submitted"].includes(s) ? "accent" : ""
     }
     implicitWidth: t.implicitWidth + 16
     implicitHeight: 24

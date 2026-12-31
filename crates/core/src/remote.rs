@@ -149,6 +149,16 @@ pub fn show() -> bool {
     matches!(ask("show", "", &Value::Null), Reply::Done(Ok(_)))
 }
 
+/// Tunggu OpenKlip lain benar-benar berhenti, dipakai setelah pembaruan.
+pub fn wait_closed(limit: Duration) {
+    let t = Instant::now();
+    if let Ok(l) = std::fs::File::create(paths::data_dir().join("openklip.lock")) {
+        while l.try_lock().is_err() && t.elapsed() < limit {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
 /// Minta layanan latar berhenti supaya aplikasi bisa dibuka.
 pub fn take_over() -> Result<()> {
     match ask("quit", "", &Value::Null) {

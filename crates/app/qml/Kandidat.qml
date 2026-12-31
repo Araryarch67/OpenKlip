@@ -7,7 +7,7 @@ Laman {
     judul: "Kandidat"
     info: "Live yang diperiksa pada jalan terakhir dan alasannya"
     readonly property var nama: Store.settings.channels.reduce((o, c) => { o[c.id] = c.name; return o }, {})
-    aksi: [ Btn { text: "Jalankan sekarang"; primary: true; ikon: "main"; enabled: !Store.job; onClicked: Store.call("run.now") } ]
+    aksi: [ Btn { text: "Jalankan sekarang"; primary: true; ikon: "main"; enabled: { Store.jobs; return Store.bisaJalan("") } onClicked: Store.call("run.now") } ]
     Kartu {
         Kosong { visible: !Store.candidates.length; ikon: "daftar"; judul: "Belum ada kandidat"; isi: "Jalankan sekali untuk melihat live mana yang dipilih dan kenapa yang lain dilewati." }
         Repeater {

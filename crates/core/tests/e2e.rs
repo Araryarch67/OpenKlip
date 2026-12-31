@@ -71,7 +71,7 @@ fn ctx(root: &Path) -> Ctx {
     let settings = settings(root);
     let db = Db::open(&root.join("t.db")).unwrap();
     db.save_settings(&settings).unwrap();
-    Ctx { db: Arc::new(Mutex::new(db)), settings, discovery: Discovery::Fixture(fixture()) }
+    Ctx { db: Arc::new(Mutex::new(db)), settings, discovery: Discovery::Fixture(fixture()), shared: Default::default() }
 }
 
 #[tokio::test]
@@ -364,4 +364,142 @@ async fn long_video_is_made_by_itself_and_reaches_its_length() {
     let i = render::probe(&c.settings, Path::new(r.output_path.as_deref().unwrap())).await.unwrap();
     assert_eq!((i.width, i.height), (1920, 1080));
     assert!(i.duration >= 180.0 && i.duration < 260.0, "{}", i.duration);
+}
+
+#[tokio::test]
+async fn two_automations_run_together_without_sharing_a_live() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = ctx(d.path());
+    for id in ["baru2", "arsip1"] {
+        make_media(&c.settings.media_library_dir, id, 90);
+    }
+    // Dua automation dengan channel yang persis sama, jadi keduanya mengincar live yang sama.
+    let all: Vec<String> = c.settings.channels.iter().map(|x| x.id.clone()).collect();
+    c.settings.automations = serde_json::from_value(serde_json::json!([
+        {"id":"a","name":"Satu","channels":all,"enabled":true}, {"id":"b","name":"Dua","channels":all,"enabled":true}])).unwrap();
+    let of = |id: &str| Ctx { db: c.db.clone(), settings: c.settings.for_automation(id), discovery: Discovery::Fixture(fixture()), shared: c.shared.clone() };
+    let (a, b) = (of("a"), of("b"));
+    let (x, y) = tokio::join!(pipeline::run_auto(&a, "auto"), pipeline::run_auto(&b, "auto"));
+    let (Outcome::Clip(x), Outcome::Clip(y)) = (x.unwrap(), y.unwrap()) else { panic!("tanpa klip") };
+    let db = c.db.lock().unwrap();
+    let mut src: Vec<String> = [x, y].iter().map(|k| db.clip(*k).unwrap().unwrap().source_id.unwrap()).collect();
+    src.sort();
+    assert_eq!(src, ["arsip1", "baru2"]);
+    assert_eq!((db.clip_automation(x).unwrap().as_str(), db.clip_automation(y).unwrap().as_str()), ("a", "b"));
+    assert!([x, y].iter().all(|k| db.clip(*k).unwrap().unwrap().status == ClipStatus::Ready.code()));
+    // Menghentikan satu automation tidak menyentuh pekerjaan automation lain.
+    let runs = ["a", "b"].map(|w| {
+        let r = db.create_run("auto").unwrap();
+        db.conn.execute("UPDATE runs SET automation=?2 WHERE id=?1", rusqlite::params![r, w]).unwrap();
+        r
+    });
+    drop(db);
+    pipeline::mark_stopped(&c.db, Some("a")).unwrap();
+    assert_eq!(c.db.lock().unwrap().unfinished_runs().unwrap().iter().map(|r| r.0).collect::<Vec<_>>(), [runs[1]]);
+}
+
+/// Pengganti program Claude: menjawab rencana, lalu mengedit lewat server MCP klip yang asli.
+const FAKE_AI: &str = r##"#!/usr/bin/env python3
+import json, os, subprocess, sys
+a = sys.argv[1:]
+if a == ["--version"]:
+    print("1.0"); sys.exit()
+mode = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "mode")).read()
+ask = sys.stdin.read()
+edit = "--mcp-config" in a
+if mode == "habis" or mode == "rencana" and edit:
+    print(json.dumps({"is_error": True, "result": "You've hit your weekly limit · resets Jan 2, 11pm (Asia/Jakarta)"})); sys.exit()
+if not edit:
+    seg = lambda x, y, r: {"start": x, "end": y, "role": r}
+    print(json.dumps({"structured_output": {"found": True, "reason": "", "hook": "Jalan ini kok buntu terus?", "title": "Windah tersesat di jalan yang itu-itu saja", "description": "Percobaan ke sekian mencari jalan keluar.",
+        "hashtags": ["#windah"], "hook_style": "langsung", "teaser_start": 0, "teaser_end": 0, "hook_frame_at": 30,
+        "segments": [seg(0, 14, "setup"), seg(14, 30.8, "action"), seg(30.8, 44.8, "resolution"), seg(44.8, 51.3, "reaction")]}})); sys.exit()
+c = json.load(open(a[a.index("--mcp-config") + 1]))["mcpServers"]["klip"]
+p = subprocess.Popen([c["command"], *c["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+n = 0
+def rpc(m, q):
+    global n
+    n += 1
+    p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": m, "params": q}) + "\n"); p.stdin.flush()
+    return json.loads(p.stdout.readline())["result"]
+def tool(k, q):
+    r = rpc("tools/call", {"name": k, "arguments": q})
+    return r.get("isError", False), r["content"]
+rpc("initialize", {"protocolVersion": "2025-03-26"})
+assert {t["name"] for t in rpc("tools/list", {})["tools"]} == {"klip_timeline", "klip_edit", "klip_gambar", "klip_pilihan", "klip_selesai"}
+line = json.loads(tool("klip_timeline", {})[1][0]["text"])
+v = line["video"][0]["id"]
+assert tool("openklip_jalankan", {"perintah": "clip.post"})[0]
+bad, r = tool("klip_edit", {"langkah": [{"perintah": "editor.set", "argumen": {"id": v, "props": {"zoom": 1.9}}}, {"perintah": "editor.text", "argumen": {"t": 5}}]})
+assert not bad, r
+bad, img = tool("klip_gambar", {"detik": [2, 20]})
+assert not bad and all(i["type"] == "image" for i in img), str(img)[:500]
+good = {"hook": "Muter lagi ke jalan yang sama?", "title": "Windah muter terus di jalan yang sama malam itu", "description": "Windah mencoba jalan ke sana berkali-kali sampai akhirnya menang.", "hashtags": ["#windah", "#horor", "#gaming"], "catatan": "Zoom di awal"}
+assert tool("klip_selesai", {**good, "hook": "Lihat sampai akhir, reaksinya nggak ketebak!"})[0]
+bad, r = tool("klip_selesai", good)
+assert not bad, r
+p.stdin.close()
+print(json.dumps({"is_error": False, "result": "selesai"}))
+"##;
+
+fn notes(c: &Ctx) -> Vec<String> {
+    let db = c.db.lock().unwrap();
+    let mut q = db.conn.prepare("SELECT step||': '||message FROM flow ORDER BY id DESC LIMIT 20").unwrap();
+    q.query_map([], |r| r.get(0)).unwrap().map(|x| x.unwrap()).collect()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ai_edits_the_clip_and_nothing_generic_is_made_without_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let mut c = ctx(d.path());
+    let ai = d.path().join("ai");
+    std::fs::write(&ai, FAKE_AI).unwrap();
+    std::fs::set_permissions(&ai, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mode = |m: &str| {
+        std::fs::write(d.path().join("mode"), m).unwrap();
+        openklip_core::anim::retry();
+    };
+    (c.settings.ai_planner, c.settings.ai_tool, c.settings.claude_path) = (true, "claude".into(), ai.to_string_lossy().into_owned());
+    make_media(&c.settings.media_library_dir, "baru2", 90);
+
+    // Kuota habis: menunggu, tidak ada klip dengan teks bawaan.
+    mode("habis");
+    for _ in 0..2 {
+        assert!(matches!(pipeline::run_auto(&c, "auto").await.unwrap(), Outcome::Waiting(w) if w.contains("Kuota Claude")));
+    }
+    assert!(c.db.lock().unwrap().clip(1).unwrap().is_none());
+
+    // Kuota habis di tengah: rencananya disimpan, klipnya menunggu.
+    mode("rencana");
+    let r = pipeline::run_auto(&c, "auto").await.unwrap();
+    assert!(matches!(r, Outcome::Waiting(_)), "{r:?} {:?}", notes(&c));
+    assert_eq!(c.db.lock().unwrap().clip(1).unwrap().unwrap().status, ClipStatus::Waiting.code());
+
+    // AI kembali: klip yang sama diselesaikan, diedit lewat MCP.
+    mode("siap");
+    let r = pipeline::run_auto(&c, "auto").await;
+    assert!(matches!(r, Ok(Outcome::Clip(1))), "{r:?} {:?}", notes(&c));
+    let log = notes(&c);
+    let title = "Windah muter terus di jalan yang sama malam itu";
+    {
+        let db = c.db.lock().unwrap();
+        let k = db.clip(1).unwrap().unwrap();
+        assert_eq!((k.status.as_str(), k.title.as_deref()), (ClipStatus::Ready.code(), Some(title)), "{log:?}");
+        let doc: serde_json::Value = serde_json::from_str(&db.conn.query_row("SELECT doc_json FROM clips WHERE id=1", [], |r| r.get::<_, String>(0)).unwrap()).unwrap();
+        assert_eq!(doc["video"][0]["zoom"], 1.9);
+        assert!(doc.to_string().contains("MUTER LAGI"));
+
+        // Klip lama dengan kalimat bawaan yang masih antre dibuat ulang.
+        let old = "Lihat sampai akhir, reaksinya nggak ketebak!";
+        let mut p: serde_json::Value = serde_json::from_str(k.plan_json.as_deref().unwrap()).unwrap();
+        p["hook"] = old.into();
+        db.conn.execute("UPDATE clips SET status='queued', title=?1, plan_json=?2 WHERE id=1", rusqlite::params![format!("{old} — Main horor"), p.to_string()]).unwrap();
+        db.ensure_publication(1, "youtube", "yt").unwrap();
+    }
+    assert_eq!(pipeline::run_auto(&c, "auto").await.unwrap(), Outcome::Clip(1));
+    let db = c.db.lock().unwrap();
+    assert_eq!(db.clip(1).unwrap().unwrap().title.as_deref(), Some(title));
+    assert_eq!(db.publications_for_clip(1).unwrap().len(), 1);
 }

@@ -14,6 +14,15 @@ use std::path::Path;
 const PROPS: &[&str] = &["text", "size", "color", "y", "zoom", "gain_db", "muted", "look", "push_in"];
 const FX: &[&str] = &["speed", "flip_h", "flip_v", "denoise", "voice", "auto_color", "effect", "motion", "brightness", "contrast", "saturation"];
 
+/// Cara menulis suntingan sebagai jawaban JSON.
+pub(crate) const OPS: &str = "Jawab dengan ops. Semua waktu memakai detik pada timeline SEBELUM diubah; OpenKlip yang mengurus pergeserannya.\n\
+- cut: buang rentang from sampai to dari semua track.\n\
+- remove: hapus item di ids (teks, audio, overlay, atau potongan video).\n\
+- set: ubah item di ids. props berisi objek JSON dalam teks, kuncinya hanya: text, size, color (#rrggbb), y (0 atas, 1 bawah), zoom (1-4), gain_db (-60 sampai 20), muted, look (framed, cover, blur, stacked), push_in, fx (speed 0.1-10, flip_h, flip_v, denoise, voice, auto_color, brightness, contrast, saturation).\n\
+- text: tambah tulisan baru `text` dari from sampai to; props boleh size, color, y.\n\
+- extend_start / extend_end: panjangkan potongan video pertama di ids sebanyak `to` detik ke awal atau akhir rekaman, paling banyak spare_before / spare_after. Bagian tambahannya belum punya subtitle.\n\
+Kolom yang tidak dipakai diisi 0, teks kosong, atau daftar kosong; props kosong ditulis {}.";
+
 #[derive(Debug, Deserialize)]
 pub struct Op {
     pub op: String,
@@ -34,13 +43,19 @@ pub struct Answer {
     pub reply: String,
 }
 
-fn schema() -> Value {
+/// `hook` = jawabannya juga memuat teks yang menetap di video.
+pub(crate) fn schema(hook: bool) -> Value {
     let (s, n) = (json!({"type":"string"}), json!({"type":"number"}));
-    json!({"type":"object","additionalProperties":false,"required":["ops","title","description","hashtags","reply"],
+    let mut v = json!({"type":"object","additionalProperties":false,"required":["ops","title","description","hashtags","reply"],
         "properties":{"title":s,"description":s,"hashtags":{"type":"array","items":s},"reply":s,
             "ops":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["op","ids","from","to","text","props"],
                 "properties":{"op":{"type":"string","enum":["cut","remove","set","text","extend_start","extend_end"]},
-                    "ids":{"type":"array","items":{"type":"integer"}},"from":n,"to":n,"text":s,"props":s}}}}})
+                    "ids":{"type":"array","items":{"type":"integer"}},"from":n,"to":n,"text":s,"props":s}}}}});
+    if hook {
+        v["required"].as_array_mut().unwrap().push(json!("hook"));
+        v["properties"]["hook"] = s;
+    }
+    v
 }
 
 fn round(x: f64) -> f64 {
@@ -48,23 +63,18 @@ fn round(x: f64) -> f64 {
 }
 
 /// Isi timeline yang ringkas untuk dibaca AI.
-fn outline(d: &Doc) -> Value {
+pub(crate) fn outline(d: &Doc) -> Value {
     json!({"width":d.w,"height":d.h,"duration":round(d.duration()),
         "video":d.video.iter().map(|v| json!({"id":v.id,"start":round(v.start),"end":round(v.start + v.dur),"look":v.look,"zoom":round(v.zoom),"gain_db":v.gain_db,"muted":v.muted,"speed":v.fx.speed,
             "spare_before":round(v.inp / v.fx.speed.max(0.1)),"spare_after":round((v.src_dur - v.inp).max(0.0) / v.fx.speed.max(0.1) - v.dur)})).collect::<Vec<_>>(),
         "text":d.text.iter().map(|t| json!({"id":t.id,"start":round(t.start),"end":round(t.start + t.dur),"text":t.text,"size":t.size.round(),"color":t.color,"y":round(t.y)})).collect::<Vec<_>>(),
+        "overlay":d.overlay.iter().map(|o| json!({"id":o.id,"start":round(o.start),"end":round(o.start + o.dur),"shape":o.shape,"x":round(o.x),"y":round(o.y),"w":round(o.w)})).collect::<Vec<_>>(),
         "audio":d.audio.iter().map(|a| json!({"id":a.id,"start":round(a.start),"end":round(a.start + a.dur),"gain_db":a.gain_db})).collect::<Vec<_>>()})
 }
 
 fn prompt(d: &Doc, c: &ClipRow, note: &str, advice: &str) -> String {
     format!("Kamu editor video. Ubah klip ini sesuai permintaan pengguna, sesedikit mungkin, tanpa menyentuh yang tidak diminta.\n\
-Jawab dengan ops. Semua waktu memakai detik pada timeline SEBELUM diubah; OpenKlip yang mengurus pergeserannya.\n\
-- cut: buang rentang from sampai to dari semua track.\n\
-- remove: hapus item di ids (teks, audio, overlay, atau potongan video).\n\
-- set: ubah item di ids. props berisi objek JSON dalam teks, kuncinya hanya: text, size, color (#rrggbb), y (0 atas, 1 bawah), zoom (1-4), gain_db (-60 sampai 20), muted, look (framed, cover, blur, stacked), push_in, fx (speed 0.1-10, flip_h, flip_v, denoise, voice, auto_color, brightness, contrast, saturation).\n\
-- text: tambah tulisan baru `text` dari from sampai to; props boleh size, color, y.\n\
-- extend_start / extend_end: panjangkan potongan video pertama di ids sebanyak `to` detik ke awal atau akhir rekaman, paling banyak spare_before / spare_after. Bagian tambahannya belum punya subtitle.\n\
-Kolom yang tidak dipakai diisi 0, teks kosong, atau daftar kosong; props kosong ditulis {{}}.\n\
+{OPS}\n\
 - title, description, hashtags: isi hanya bila diminta berubah, selain itu kosongkan. title paling panjang 100 karakter.\n\
 - reply: satu atau dua kalimat bahasa Indonesia sehari-hari tentang apa yang kamu ubah, dan apa yang tidak bisa.\n\
 Kalau permintaannya tidak bisa dikerjakan dengan ops ini, kosongkan ops dan jelaskan di reply.\n\
@@ -170,7 +180,7 @@ pub async fn ask(s: &Settings, work: &Path, c: &ClipRow, doc: &Doc, note: &str) 
     let mut text = base.clone();
     let mut last = String::new();
     for _ in 0..2 {
-        let v = crate::anim::ask_json(s, work, &schema(), &text).await?;
+        let v = crate::anim::ask_json(s, work, &schema(false), &text).await?;
         match result(c, doc, &v) {
             Ok(r) => return Ok(r),
             Err(e) => last = format!("{e:#}"),

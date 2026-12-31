@@ -2,6 +2,7 @@
 //! Tiap putaran menghasilkan paling banyak satu klip. Semua langkah tersimpan sehingga bisa dilanjutkan.
 
 use crate::config::{ChannelConfig, ChannelRule, Settings, MediaPolicy};
+use crate::db::UsageRecord;
 use crate::discovery::{Discovery, URL_CHANNEL};
 use crate::media::{self, MediaAccess, MediaSource, Transcript};
 use crate::model::*;
@@ -13,6 +14,8 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Duration, Utc};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 /// Sumber yang gagal dicoba tidak diulang selama ini.
 const REJECT_COOLDOWN_H: i64 = 6;
@@ -23,9 +26,58 @@ pub struct Ctx {
     pub db: SharedDb,
     pub settings: Settings,
     pub discovery: Discovery,
+    pub shared: Arc<Shared>,
+}
+
+/// Yang dipakai bersama oleh putaran yang berjalan bersamaan.
+pub struct Shared {
+    /// Live yang sedang dikerjakan tiap putaran, supaya dua automation tidak mengambil live yang sama.
+    taken: Mutex<Vec<(i64, UsageRecord)>>,
+    /// Render digilir satu per satu supaya laptop RAM 8 GB tetap kuat.
+    heavy: Semaphore,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self { taken: Mutex::default(), heavy: Semaphore::new(1) }
+    }
+}
+
+/// Melepas live milik putaran ini saat selesai, gagal, atau dihentikan.
+struct Release<'a>(&'a Shared, i64);
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        self.0.taken.lock().unwrap().retain(|x| x.0 != self.1);
+    }
 }
 
 impl Ctx {
+    /// Tandai live ini milik putaran `run`. `Some(alasan)` bila sudah dipakai atau sedang dikerjakan putaran lain.
+    fn claim(&self, run: i64, e: &SourceEntry) -> Result<Option<String>> {
+        let mut taken = self.shared.taken.lock().unwrap();
+        let window = self.settings.duplicate_title_window_hours;
+        let others: Vec<UsageRecord> = taken.iter().filter(|x| x.0 != run).map(|x| x.1.clone()).collect();
+        if crate::selection::duplicate_reason(e, &others, window).is_some() {
+            return Ok(Some("sedang dikerjakan automation lain".into()));
+        }
+        if let Some(r) = crate::selection::duplicate_reason(e, &self.db.lock().unwrap().usage_records()?, window) {
+            return Ok(Some(r));
+        }
+        taken.retain(|x| x.0 != run);
+        taken.push((run, UsageRecord { source_id: e.id.clone(), channel_id: e.channel_id.clone(), title_norm: crate::db::normalize_title(&e.title), ended_at: e.ended_at }));
+        Ok(None)
+    }
+
+    /// Giliran untuk pekerjaan yang berat di memori. Dilepas saat hasilnya di-drop.
+    pub(crate) async fn heavy(&self, cycle: &str, step: &str) -> SemaphorePermit<'_> {
+        if let Ok(p) = self.shared.heavy.try_acquire() {
+            return p;
+        }
+        self.say(cycle, step, "info", "Menunggu giliran: automation lain sedang merender");
+        self.shared.heavy.acquire().await.expect("semaphore tidak pernah ditutup")
+    }
+
     /// Catatan automation; kegagalan mencatat tidak boleh menghentikan pekerjaan.
     pub(crate) fn say(&self, cycle: &str, step: &str, level: &str, m: impl AsRef<str>) {
         let r = self.db.lock().unwrap().flow(cycle, step, level, m.as_ref());
@@ -50,6 +102,8 @@ pub(crate) fn clock(s: f64) -> String {
 pub enum Outcome {
     Clip(i64),
     Exhausted,
+    /// AI yang tersambung sedang tidak bisa dipakai; dicoba lagi nanti.
+    Waiting(String),
 }
 
 /// Klip dari alamat video yang ditempel pengguna.
@@ -94,6 +148,7 @@ pub async fn run_auto(ctx: &Ctx, kind: &str) -> Result<Outcome> {
     let r = auto(ctx, run).await;
     match &r {
         Ok(Outcome::Clip(k)) => ctx.say(&c, "selesai", "ok", format!("Putaran selesai dalam {}. Klip {k} siap.", took(t))),
+        Ok(Outcome::Waiting(w)) => ctx.say(&c, "tunggu", "info", format!("Menunggu AI. {w}")),
         Ok(Outcome::Exhausted) => ctx.say(&c, "selesai", "ok", format!("Putaran selesai dalam {} tanpa klip", took(t))),
         Err(e) => ctx.say(&c, "selesai", "salah", format!("Putaran berhenti setelah {}: {e:#}", took(t))),
     }
@@ -114,13 +169,17 @@ async fn scan(ctx: &Ctx, run: i64) -> Result<()> {
     }
     let mut failed = vec![];
     let cy = format!("r{run}");
-    ctx.say(&cy, "pindai", "mulai", format!("Memeriksa {} channel, sampai {} live terakhir tiap channel", chans.len(), s.entries_per_channel));
+    ctx.say(&cy, "pindai", "mulai", format!("Memeriksa {} channel dan topik, sampai {} live tiap sumber", chans.len(), s.entries_per_channel));
     for ch in &chans {
         let t = std::time::Instant::now();
         db!(ctx).run_event(run, RunStatus::Scanning, &format!("Memindai {}", ch.name))?;
         match ctx.discovery.list_lives(ch, s.entries_per_channel).await {
-            Ok(list) => {
+            Ok(mut list) => {
                 let db = db!(ctx);
+                // Live yang sudah tercatat milik channel lain tetap di channel itu.
+                if ch.is_topic() {
+                    list.retain(|e| db.source(&e.id).ok().flatten().is_none_or(|x| x.channel_id == ch.id));
+                }
                 for e in &list {
                     db.upsert_source(e)?;
                 }
@@ -230,8 +289,23 @@ pub fn candidates(ctx: &Ctx) -> Result<(Vec<Candidate>, Vec<Candidate>, Vec<crat
     Ok((recent, archive, skipped))
 }
 
+fn wait(ctx: &Ctx, run: i64, why: String) -> Result<Outcome> {
+    db!(ctx).set_run_status(run, RunStatus::Waiting, &why)?;
+    Ok(Outcome::Waiting(why))
+}
+
 async fn auto(ctx: &Ctx, run: i64) -> Result<Outcome> {
     let s = &ctx.settings;
+    if crate::anim::active(s).await {
+        if let Some(w) = crate::anim::down() {
+            return wait(ctx, run, w);
+        }
+        match resume(ctx, run).await {
+            Ok(None) => {}
+            Ok(Some(c)) => return Ok(Outcome::Clip(c)),
+            Err(e) => return match e.downcast::<crate::anim::Waiting>() { Ok(w) => wait(ctx, run, w.0), Err(e) => Err(e) },
+        }
+    }
     scan(ctx, run).await?;
     let cy = format!("r{run}");
     ctx.say(&cy, "pilih", "mulai", format!("Mengurutkan live: {} jam terakhir dulu, lalu arsip yang belum pernah dipakai", s.recent_window_hours));
@@ -268,6 +342,7 @@ async fn auto(ctx: &Ctx, run: i64) -> Result<Outcome> {
         db.flow(&cy, "pilih", if list.is_empty() { "salah" } else { "ok" }, &format!("{} live siap dicoba, paling banyak {} percobaan", list.len(), s.max_attempts_per_run))?;
     }
     let mut tries = 0;
+    let _release = Release(&ctx.shared, run);
     for (rank, c) in list.iter().enumerate() {
         if tries >= s.max_attempts_per_run {
             let db = db!(ctx);
@@ -275,6 +350,11 @@ async fn auto(ctx: &Ctx, run: i64) -> Result<Outcome> {
                 db.add_candidate(run, &x.entry, x.pool, rank + i, "not_tried", "Batas percobaan putaran ini tercapai")?;
             }
             break;
+        }
+        // Dicek lagi: putaran lain bisa mengambilnya setelah daftar ini dibuat.
+        if let Some(why) = ctx.claim(run, &c.entry)? {
+            ctx.say(&cy, "pilih", "info", format!("Dilewati: {} ({why})", c.entry.title));
+            continue;
         }
         tries += 1;
         db!(ctx).set_run_attempts(run, tries)?;
@@ -290,14 +370,19 @@ async fn auto(ctx: &Ctx, run: i64) -> Result<Outcome> {
                     db.set_run_status(run, RunStatus::Rendering, &format!("Merender klip dari: {}", c.entry.title))?;
                 }
                 if let Err(e) = produce(ctx, clip).await {
-                    let db = db!(ctx);
-                    db.set_clip_status(clip, ClipStatus::Failed, &format!("{e:#}"))?;
-                    db.add_candidate(run, &c.entry, c.pool, rank, "rejected", &format!("Render gagal: {e:#}"))?;
+                    unfinished(ctx, clip, None, &e)?;
+                    if let Some(w) = e.downcast_ref::<crate::anim::Waiting>() {
+                        // Live ini milik klip yang menunggu; putaran lain tidak mengambilnya.
+                        db!(ctx).record_usage(&c.entry, "openklip")?;
+                        return wait(ctx, run, w.0.clone());
+                    }
+                    db!(ctx).add_candidate(run, &c.entry, c.pool, rank, "rejected", &format!("Render gagal: {e:#}"))?;
                     return Err(e.context("render klip"));
                 }
                 compile(ctx).await;
                 return Ok(Outcome::Clip(clip));
             }
+            Err(e) if e.is::<crate::anim::Waiting>() => return wait(ctx, run, format!("{e:#}")),
             Err(e) => {
                 ctx.say(&cy, "momen", "info", format!("Ditolak: {e:#}. Lanjut ke live berikutnya."));
                 db!(ctx).add_candidate(run, &c.entry, c.pool, rank, "rejected", &format!("{e:#}"))?
@@ -318,7 +403,12 @@ async fn auto(ctx: &Ctx, run: i64) -> Result<Outcome> {
 async fn compile(ctx: &Ctx) {
     let id = {
         let db = db!(ctx);
-        crate::long::due(&db, ctx.settings.long_every, ctx.settings.long_minutes).and_then(|l| l.map(|l| crate::long::create(&db, &l, "", true)).transpose())
+        crate::long::due(&db, ctx.settings.long_every, ctx.settings.long_minutes).and_then(|l| l.map(|l| crate::long::create(&db, &l, "", true)).transpose()).and_then(|id| {
+            if let Some(id) = id {
+                db.conn.execute("UPDATE clips SET automation=?2 WHERE id=?1", rusqlite::params![id, ctx.settings.automation])?;
+            }
+            Ok(id)
+        })
     };
     match id {
         Ok(None) => {}
@@ -335,9 +425,10 @@ async fn compile(ctx: &Ctx) {
 pub async fn finish(ctx: &Ctx, clip: i64) -> Result<()> {
     let r = produce(ctx, clip).await;
     if let Err(e) = &r {
-        let db = db!(ctx);
-        db.set_clip_status(clip, ClipStatus::Failed, &format!("{e:#}"))?;
-        db.flow(&crate::db::cycle(None, clip), "selesai", "salah", &format!("{e:#}"))?;
+        unfinished(ctx, clip, None, e)?;
+        if !e.is::<crate::anim::Waiting>() {
+            db!(ctx).flow(&crate::db::cycle(None, clip), "selesai", "salah", &format!("{e:#}"))?;
+        }
     }
     r
 }
@@ -356,8 +447,7 @@ async fn prepare(ctx: &Ctx, run: i64, c: &Candidate) -> Result<i64> {
         if !v.is_finished_live() {
             bail!("bukan live yang sudah selesai");
         }
-        let usage = db!(ctx).usage_records()?;
-        if let Some(r) = crate::selection::duplicate_reason(&v, &usage, s.duplicate_title_window_hours) {
+        if let Some(r) = ctx.claim(run, &v)? {
             bail!(r);
         }
         v
@@ -367,7 +457,10 @@ async fn prepare(ctx: &Ctx, run: i64, c: &Candidate) -> Result<i64> {
     let transcript = match (access.transcript(&entry.id).await, &source) {
         (Ok(t), _) => t,
         // Video sendiri tanpa subtitle: ucapannya ditulis di komputer ini.
-        (Err(_), MediaSource::Local(p)) => listen(s, p, 0.0, f64::INFINITY).await.context("video ini belum punya transkrip")?,
+        (Err(_), MediaSource::Local(p)) => {
+            let _turn = ctx.heavy(&cy, "momen").await;
+            listen(s, p, 0.0, f64::INFINITY).await.context("video ini belum punya transkrip")?
+        }
         (Err(e), _) => return Err(e),
     };
     ctx.say(&cy, "momen", "info", format!("Transkrip dibaca: {} kalimat, {} kata", transcript.cues.len(), transcript.words.len()));
@@ -392,10 +485,14 @@ async fn prepare(ctx: &Ctx, run: i64, c: &Candidate) -> Result<i64> {
     if !hint.hook.is_empty() {
         ctx.say(&cy, "momen", "info", "Hasil riset pembuka ikut dipakai untuk menentukan tiga detik pertama");
     }
-    let (plan, note) = timeline::plan(s, &s.work_dir.join("rencana"), &transcript, &PlanRequest {
-        source_id: &entry.id, title: &entry.title, channel: &ch.name, rule: &ch.rule, anchor: None, media_duration, hint: Some(&hint),
+    // Folder kerja sendiri: automation lain bisa menyusun rencana pada saat yang sama.
+    let desk = s.work_dir.join("rencana").join(&cy);
+    let made = timeline::plan(s, &desk, &transcript, &PlanRequest {
+        source_id: &entry.id, title: &entry.title, channel: &ch.name, topic: ch.is_topic(), rule: &ch.rule, anchor: None, media_duration, hint: Some(&hint),
     })
-    .await?;
+    .await;
+    let _ = std::fs::remove_dir_all(&desk);
+    let (plan, note) = made?;
     let path = match &source {
         MediaSource::Local(p) => Some(p.to_string_lossy().into_owned()),
         _ => None,
@@ -428,13 +525,29 @@ fn save_transcript(s: &Settings, clip: i64, t: &Transcript) -> Result<()> {
     Ok(())
 }
 
-/// Letak kamera wajah: dicari AI sekali per klip, lalu sudut dari pengaturan kanal sebagai cadangan.
+/// Letak kamera wajah: dicari di komputer ini dulu, lalu AI bila tidak yakin, lalu sudut dari pengaturan channel.
 pub(crate) async fn face(ctx: &Ctx, clip: i64, video: &Path, plan: &Plan, corner: &str, dir: &Path) -> Result<Option<crate::facecam::Cam>> {
     let known = dir.join("wajah.json");
     if let Some(c) = std::fs::read(&known).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
         return Ok(c);
     }
     let fallback = crate::facecam::from_corner(corner);
+    // Sembilan cuplikan yang tersebar rata di potongan yang dipakai.
+    let total = plan.content_seconds();
+    let spread: Vec<f64> = (0..9).filter_map(|k| {
+        let mut left = total * (k as f64 + 0.5) / 9.0;
+        plan.segments.iter().find_map(|g| { let d = g.end - g.start; if left <= d { Some(g.start + left) } else { left -= d; None } })
+    }).collect();
+    let mut unsure = None;
+    match crate::facecam::local(&ctx.settings, video, &spread).await {
+        Ok(Some((c, part))) if part >= 0.5 => {
+            std::fs::write(known, serde_json::to_vec(&Some(c))?)?;
+            return Ok(Some(c));
+        }
+        Ok(x) => unsure = x.map(|x| x.0),
+        Err(e) => tracing::warn!("facecam lokal: {e:#}"),
+    }
+    let fallback = unsure.or(fallback);
     if !ctx.settings.ai_planner {
         return Ok(fallback);
     }
@@ -447,7 +560,7 @@ pub(crate) async fn face(ctx: &Ctx, clip: i64, video: &Path, plan: &Plan, corner
             Ok(c)
         }
         Err(e) => {
-            db!(ctx).set_clip_status(clip, ClipStatus::Rendering, &format!("Letak wajah memakai pengaturan channel: {e:#}"))?;
+            db!(ctx).set_clip_status(clip, ClipStatus::Rendering, &format!("Facecam tidak ketemu di komputer dan AI belum bisa ditanya: {e:#}"))?;
             Ok(fallback)
         }
     }
@@ -514,7 +627,9 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
     let (video, from) = source_video(ctx, &cy, &row, &plan, source.as_ref(), ch.as_ref(), dir.join("sumber.mp4")).await?;
 
     ctx.say(&cy, "teks", "mulai", "Menyusun judul, deskripsi, dan tagar");
-    let hook_voice = match voice::synthesize_hook(s, &plan.hook, &dir).await {
+    let ai = s.etaklip_renderer_command.trim().is_empty() && crate::anim::active(s).await;
+    // Suara pembuka hanya untuk teks yang memang akan dipakai.
+    let hook_voice = if ai && copywriting::generic(&plan.hook) { None } else { match voice::synthesize_hook(s, &plan.hook, &dir).await {
         Ok(v) => {
             if v.is_some() {
                 ctx.say(&cy, "teks", "info", "Suara pembuka dibuat dengan VoxCPM2");
@@ -526,11 +641,10 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
             note(ClipStatus::Rendering, &format!("Hook memakai teks saja: {e:#}"))?;
             None
         }
-    };
+    } };
 
     let title = source.as_ref().map(|e| e.title.as_str()).unwrap_or("");
     let name = ch.as_ref().map(|c| c.name.as_str()).unwrap_or("Klip");
-    let mut copy = copywriting::build(&plan, title, name, row.source_id.as_deref(), ch.as_ref().map(|c| &c.hashtags[..]).unwrap_or(&[]));
     let research = if s.seo_research_enabled && !manual && matches!(ctx.discovery, Discovery::YtDlp { .. }) {
         let live = research(ctx, &seo::query_for(title, name)).await;
         // Digabung dengan yang sudah dipelajari selama jeda.
@@ -538,21 +652,9 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
     } else {
         None
     };
-    if let Some(r) = &research {
-        let text = transcript.text_between(a, b);
-        let written = plan.title.is_some().then(|| copy.title.clone());
-        seo::optimize(&mut copy, r, &format!("{title} {name} {} {text}", ch.as_ref().map(|c| c.hashtags.join(" ")).unwrap_or_default()));
-        // Judul dari AI atau pengguna tidak ditempeli kata kunci.
-        if let Some(t) = written {
-            copy.title = t;
-        }
-    }
-
-    ctx.say(&cy, "teks", "ok", format!("{} {}{}", copy.title, copy.hashtags.join(" "), if research.is_some() { " (dibantu riset kata kunci YouTube)" } else { "" }));
-    if let Some(r) = &research {
-        let l = seo::used(&copy, r);
-        ctx.say(&cy, "teks", "info", if l.is_empty() { "Tidak ada kata kunci riset yang cocok dengan isi klip ini, jadi tidak dipaksakan".into() } else { format!("Dari riset, yang masuk ke judul, deskripsi, dan hashtag: {}", l.join(", ")) });
-    }
+    // Hanya riset yang cocok dengan isi klip yang dipakai, supaya judulnya tidak menipu.
+    let about = format!("{title} {name} {} {}", ch.as_ref().map(|c| c.hashtags.join(" ")).unwrap_or_default(), transcript.text_between(a, b));
+    let research = research.map(|r| seo::relevant(&r, &about));
     note(ClipStatus::Rendering, "Merender")?;
     let mut local = plan.shifted(from);
     let words = transcript.shifted(from).words;
@@ -573,6 +675,7 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
         }
     }
     let path = |p: &str| Some(PathBuf::from(p)).filter(|p| !p.as_os_str().is_empty() && p.exists());
+    let turn = ctx.heavy(&cy, "sunting").await;
     let cam = face(ctx, clip, &video, &local, ch.as_ref().map(|c| c.facecam.as_str()).unwrap_or(""), &dir).await?;
     ctx.say(&cy, "sunting", "info", match cam {
         Some(_) => "Wajah ditemukan: ditaruh di atas, gameplay di bawah",
@@ -585,7 +688,9 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
             None
         }
     };
-    let job = render::RenderJob {
+    // Menunggu AI tidak menahan giliran automation lain.
+    drop(turn);
+    let mut job = render::RenderJob {
         video,
         plan: local,
         words,
@@ -596,16 +701,48 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
         watermark_image: path(&s.watermark_path),
         seed: clip as u64,
         outro_video: path(&s.outro_path),
-        output: output_path(s, &copy.title, clip),
-        work: dir,
+        output: PathBuf::new(),
+        work: dir.clone(),
     };
     ctx.say(&cy, "sunting", "info", format!("Efek suara penutup: {}", job.end_sfx.as_ref().and_then(|x| x.0.file_stem()).map(|x| {
         // Nama berkas olahan memuat ukuran dan waktu; pengguna cukup melihat nama suaranya.
         x.to_string_lossy().split('-').filter(|p| !p.chars().all(|c| c.is_ascii_digit()) && !["m4a", "mp3", "wav", "ogg"].contains(p)).collect::<Vec<_>>().join(" ")
     }).unwrap_or_else(|| "tidak dipakai".into())));
+    let mut plan = plan;
+    let mut ready = None;
+    if s.etaklip_renderer_command.trim().is_empty() {
+        let mut doc = render::doc_from_job(s, &job).await?;
+        if ai {
+            polish(ctx, clip, &cy, &mut doc, &mut plan, &job, &About { live: title, channel: name, id: row.channel_id.as_deref().unwrap_or(""), research: research.as_ref() }).await?;
+        }
+        ready = Some(doc);
+    }
+    let mut copy = copywriting::build(&plan, title, name, row.source_id.as_deref(), ch.as_ref().map(|c| &c.hashtags[..]).unwrap_or(&[]));
+    if let Some(r) = &research {
+        let written = plan.title.is_some().then(|| copy.title.clone());
+        seo::optimize(&mut copy, r, &about);
+        // Judul dari AI atau pengguna tidak ditempeli kata kunci.
+        if let Some(t) = written {
+            copy.title = t;
+        }
+    }
+
+    ctx.say(&cy, "teks", "ok", format!("{} {}{}", copy.title, copy.hashtags.join(" "), if research.is_some() { " (dibantu riset kata kunci YouTube)" } else { "" }));
+    if let Some(r) = &research {
+        let l = seo::used(&copy, r);
+        ctx.say(&cy, "teks", "info", if l.is_empty() { "Tidak ada kata kunci riset yang cocok dengan isi klip ini, jadi tidak dipaksakan".into() } else { format!("Dari riset, yang masuk ke judul, deskripsi, dan hashtag: {}", l.join(", ")) });
+    }
+    job.output = output_path(s, &copy.title, clip);
+    let _turn = ctx.heavy(&cy, "sunting").await;
     let t = std::time::Instant::now();
     ctx.say(&cy, "sunting", "info", "Merender judul, subtitle kinetik, zoom, dan penutup");
-    let (info, engine, doc) = render::render(s, &job).await?;
+    let (info, engine, doc) = match ready {
+        Some(doc) => {
+            let (i, e) = render::render_doc(s, &doc, job.watermark_image.as_deref(), &job.output, &job.work).await?;
+            (i, e, doc)
+        }
+        None => render::render(s, &job).await?,
+    };
     ctx.say(&cy, "sunting", "ok", format!("{} potongan video, {} teks, {} suara, selesai dalam {} ({engine})", doc.video.len(), doc.text.len(), doc.audio.len(), took(t)));
     ctx.say(&cy, "cek", "ok", format!("Lolos: {}×{}, {:.0} fps, {} dan {}, {:.0} detik", info.width, info.height, info.fps, info.video_codec.to_uppercase(),
         info.audio_codec.as_deref().unwrap_or("tanpa suara").to_uppercase(), info.duration));
@@ -646,6 +783,130 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
         }
     }
     Ok(())
+}
+
+struct About<'a> {
+    live: &'a str,
+    channel: &'a str,
+    id: &'a str,
+    research: Option<&'a seo::Research>,
+}
+
+/// AI pengguna memoles draf dari template lewat alat edit OpenKlip, dan menulis semua teksnya.
+#[allow(clippy::too_many_arguments)]
+async fn polish(ctx: &Ctx, clip: i64, cy: &str, doc: &mut crate::editor::Doc, plan: &mut Plan, job: &render::RenderJob, about: &About<'_>) -> Result<()> {
+    let s = &ctx.settings;
+    let t = std::time::Instant::now();
+    let (past, hint) = {
+        let db = db!(ctx);
+        (crate::studio::past(&db, clip)?, crate::learn::hint(&db, s, about.id))
+    };
+    let content = job.plan.content_seconds();
+    let extra = doc.duration() - content;
+    let head = render::headline(&plan.hook, 1.0, job.cam.is_some()).text;
+    let own_hook = (plan.own_hook || job.hook_voice.is_some()).then(|| plan.hook.clone()).filter(|h| !h.trim().is_empty());
+    let own_title = plan.title.clone().filter(|_| plan.own_title);
+    let words = about.research.map(|r| r.keywords.iter().take(10).map(|k| k.text.clone()).chain(r.hashtags.iter().take(8).cloned()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    let study = [
+        if words.is_empty() { String::new() } else { format!("Kata kunci dan hashtag yang dicari orang dan cocok dengan klip ini: {words}") },
+        hint.text, hint.hook, crate::saran::block_for(s, about.channel),
+    ].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n");
+    let fixed = [own_hook.as_ref().map(|h| format!("- hook sudah ditentukan, pakai persis: {h}\n")), own_title.as_ref().map(|h| format!("- title sudah ditentukan, pakai persis: {h}\n"))].into_iter().flatten().collect();
+    let task = crate::studio::Task {
+        settings: s.clone(),
+        title: doc.text.iter().find(|x| !head.is_empty() && x.text == head).map(|x| x.id),
+        src: std::path::absolute(&job.video)?.to_string_lossy().into_owned(),
+        research: about.research.cloned(),
+        min: s.min_content_seconds.min(content) + extra - 0.5,
+        max: s.max_content_seconds.max(content) + extra + 0.5,
+        doc: doc.clone(),
+        own_hook, own_title, past,
+    };
+    ctx.say(cy, "sunting", "info", "AI mulai mengedit: melihat gambar dan transkrip, lalu memoles potongan, zoom, efek, dan teksnya");
+    let brief = crate::studio::Brief { live: about.live, channel: about.channel, hook: &plan.hook, title: plan.title.as_deref().unwrap_or(""), study, fixed };
+    let tries = format!("ai_edit:{clip}");
+    match crate::studio::edit(&job.work.join("ai"), task, &brief).await {
+        Ok((e, by)) => {
+            let db = db!(ctx);
+            db.set_state(&tries, "0")?;
+            db.flow(cy, "sunting", "ok", &format!("Diedit {by} dalam {}: {} langkah. {}", took(t), e.edits, e.note))?;
+            db.flow(cy, "teks", "info", &format!("Teks di video dari {by}: \"{}\"", e.hook))?;
+            (plan.hook, plan.title, plan.description, plan.hashtags) = (e.hook, Some(e.title), Some(e.description), e.hashtags);
+            db.conn.execute("UPDATE clips SET plan_json=?2 WHERE id=?1", rusqlite::params![clip, serde_json::to_string(plan)?])?;
+            *doc = e.doc;
+            Ok(())
+        }
+        Err(e) if e.is::<crate::anim::Waiting>() => Err(e),
+        Err(e) => {
+            let good = |x: &str| !x.trim().is_empty() && !copywriting::generic(x);
+            // Momen dan teksnya sudah tulisan AI, jadi drafnya layak dipakai walau belum dipoles.
+            if good(&plan.hook) && plan.title.as_deref().is_some_and(good) && plan.description.as_deref().is_some_and(good) && !task_copies(ctx, clip, plan)? {
+                ctx.say(cy, "sunting", "salah", format!("AI belum berhasil memoles klip ini ({e:#}). Dipakai draf dengan momen dan teks dari AI."));
+                return Ok(());
+            }
+            let n: u32 = db!(ctx).get_state(&tries)?.and_then(|x| x.parse().ok()).unwrap_or(0) + 1;
+            db!(ctx).set_state(&tries, &n.to_string())?;
+            if n >= 3 { Err(e.context("AI sudah tiga kali gagal mengedit klip ini")) } else { Err(crate::anim::Waiting(format!("AI belum berhasil mengedit klip ini: {e:#}")).into()) }
+        }
+    }
+}
+
+/// Teks rencananya mirip klip sebelumnya.
+fn task_copies(ctx: &Ctx, clip: i64, plan: &Plan) -> Result<bool> {
+    let past = crate::studio::past(&db!(ctx), clip)?;
+    Ok([Some(&plan.hook), plan.title.as_ref()].into_iter().flatten().any(|x| past.iter().any(|p| copywriting::similar(p, x))))
+}
+
+/// Klip yang belum jadi: menunggu AI, atau gagal.
+fn unfinished(ctx: &Ctx, clip: i64, run: Option<i64>, e: &anyhow::Error) -> Result<()> {
+    let db = db!(ctx);
+    let m = format!("{e:#}");
+    let wait = e.downcast_ref::<crate::anim::Waiting>().is_some();
+    db.set_clip_status(clip, if wait { ClipStatus::Waiting } else { ClipStatus::Failed }, &m)?;
+    if wait {
+        db.flow(&crate::db::cycle(run, clip), "tunggu", "info", &format!("Klip {clip} menunggu AI, nanti dilanjutkan sendiri. {m}"))?;
+    }
+    if let Some(r) = run {
+        db.set_run_status(r, if wait { RunStatus::Waiting } else { RunStatus::Failed }, &m)?;
+    }
+    Ok(())
+}
+
+/// Klip yang menunggu AI didahulukan, termasuk antrean lama yang teksnya masih kalimat bawaan dan belum terkirim.
+async fn resume(ctx: &Ctx, run: i64) -> Result<Option<i64>> {
+    let mine = &ctx.settings.automation;
+    let row = {
+        let db = db!(ctx);
+        let mut l = db.clips_with_status(ClipStatus::Waiting)?;
+        for c in db.clips_with_status(ClipStatus::Queued)?.into_iter().filter(|c| c.kind == "auto") {
+            let hook = c.plan_json.as_deref().and_then(|p| serde_json::from_str::<Plan>(p).ok()).map(|p| p.hook).unwrap_or_default();
+            let sent: i64 = db.conn.query_row("SELECT COUNT(*) FROM publications WHERE clip_id=?1 AND (status<>'queued' OR submitted_at IS NOT NULL)", [c.id], |r| r.get(0))?;
+            if sent == 0 && copywriting::generic(&hook) && c.title.as_deref().is_some_and(copywriting::generic) {
+                l.push(c);
+            }
+        }
+        let mut pick = None;
+        for c in l {
+            if matches!(c.kind.as_str(), "manual" | URL_KIND) || db.clip_automation(c.id)? == *mine {
+                pick = Some(c);
+                break;
+            }
+        }
+        // Diambil selagi database terkunci, supaya tidak dikerjakan dua automation.
+        if let Some(c) = &pick {
+            db.set_clip_status(c.id, ClipStatus::Rendering, "Dilanjutkan: AI sudah bisa dipakai")?;
+            db.set_run_status(run, RunStatus::Rendering, &format!("Melanjutkan klip {} yang menunggu AI", c.id))?;
+            db.flow(&format!("r{run}"), "pilih", "ok", &format!("Klip {} menunggu AI, jadi diselesaikan dulu sebelum mencari yang baru", c.id))?;
+        }
+        pick
+    };
+    let Some(c) = row else { return Ok(None) };
+    if let Err(e) = produce(ctx, c.id).await {
+        unfinished(ctx, c.id, c.run_id, &e)?;
+        return Err(e);
+    }
+    db!(ctx).set_run_status(run, RunStatus::ClipReady, &format!("Klip {} selesai", c.id))?;
+    Ok(Some(c.id))
 }
 
 /// saran.md yang gagal ditulis tidak boleh menghentikan pembuatan klip.
@@ -701,17 +962,18 @@ pub async fn manual(ctx: &Ctx, r: &ManualRequest) -> Result<i64> {
         Some(p) => {
             let t = media::load_transcript(&p)?;
             let req = PlanRequest {
-                source_id: &stem, title: &stem, channel: "", rule: &ChannelRule::General, anchor: Some(r.at), media_duration: Some(duration), hint: None,
+                source_id: &stem, title: &stem, channel: "", topic: false, rule: &ChannelRule::General, anchor: Some(r.at), media_duration: Some(duration), hint: None,
             };
             (timeline::plan(s, &s.work_dir.join("rencana"), &t, &req).await?.0, t)
         }
         None => match listen(s, &r.path, r.at - lim.max, r.at + lim.max).await {
             Ok(t) if !t.words.is_empty() => {
                 let req = PlanRequest {
-                    source_id: &stem, title: &stem, channel: "", rule: &ChannelRule::General, anchor: Some(r.at), media_duration: Some(duration), hint: None,
+                    source_id: &stem, title: &stem, channel: "", topic: false, rule: &ChannelRule::General, anchor: Some(r.at), media_duration: Some(duration), hint: None,
                 };
                 match timeline::plan(s, &s.work_dir.join("rencana"), &t, &req).await {
                     Ok((p, _)) => (p, t),
+                    Err(e) if e.is::<crate::anim::Waiting>() => return Err(e),
                     Err(_) => (plan_without_transcript(r.at, duration, &lim), t),
                 }
             }
@@ -720,12 +982,17 @@ pub async fn manual(ctx: &Ctx, r: &ManualRequest) -> Result<i64> {
     };
     if !r.hook.trim().is_empty() {
         plan.hook = r.hook.trim().into();
+        plan.own_hook = true;
     }
-    plan.title = Some(if r.title.trim().is_empty() { stem } else { r.title.trim().into() });
+    plan.own_title = !r.title.trim().is_empty();
+    if plan.own_title {
+        plan.title = Some(r.title.trim().into());
+    }
+    plan.title.get_or_insert(stem);
     let id = db!(ctx).create_clip(None, "manual", None, None, Some(&r.path.to_string_lossy()), &serde_json::to_string(&plan)?)?;
     save_transcript(s, id, &transcript)?;
     if let Err(e) = produce(ctx, id).await {
-        db!(ctx).set_clip_status(id, ClipStatus::Failed, &format!("{e:#}"))?;
+        unfinished(ctx, id, None, &e)?;
         return Err(e);
     }
     Ok(id)
@@ -813,11 +1080,12 @@ async fn url_clip(ctx: &Ctx, run: i64, id: &str, at: Option<f64>) -> Result<i64>
     }
     refresh_advice(ctx);
     let made = timeline::plan(s, &s.work_dir.join("rencana"), &transcript, &PlanRequest {
-        source_id: id, title: &entry.title, channel: &name, rule: &rule, anchor: at, media_duration: duration, hint: Some(&hint),
+        source_id: id, title: &entry.title, channel: &name, topic: entry.channel_id.starts_with(crate::config::TOPIC), rule: &rule, anchor: at, media_duration: duration, hint: Some(&hint),
     })
     .await;
     let plan = match (made, at, duration) {
         (Ok((p, _)), ..) => p,
+        (Err(e), ..) if e.is::<crate::anim::Waiting>() => return Err(e),
         (Err(_), Some(a), Some(d)) => plan_without_transcript(a, d, &lim),
         (Err(e), ..) => return Err(e.context("belum ketemu momen yang utuh. Coba isi menit momennya")),
     };
@@ -834,7 +1102,7 @@ async fn url_clip(ctx: &Ctx, run: i64, id: &str, at: Option<f64>) -> Result<i64>
     };
     save_transcript(s, clip, &transcript)?;
     if let Err(e) = produce(ctx, clip).await {
-        db!(ctx).set_clip_status(clip, ClipStatus::Failed, &format!("{e:#}"))?;
+        unfinished(ctx, clip, None, &e)?;
         return Err(e.context("render klip"));
     }
     Ok(clip)
@@ -926,28 +1194,29 @@ pub async fn recover(ctx: &Ctx) -> Result<Vec<i64>> {
         match produce(ctx, c.id).await {
             Ok(()) => done.push(c.id),
             Err(e) => {
-                let db = db!(ctx);
-                let m = format!("{e:#}");
-                db.set_clip_status(c.id, ClipStatus::Failed, &m)?;
-                if let Some(r) = c.run_id {
-                    db.set_run_status(r, RunStatus::Failed, &m)?;
-                }
+                unfinished(ctx, c.id, c.run_id, &e)?;
             }
         }
     }
     Ok(done)
 }
 
-/// Tutup pekerjaan yang dihentikan pengguna.
-pub fn mark_stopped(db: &SharedDb) -> Result<()> {
+/// Tutup pekerjaan yang dihentikan pengguna; `only` = hanya milik automation ini.
+pub fn mark_stopped(db: &SharedDb, only: Option<&str>) -> Result<()> {
     let db = db.lock().unwrap();
     for st in [ClipStatus::Planned, ClipStatus::Rendering] {
         for c in db.clips_with_status(st)? {
+            if only.is_some_and(|a| db.clip_automation(c.id).is_ok_and(|x| x != a)) {
+                continue;
+            }
             db.set_clip_status(c.id, ClipStatus::Failed, "Dihentikan pengguna")?;
             db.flow(&crate::db::cycle(c.run_id, c.id), "selesai", "salah", "Dihentikan pengguna")?;
         }
     }
     for (id, _) in db.unfinished_runs()? {
+        if only.is_some_and(|a| db.run_automation(id).is_ok_and(|x| x != a)) {
+            continue;
+        }
         db.set_run_status(id, RunStatus::Interrupted, "Dihentikan pengguna")?;
         db.flow(&format!("r{id}"), "selesai", "salah", "Dihentikan pengguna")?;
     }

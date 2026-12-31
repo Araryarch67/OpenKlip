@@ -4,18 +4,18 @@ import QtQuick.Layouts
 import openklip
 
 // Panduan awal: satu hal per layar, dan selalu jelas tombol mana yang dipencet.
-// `Store.panduan` membukanya lagi langsung di bagian tertentu: awal, youtube, atau meta.
+// `Store.panduan` membukanya lagi langsung di bagian tertentu: awal, youtube, facebook, atau instagram.
 Rectangle {
     id: root
     color: Theme.bg
     readonly property string bagian: Store.panduan
-    readonly property bool sendirian: bagian === "youtube" || bagian === "meta"
+    readonly property bool sendirian: ["youtube", "facebook", "instagram"].includes(bagian)
     property string tujuan: sendirian ? bagian : ""
     readonly property var ytLayar: ["yt1", "yt2", "yt3"]
     readonly property var metaLayar: ["fb1", "fb2", "fb3", "fb4", "fb5"]
     readonly property var layar: {
-        const l = tujuan === "youtube" ? ytLayar : tujuan === "meta" ? metaLayar : []
-        return sendirian ? l : ["halo", "alat", "kanal", "izin", "posting"].concat(l, ["selesai"])
+        const l = tujuan === "youtube" ? ytLayar : tujuan ? metaLayar : []
+        return sendirian ? l : ["halo", "alat", "ai", "kanal", "izin", "posting"].concat(l, ["selesai"])
     }
     property int n: 0
     readonly property string kini: layar[Math.min(n, layar.length - 1)]
@@ -29,7 +29,9 @@ Rectangle {
     readonly property var aktif: Store.settings.channels.filter(c => c.enabled)
     function akun(p) { return Store.accounts.filter(a => p.includes(a.platform) && a.active) }
     readonly property var kanalYt: akun(["youtube"])
-    readonly property var halamanFb: akun(["facebook", "instagram"])
+    readonly property bool ig: tujuan === "instagram"
+    readonly property var halamanFb: akun([ig ? "instagram" : "facebook"])
+    function sebut(p) { return akun([p]).map(a => a.name).join(", ") }
     // Layar yang selesai dengan sendirinya langsung lanjut setelah centangnya sempat terlihat.
     readonly property bool beres: kini === "alat" && alatSiap
     onBeresChanged: if (beres && !diam.running) lanjutSendiri.restart()
@@ -117,6 +119,28 @@ Rectangle {
                 Denyut { visible: root.alatSiap && !root.memasang; text: "Lanjut"; onClicked: root.maju() }
                 Timer { running: root.kini === "alat" && Store.tools.length > 0 && !root.alatSiap && !root.memasang; interval: 8000; repeat: true; onTriggered: Store.call("tools.check") }
             }
+            Layar { nama: "ai"
+                readonly property var ada: Store.ai.found
+                readonly property bool siap: Store.ai.ok === true && !!Store.settings.ai_planner
+                Judul { text: parent.siap ? "AI-mu siap bekerja" : parent.ada.length ? "Sambungkan AI-mu" : "Punya ChatGPT atau Claude?" }
+                Ket { text: "AI yang memilih momen, mengedit klip, dan menulis judul serta caption dengan riset SEO. OpenKlip memakai langganan yang sudah kamu punya, tanpa biaya tambahan." }
+                Kotak { visible: parent.ada.length > 0
+                    Repeater { model: Store.ai.found; delegate: Beres { required property var modelData; text: modelData.name + " ditemukan" } } }
+                Kotak { visible: !parent.ada.length
+                    Txt { text: "Pasang salah satu, masuk dengan akunmu di sana, lalu kembali ke sini. OpenKlip menemukannya sendiri."; font.pixelSize: 15; Layout.fillWidth: true }
+                    Flow { Layout.fillWidth: true; spacing: 8
+                        Btn { text: "ChatGPT"; ikon: "unduh"; onClicked: Store.web("https://chatgpt.com/download") }
+                        Btn { text: "Claude Code"; ikon: "unduh"; onClicked: Store.web("https://claude.com/claude-code") }
+                        Btn { text: "Antigravity"; ikon: "unduh"; onClicked: Store.web("https://antigravity.google/download") } } }
+                Tunggu { visible: !parent.ada.length; text: "Menunggu aplikasi AI terpasang…" }
+                Tunggu { visible: parent.ada.length > 0 && Store.preparing; text: "Bertanya ke AI-mu…" }
+                Denyut { visible: parent.ada.length > 0 && !parent.siap && !Store.preparing; text: Store.ai.ok === false ? "Coba lagi" : "Coba AI-nya"; onClicked: { root.galat = ""; if (Store.simpan({ai_planner: true})) Store.call("ai.test") } }
+                Denyut { visible: parent.siap; text: "Lanjut"; onClicked: root.maju() }
+                Btn { visible: Store.ai.ok === false && !parent.siap && !Store.preparing; text: "Tetap pakai AI ini, lanjut"; onClicked: root.maju() }
+                Btn { visible: !parent.siap; flat2: true; text: "Pakai tanpa AI"; onClicked: { if (Store.simpan({ai_planner: false})) root.maju() } }
+                Txt { visible: !parent.siap; dim: true; font.pixelSize: 13; Layout.fillWidth: true; text: "Tanpa AI klip tetap jadi, tapi momennya dicari dari ucapan yang ramai dan teksnya diambil dari ucapan itu. Bisa dinyalakan kapan saja di Pengaturan, bagian AI." }
+                Timer { running: root.kini === "ai" && !Store.ai.found.length; interval: 5000; repeat: true; onTriggered: Store.call("tools.check") }
+            }
             Layar { nama: "kanal"
                 Judul { text: "Mau ambil klip dari siapa?" }
                 Ket { text: "Pencet nama channelnya. Yang menyala yang dipakai." }
@@ -125,6 +149,8 @@ Rectangle {
                         delegate: Btn { required property var modelData; required property int index; text: modelData.name; ikon: modelData.enabled ? "cek" : "tambah"; on: modelData.enabled; onClicked: root.kanal(index, {enabled: !modelData.enabled}) } } }
                 Isian { id: al; label: "Channel lain? Tempel alamat YouTube-nya di sini"; placeholder: "https://www.youtube.com/@nama"
                     pilihan: Btn { text: "Tambah"; enabled: Store.kanalSah(al.text); onClicked: if (Store.tambahKanal(al.text)) al.text = "" } }
+                Isian { id: tp; label: "Atau ikuti topik yang sedang ramai"; placeholder: "Misalnya Prabowo"; bantu: "OpenKlip mencari live yang sudah selesai tentang topik itu"
+                    pilihan: Btn { text: "Tambah"; enabled: tp.text.trim().length > 2; onClicked: if (Store.tambahTopik(tp.text)) tp.text = "" } }
                 Denyut { text: "Lanjut"; enabled: root.aktif.length > 0; onClicked: root.maju() }
             }
             Layar { nama: "izin"
@@ -139,9 +165,10 @@ Rectangle {
             Layar { nama: "posting"
                 Judul { text: "Mau posting ke mana?" }
                 Ket { text: "Boleh dilewati. Klipnya tetap jadi dan tersimpan di komputermu." }
-                Pilihan { judul: "YouTube Shorts"; ikon: "klip"; utama: !root.kanalYt.length; ket: root.kanalYt.length ? "Tersambung: " + root.kanalYt.map(a => a.name).join(", ") : "Paling gampang, sekitar lima menit"; onClicked: { root.tujuan = "youtube"; root.n = Store.apps.google ? 7 : 5 } }
-                Pilihan { judul: "Facebook dan Instagram"; ikon: "gambar"; ket: root.halamanFb.length ? "Tersambung: " + root.halamanFb.map(a => a.name).join(", ") : "Lebih panjang. Butuh Halaman Facebook"; onClicked: { root.tujuan = "meta"; root.n = Store.apps.meta ? 9 : 5 } }
-                Pilihan { judul: "Nanti saja"; ikon: "kalender"; utama: root.kanalYt.length + root.halamanFb.length > 0; ket: "Lanjut dan coba buat klip dulu"; onClicked: { root.tujuan = ""; root.n = 5 } }
+                Pilihan { judul: "YouTube Shorts"; ikon: "klip"; utama: !root.kanalYt.length; ket: root.kanalYt.length ? "Tersambung: " + root.kanalYt.map(a => a.name).join(", ") : "Paling gampang, sekitar lima menit"; onClicked: { root.tujuan = "youtube"; root.n = Store.apps.google ? 8 : 6 } }
+                Pilihan { judul: "Facebook Reels"; ikon: "gambar"; ket: root.sebut("facebook") ? "Tersambung: " + root.sebut("facebook") : "Lebih panjang. Butuh Halaman Facebook"; onClicked: { root.tujuan = "facebook"; root.n = Store.apps.meta ? 10 : 6 } }
+                Pilihan { judul: "Instagram Reels"; ikon: "gambar"; ket: root.sebut("instagram") ? "Tersambung: " + root.sebut("instagram") : Store.apps.meta ? "Kuncinya sudah ada, tinggal masuk" : "Butuh akun profesional yang terhubung ke Halaman Facebook"; onClicked: { root.tujuan = "instagram"; root.n = Store.apps.meta ? 10 : 6 } }
+                Pilihan { judul: "Nanti saja"; ikon: "kalender"; utama: root.akun(["youtube", "facebook", "instagram"]).length > 0; ket: "Lanjut dan coba buat klip dulu"; onClicked: { root.tujuan = ""; root.n = 6 } }
             }
 
             // ---------- YouTube ----------
@@ -188,10 +215,10 @@ Rectangle {
                 Denyut { text: "Sudah kupencet"; tunjuk: parent.dibuka; primary: parent.dibuka; onClicked: root.maju() }
             }
             Layar { nama: "yt3"
-                readonly property bool menunggu: !!Store.linking && Store.linking.app === "google"
+                readonly property bool menunggu: !!Store.linking && Store.linking.app === "youtube"
                 Judul { text: root.kanalYt.length ? "YouTube sudah tersambung" : "Terakhir, masuk ke YouTube" }
                 Ket { visible: !root.kanalYt.length; text: "Halaman Google terbuka di browser. Setelah selesai, layar ini berubah sendiri." }
-                Denyut { visible: !root.kanalYt.length && !parent.menunggu; text: "Masuk dengan Google"; onClicked: root.sambung("google") }
+                Denyut { visible: !root.kanalYt.length && !parent.menunggu; text: "Masuk dengan Google"; onClicked: root.sambung("youtube") }
                 Kotak { visible: !root.kanalYt.length; Perintah { isi: [{t: "Pilih akun Google yang sama dengan tadi"}, {t: "Centang semua izin yang diminta"}, {t: "Pencet", k: "Continue"}] } }
                 Txt { visible: !root.kanalYt.length && root.caraLama; dim: true; font.pixelSize: 14; Layout.fillWidth: true; text: "Kalau muncul peringatan aplikasinya belum diverifikasi, itu aplikasi buatanmu sendiri. Pencet Advanced, lalu lanjutkan." }
                 Tunggu { visible: parent.menunggu; text: "Menunggu kamu selesai di browser…" }
@@ -211,7 +238,7 @@ Rectangle {
             Layar { nama: "fb1"
                 property bool dibuka: false
                 Judul { text: "Daftar jadi developer Meta" }
-                Ket { text: "Gratis. Meta mewajibkan ini untuk aplikasi yang memposting ke Facebook dan Instagram. Kamu butuh Halaman Facebook, dan akun Instagram profesional yang terhubung ke Halaman itu." }
+                Ket { text: "Gratis. Meta mewajibkan ini untuk aplikasi yang memposting ke Facebook atau Instagram, dan cukup sekali untuk keduanya. " + (root.ig ? "Kamu butuh akun Instagram profesional (kreator atau bisnis) yang terhubung ke Halaman Facebook." : "Kamu butuh Halaman Facebook; akun pribadi tidak bisa.") }
                 Denyut { text: "Buka halaman pendaftaran"; ikon: "tautan"; tunjuk: !parent.dibuka; primary: !parent.dibuka; onClicked: { parent.dibuka = true; Store.web("https://developers.facebook.com/async/registration") } }
                 Kotak { Perintah { isi: [{t: "Masuk dengan akun Facebook pengelola Halamanmu"}, {t: "Setujui ketentuannya, pencet", k: "Next"}, {t: "Isi nomor HP dan email, lalu masukkan kode yang dikirim"}, {t: "Pilih pekerjaan apa saja yang cocok"}] } }
                 Denyut { text: "Sudah daftar"; tunjuk: parent.dibuka; primary: parent.dibuka; onClicked: root.maju() }
@@ -221,7 +248,7 @@ Rectangle {
                 Judul { text: "Buat aplikasinya" }
                 Ket { text: "Ini cuma wadah supaya OpenKlip boleh memposting atas namamu." }
                 Denyut { text: "Buka halaman pembuatan"; ikon: "tautan"; tunjuk: !parent.dibuka; primary: !parent.dibuka; onClicked: { parent.dibuka = true; Store.web("https://developers.facebook.com/apps/creation/") } }
-                Kotak { Perintah { isi: [{t: "Isi nama bebas dan emailmu, lalu", k: "Next"}, {t: "Centang", k: "Manage everything on your Page"}, {t: "Kalau punya Instagram, centang juga pilihan yang menyebut Instagram, lalu", k: "Next"}, {t: "Pilih", k: "I don't want to connect a business portfolio yet"}, {t: "Pencet Next sampai muncul", k: "Go to dashboard"}] } }
+                Kotak { Perintah { isi: [{t: "Isi nama bebas dan emailmu, lalu", k: "Next"}, {t: "Centang", k: "Manage everything on your Page"}, {t: root.ig ? "Centang juga pilihan yang menyebut Instagram, lalu" : "Kalau nanti mau Instagram juga, centang sekalian pilihan yang menyebut Instagram, lalu", k: "Next"}, {t: "Pilih", k: "I don't want to connect a business portfolio yet"}, {t: "Pencet Next sampai muncul", k: "Go to dashboard"}] } }
                 Denyut { text: "Sudah jadi"; tunjuk: parent.dibuka; primary: parent.dibuka; onClicked: root.maju() }
             }
             Layar { nama: "fb3"
@@ -230,7 +257,7 @@ Rectangle {
                 Ket { text: "Izin inilah yang membolehkan OpenKlip mengirim video." }
                 Denyut { text: "Buka daftar aplikasi"; ikon: "tautan"; tunjuk: !parent.dibuka; primary: !parent.dibuka; onClicked: { parent.dibuka = true; Store.web("https://developers.facebook.com/apps/") } }
                 Kotak { Perintah { isi: [{t: "Klik aplikasimu, lalu di menu kiri pilih", k: "Use cases"}, {t: "Buka tiap use case. Di sebelah izin-izin di bawah ini, pencet", k: "Add"}] }
-                    Txt { Layout.fillWidth: true; Layout.leftMargin: 12; font.pixelSize: 14; font.family: "monospace"; text: "pages_show_list\npages_read_engagement\npages_manage_posts\nbusiness_management\ninstagram_basic\ninstagram_content_publish" } }
+                    Txt { Layout.fillWidth: true; Layout.leftMargin: 12; font.pixelSize: 14; font.family: "monospace"; text: ["pages_show_list", "pages_read_engagement", "business_management"].concat(root.ig ? ["instagram_basic", "instagram_content_publish"] : ["pages_manage_posts"]).join("\n") } }
                 Denyut { text: "Sudah kutambahkan"; tunjuk: parent.dibuka; primary: parent.dibuka; onClicked: root.maju() }
             }
             Layar { nama: "fb4"
@@ -244,10 +271,11 @@ Rectangle {
                 Btn { visible: Store.apps.meta; text: "Pakai kode yang sudah tersimpan"; onClicked: root.maju() }
             }
             Layar { nama: "fb5"
-                readonly property bool menunggu: !!Store.linking && Store.linking.app === "meta"
-                Judul { text: root.halamanFb.length ? "Sudah tersambung" : "Terakhir, masuk ke Facebook" }
-                Denyut { visible: !root.halamanFb.length && !parent.menunggu; text: "Masuk dengan Facebook"; onClicked: root.sambung("meta") }
-                Kotak { visible: !root.halamanFb.length; Perintah { isi: [{t: "Masuk dengan akun Facebook yang sama"}, {t: "Centang Halaman dan akun Instagram yang mau dipakai"}, {t: "Setujui semua izinnya sampai selesai"}] } }
+                readonly property bool menunggu: !!Store.linking && Store.linking.app === root.tujuan
+                Judul { text: root.halamanFb.length ? (root.ig ? "Instagram sudah tersambung" : "Facebook sudah tersambung") : root.ig ? "Terakhir, sambungkan Instagram" : "Terakhir, masuk ke Facebook" }
+                Ket { visible: root.ig && !root.halamanFb.length; text: "Yang terbuka memang halaman Facebook. Meta hanya membolehkan aplikasi mengunggah video dari komputer ke Instagram lewat situ." }
+                Denyut { visible: !root.halamanFb.length && !parent.menunggu; text: "Masuk dengan Facebook"; onClicked: root.sambung(root.tujuan) }
+                Kotak { visible: !root.halamanFb.length; Perintah { isi: [{t: "Masuk dengan akun Facebook yang sama"}, {t: root.ig ? "Centang akun Instagram yang mau dipakai, dan Halaman yang terhubung dengannya" : "Centang Halaman yang mau dipakai"}, {t: "Setujui semua izinnya sampai selesai"}] } }
                 Tunggu { visible: parent.menunggu; text: "Menunggu kamu selesai di browser…" }
                 Row { visible: parent.menunggu; spacing: 8; Btn { text: "Buka lagi halamannya"; ikon: "tautan"; onClicked: Store.web(Store.linking.url) } Btn { text: "Batal"; onClicked: Store.call("accounts.cancel") } }
                 Kotak { visible: root.halamanFb.length > 0
@@ -264,6 +292,7 @@ Rectangle {
                     Beres { visible: root.alatSiap; text: "Alat lengkap" }
                     Txt { visible: !root.alatSiap; color: Theme.warn; font.pixelSize: 15; Layout.fillWidth: true; text: "Alat wajib belum lengkap" }
                     Beres { text: root.aktif.length + " channel dipakai" }
+                    Beres { visible: !!Store.settings.ai_planner && Store.ai.found.length > 0; text: Store.ai.found.length ? "Diedit oleh " + Store.ai.found[0].name : "" }
                     Beres { visible: root.kanalYt.length + root.halamanFb.length > 0; text: "Tersambung ke " + root.kanalYt.concat(root.halamanFb).map(a => a.name).join(", ") } }
                 Ket { text: parent.bisa ? "OpenKlip mencari momen seru, mengeditnya, lalu menyimpan klipnya. Biasanya beberapa menit. " + (parent.langsung ? "Begitu selesai, klipnya langsung diposting ke akun di atas." : "Tidak ada yang diposting sebelum kamu menyuruhnya.") : !root.alatSiap ? "Tanpa alat itu, OpenKlip belum bisa membuat atau mengekspor video." : "Buka Editor untuk mengedit videomu sendiri, atau nyalakan izin channel supaya klip dibuat otomatis." }
                 readonly property bool tersambung: root.kanalYt.length + root.halamanFb.length > 0
@@ -288,7 +317,7 @@ Rectangle {
             width: Math.min(parent.width - 60, 680); x: (parent.width - width) / 2
             Btn { text: "Kembali"; ikon: "kiri"; visible: root.n > 0; onClicked: root.mundur() }
             Item { Layout.fillWidth: true }
-            Btn { flat2: true; visible: root.kini !== "selesai"; text: root.sendirian ? "Tutup panduan" : root.tujuan && root.n > 4 ? "Lewati, sambungkan nanti" : "Lewati panduan"; onClicked: { if (!root.sendirian && root.tujuan && root.n > 4) { root.tujuan = ""; root.n = 5 } else root.tutup() } }
+            Btn { flat2: true; visible: root.kini !== "selesai"; text: root.sendirian ? "Tutup panduan" : root.tujuan && root.n > 4 ? "Lewati, sambungkan nanti" : "Lewati panduan"; onClicked: { if (!root.sendirian && root.tujuan && root.n > 4) { root.tujuan = ""; root.n = 6 } else root.tutup() } }
         }
     }
 }

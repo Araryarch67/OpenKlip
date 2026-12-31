@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 license = "GPL-3.0-only"
 repository = "https://github.com/Araryarch67/OpenKlip"
@@ -17,3 +17,10 @@ chrono = { version = "0.4", features = ["serde"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "process", "fs", "io-util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Pendeteksi wajah terlalu lambat tanpa optimasi, juga saat tes.
+[profile.dev.package]
+tract-core = { opt-level = 3 }
+tract-linalg = { opt-level = 3 }
+tract-data = { opt-level = 3 }
+ndarray = { opt-level = 3 }

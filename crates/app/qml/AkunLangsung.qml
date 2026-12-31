@@ -2,17 +2,17 @@ import QtQuick
 import QtQuick.Layouts
 import openklip
 
-// Satu cara masuk (Google atau Meta): menyiapkan aplikasi, menyambungkan, dan daftar akunnya.
+// Satu platform: menyiapkan aplikasinya, menyambungkan, dan daftar akunnya. Facebook dan Instagram memakai aplikasi Meta yang sama, tapi disambungkan sendiri-sendiri.
 Kartu {
     id: root
     property string aplikasi   // google | meta
     property var platform: []
     property string siapkan    // penjelasan sebelum aplikasi diatur
-    readonly property string panduan: aplikasi === "google" ? "youtube" : "meta"
+    readonly property string panduan: platform[0] || ""
     readonly property bool siap: !!Store.apps[aplikasi]
-    readonly property bool menunggu: !!Store.linking && Store.linking.app === aplikasi
+    readonly property bool menunggu: !!Store.linking && Store.linking.app === panduan
     readonly property var akun: Store.accounts.filter(a => platform.includes(a.platform))
-    function sambung() { const r = Store.call("accounts.connect", {platform: aplikasi}); if (r) Store.web(r.url) }
+    function sambung() { const r = Store.call("accounts.connect", {platform: panduan}); if (r) Store.web(r.url) }
     // Akun yang dipakai klip otomatis; boleh lebih dari satu.
     function pakai(a, on) {
         const m = Object.assign({}, Store.settings.accounts), l = (m[a.platform] || []).filter(i => i !== a.id)

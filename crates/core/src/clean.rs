@@ -70,7 +70,7 @@ pub fn delete(db: &Db, s: &Settings, id: i64) -> Result<u64> {
     }
     db.conn.execute("DELETE FROM revisions WHERE clip_id=?1", [id])?;
     db.conn.execute("UPDATE clips SET gone=1,output_path=NULL,doc_json=NULL WHERE id=?1", params![id])?;
-    std::fs::remove_file(crate::upload::tidy_path(s, id)).ok();
+    crate::upload::forget_tidy(s, id);
     Ok(freed + sweep(db, s)?)
 }
 

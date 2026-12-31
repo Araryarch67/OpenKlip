@@ -42,6 +42,21 @@ Laman {
         }
     }
 
+    Rectangle {
+        visible: !!Store.settings.ai_planner && (!!Store.ai.note || Store.ai.waiting > 0 || Store.ai.ok === false)
+        Layout.fillWidth: true
+        implicitHeight: tg.implicitHeight + 36; radius: 28; color: Theme.panel; border { width: 2; color: Theme.warn }
+        RowLayout {
+            id: tg
+            anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 22; rightMargin: 22 }
+            spacing: 16
+            ColumnLayout { spacing: 4; Layout.fillWidth: true
+                Txt { text: Store.ai.waiting ? Store.ai.waiting + " klip menunggu AI" : "AI belum bisa dipakai"; bold: true; font.pixelSize: 18; Layout.fillWidth: true }
+                Txt { dim: true; font.pixelSize: 14; Layout.fillWidth: true; text: (Store.ai.note ? Store.ai.note + ". " : "") + "Klip dilanjutkan sendiri begitu AI bisa dipakai lagi. Tidak ada yang diganti teks bawaan." } }
+            Btn { text: "Coba sekarang"; ikon: "segar"; enabled: !Store.preparing; onClicked: Store.call("ai.test") }
+        }
+    }
+
     // ---------- sedang bekerja ----------
     Kartu {
         visible: !!Store.job
@@ -52,12 +67,12 @@ Laman {
                     Ikon { anchors.centerIn: parent; name: "putar"; size: 28; color: Theme.accent
                         RotationAnimation on rotation { running: !!Store.job && root.visible; loops: Animation.Infinite; from: 0; to: 360; duration: 2400 } } }
                 ColumnLayout { spacing: 4; Layout.fillWidth: true
-                    Txt { text: Store.job ? Store.job.label : ""; bold: true; font.pixelSize: 20; Layout.fillWidth: true }
+                    Txt { text: Store.jobs.map(j => j.label).join("\n"); bold: true; font.pixelSize: 20; Layout.fillWidth: true }
                     Txt { text: root.catatan ? root.catatan.message : ""; dim: true; font.pixelSize: 14; Layout.fillWidth: true; maximumLineCount: 2; elide: Text.ElideRight } } }
             Txt { text: "Kamu tidak perlu pencet apa-apa. Tunggu saja, nanti klipnya muncul di sini."; font.pixelSize: 15; Layout.fillWidth: true }
             Row { spacing: 8
                 Btn { text: "Lihat langkahnya"; ikon: "putar"; onClicked: Store.page = "Alur" }
-                Btn { text: "Hentikan"; ikon: "tutup"; danger: true; onClicked: Store.call("run.stop") } }
+                Btn { text: Store.jobs.length > 1 ? "Hentikan semua" : "Hentikan"; ikon: "tutup"; danger: true; onClicked: Store.call("run.stop") } }
         }
     }
 

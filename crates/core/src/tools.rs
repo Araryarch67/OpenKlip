@@ -189,7 +189,7 @@ pub async fn check(s: &Settings) -> Vec<Tool> {
         t("docker", "Docker", "Menjalankan OpenPost gratis di komputer ini", false, dk, win, "https://www.docker.com/products/docker-desktop/"),
         t("whisper", "Teks otomatis", "Mengubah ucapan jadi subtitle di komputer ini (unduhan 148 MB)", false,
             speech.clone().filter(|_| model), speech.is_some() || win, "https://github.com/ggml-org/whisper.cpp"),
-        t("ai", "Claude Code, Codex, atau Antigravity CLI", "Menulis naskah animasi. Memakai kuota akunmu sendiri", false, ai.map(|a| anim::ai_name(a.0).to_string()), false, "https://claude.com/claude-code"),
+        t("ai", "ChatGPT desktop, Codex, Claude Code, atau Antigravity CLI", "Menulis naskah animasi. Memakai kuota akunmu sendiri", false, ai.map(|a| anim::ai_name(a.0).to_string()), false, "https://claude.com/claude-code"),
         t("skills", "Gaya animasi", "Mesin gambar untuk mode Animasi", false, skills, missing.is_empty(), anim::SKILLS_REPO),
     ];
     if half && let Some(x) = out.iter_mut().find(|x| x.id == "ffmpeg") {

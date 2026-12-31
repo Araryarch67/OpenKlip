@@ -42,8 +42,8 @@ ColumnLayout {
         }
         PilihBerkas { id: fs; jenis: "suara"; onDipilih: p => { Store.call("sfx.add", {path: p}); sfx.rev++ } }
         RowLayout { Txt { text: "Panjang klip"; dim: true } Pilih { value: Store.settings.target_content_seconds; opsi: [40, 60, 80].map(i => ({id: i, name: "sekitar " + i + " detik"})); onDipilih: i => root.s("target_content_seconds", i) } }
-        Saklar { text: "Pilih momen dengan AI (memakai kuota akun AI-mu)"; Layout.fillWidth: true; checked: !!Store.settings.ai_planner; onDiubah: on => root.s("ai_planner", on) }
-        RowLayout { Txt { text: "AI yang dipakai"; dim: true } Pilih { value: Store.settings.ai_tool; opsi: [{id: "auto", name: "Pilih otomatis"}, {id: "claude", name: "Claude Code"}, {id: "codex", name: "Codex"}, {id: "antigravity", name: "Antigravity CLI"}]; onDipilih: i => root.s("ai_tool", i) } }
+        Saklar { text: "AI yang mengedit: memilih momen, memoles klip, dan menulis semua teks (memakai kuota akun AI-mu)"; Layout.fillWidth: true; checked: !!Store.settings.ai_planner; onDiubah: on => root.s("ai_planner", on) }
+        RowLayout { Txt { text: "AI yang dipakai"; dim: true } Pilih { value: Store.settings.ai_tool; opsi: [{id: "auto", name: "Pilih otomatis"}, {id: "claude", name: "Claude Code"}, {id: "codex", name: "ChatGPT atau Codex"}, {id: "antigravity", name: "Antigravity CLI"}]; onDipilih: i => root.s("ai_tool", i) } }
         Saklar { text: "Riset SEO dan video ramai selama menunggu putaran berikutnya, lalu pakai hasilnya untuk judul, tagar, dan pilihan momen"; Layout.fillWidth: true; checked: !!Store.settings.seo_research_enabled; onDiubah: on => root.s("seo_research_enabled", on) }
         PilihBerkas { id: fd; property string kunci; jenis: "foto"; onDipilih: p => root.s(kunci, p) }
     }

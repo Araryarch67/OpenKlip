@@ -12,6 +12,10 @@ const ROUND: &str = "putaran_normal";
 
 /// Kapan video ini boleh mulai dikirim; `None` bila boleh sekarang.
 fn hold(db: &Db, s: &Settings, p: &PublicationRow, now: DateTime<Utc>) -> Result<Option<(DateTime<Utc>, String)>> {
+    let busy: i64 = db.conn.query_row("SELECT COUNT(*) FROM clips WHERE id=?1 AND status IN ('waiting_ai','rendering')", [p.clip_id], |r| r.get(0))?;
+    if busy > 0 {
+        return Ok(Some((now + Duration::minutes(5), "Klipnya sedang dikerjakan ulang oleh AI".into())));
+    }
     // Yang sudah mulai dikirim diselesaikan, tidak ditahan di tengah jalan.
     if p.submitted_at.is_some() || p.request_id.is_some() {
         return Ok(None);
@@ -42,26 +46,46 @@ pub fn rest_until(db: &Db) -> Option<DateTime<Utc>> {
     db.get_state(REST).ok().flatten().and_then(|t| t.parse().ok())
 }
 
-/// Putaran otomatis berikutnya dipakai untuk riset? Mengembalikan alasannya, dan mencatat hitungannya.
-pub fn rest(db: &Db, s: &Settings, next: DateTime<Utc>) -> Result<Option<String>> {
-    if s.rest_every == 0 || !s.seo_research_enabled {
-        return Ok(None);
-    }
+/// Yang dikerjakan putaran otomatis berikutnya, beserta alasannya.
+#[derive(Debug, PartialEq)]
+pub enum Turn {
+    Clip,
+    Research(String),
+    /// Antrean posting sudah cukup banyak: tidak membuat apa-apa dulu, posting tetap jalan.
+    Wait(String),
+}
+
+/// Sudah waktunya putaran riset, jadi putaran klip baru menunggu yang masih berjalan selesai dulu.
+pub fn study_next(db: &Db, s: &Settings, study: bool) -> bool {
+    study && s.rest_every > 0 && s.seo_research_enabled && db.get_state(ROUND).ok().flatten().and_then(|x| x.parse::<u32>().ok()).unwrap_or(0) >= s.rest_every
+}
+
+/// Tentukan giliran putaran ini. `study` = memang ada channel yang risetnya sudah waktunya diperbarui.
+/// Riset tidak pernah dua kali berturut-turut, supaya klip tetap dibuat.
+pub fn turn(db: &Db, s: &Settings, next: DateTime<Utc>, study: bool) -> Result<Turn> {
     let n: u32 = db.get_state(ROUND)?.and_then(|x| x.parse().ok()).unwrap_or(0);
     let waiting: u32 = if s.posts_per_hour == 0 || !s.publishing_enabled { 0 } else {
         db.conn.query_row("SELECT COUNT(DISTINCT p.clip_id) FROM publications p JOIN clips c ON c.id=p.clip_id WHERE c.kind='auto' AND p.status='queued' AND p.submitted_at IS NULL", [], |r| r.get(0))?
     };
-    let why = if n >= s.rest_every {
-        format!("{n} putaran sebelumnya membuat klip, jadi putaran ini dipakai untuk riset")
-    } else if waiting > 0 && waiting >= s.posts_per_hour {
-        format!("{waiting} klip masih mengantre posting, jadi putaran ini dipakai untuk riset")
-    } else {
-        db.set_state(ROUND, &(n + 1).to_string())?;
-        return Ok(None);
-    };
-    db.set_state(ROUND, "0")?;
-    db.set_state(REST, &next.to_rfc3339())?;
-    Ok(Some(why))
+    let research = s.rest_every > 0 && s.seo_research_enabled && study && n > 0;
+    let stock = (s.posts_per_hour * 3).max(4);
+    if waiting >= stock {
+        return Ok(Turn::Wait(format!("{waiting} klip masih mengantre posting, jadi belum perlu membuat klip baru")));
+    }
+    if research && n >= s.rest_every {
+        db.set_state(ROUND, "0")?;
+        // Posting ikut rehat hanya di giliran riset biasa. Saat antrean menumpuk posting justru harus jalan terus.
+        if waiting == 0 {
+            db.set_state(REST, &next.to_rfc3339())?;
+        }
+        return Ok(Turn::Research(format!("{n} putaran sebelumnya membuat klip, jadi putaran ini dipakai untuk riset")));
+    }
+    if research && waiting > 0 && waiting >= s.posts_per_hour {
+        db.set_state(ROUND, "0")?;
+        return Ok(Turn::Research(format!("{waiting} klip masih mengantre posting, jadi putaran ini dipakai untuk riset. Postingnya tetap jalan")));
+    }
+    db.set_state(ROUND, &(n + 1).to_string())?;
+    Ok(Turn::Clip)
 }
 
 #[cfg(test)]
@@ -106,16 +130,36 @@ mod tests {
     fn every_third_round_is_for_research() {
         let (db, s, now) = setup();
         let next = now + Duration::minutes(15);
-        let r: Vec<bool> = (0..6).map(|_| rest(&db, &s, next).unwrap().is_some()).collect();
+        let is = |t: Turn| matches!(t, Turn::Research(_));
+        let r: Vec<bool> = (0..6).map(|_| is(turn(&db, &s, next, true).unwrap())).collect();
         assert_eq!(r, [false, false, true, false, false, true]);
         // Selama rehat hanya yang diminta pengguna sendiri yang dikirim.
         let mut p = publication(&db, "yt:1", None);
         assert_eq!(hold(&db, &s, &p, now).unwrap().unwrap().0, next);
         p.by_user = true;
         assert!(hold(&db, &s, &p, now).unwrap().is_none());
-        // Antrean menumpuk: ikut jadi riset walau belum gilirannya.
+        // Dimatikan, atau semua risetnya masih baru: selalu membuat klip.
+        for _ in 0..5 {
+            assert_eq!(turn(&db, &Settings { rest_every: 0, ..s.clone() }, next, true).unwrap(), Turn::Clip);
+            assert_eq!(turn(&db, &s, next, false).unwrap(), Turn::Clip);
+        }
+    }
+
+    #[test]
+    fn a_queue_never_locks_itself() {
+        let (db, s, now) = setup();
+        let old = publication(&db, "yt:1", None);
         publication(&db, "yt:1", None);
-        assert!(rest(&db, &s, next).unwrap().unwrap().contains("mengantre"));
-        assert!(rest(&db, &Settings { rest_every: 0, ..s }, next).unwrap().is_none());
+        let next = now + Duration::minutes(15);
+        let l: Vec<Turn> = (0..8).map(|_| turn(&db, &s, next, true).unwrap()).collect();
+        assert!(l.windows(2).all(|w| !matches!((&w[0], &w[1]), (Turn::Research(_), Turn::Research(_)))), "{l:?}");
+        assert!(l.iter().filter(|t| **t == Turn::Clip).count() >= 4);
+        // Riset karena antrean tidak boleh menahan antrean itu sendiri.
+        assert!(hold(&db, &s, &old, now).unwrap().is_none());
+        for _ in 0..5 {
+            publication(&db, "yt:1", None);
+        }
+        assert!(matches!(turn(&db, &s, next, true).unwrap(), Turn::Wait(_)));
+        assert!(hold(&db, &s, &old, now).unwrap().is_none());
     }
 }
