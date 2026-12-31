@@ -68,6 +68,9 @@ fn fixture() -> FixtureData {
 }
 
 fn ctx(root: &Path) -> Ctx {
+    // Data aplikasi milik pengguna tidak boleh tersentuh; modelnya diunduh sekali ke folder uji.
+    static HOME: std::sync::Once = std::sync::Once::new();
+    HOME.call_once(|| unsafe { std::env::set_var("OPENKLIP_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("e2e-data")) });
     let settings = settings(root);
     let db = Db::open(&root.join("t.db")).unwrap();
     db.save_settings(&settings).unwrap();
@@ -373,6 +376,11 @@ async fn long_video_is_made_by_itself_and_reaches_its_length() {
     let i = render::probe(&c.settings, Path::new(r.output_path.as_deref().unwrap())).await.unwrap();
     assert_eq!((i.width, i.height), (1920, 1080));
     assert!(i.duration >= 180.0 && i.duration < 260.0, "{}", i.duration);
+    // Video biasa selalu punya thumbnail yang ikut diposting.
+    let plan: serde_json::Value = serde_json::from_str(r.plan_json.as_deref().unwrap()).unwrap();
+    assert_eq!(plan["thumbnails"].as_array().map(|l| l.len()), Some(3), "{}", plan["thumbnails"]);
+    let t = image::image_dimensions(plan["thumbnail"].as_str().unwrap()).unwrap();
+    assert_eq!(t, (1280, 720));
 }
 
 #[tokio::test]

@@ -209,6 +209,49 @@ Laman {
                 }
             }
             Kartu {
+                id: tmb
+                readonly property var pilihanT: root.k && root.k.thumbnails || []
+                readonly property bool lebar: !!root.k && !!root.k.regular
+                property int sibukUntuk: 0
+                readonly property bool sibuk: sibukUntuk > 0
+                function buat() {
+                    const i = root.idK; sibukUntuk = i
+                    const a = {id: i}; if (eThumb.text.trim() || pilihanT.length) a.text = eThumb.text.trim()
+                    Store.ask("thumbnail.make", a, r => { tmb.sibukUntuk = 0; if (r.note) Store.gagal(r.note); if (root.idK === i) eThumb.text = r.text }, e => { tmb.sibukUntuk = 0; Store.gagal(e) })
+                }
+                function isiTeks() { eThumb.text = pilihanT.length && pilihanT[0].text || "" }
+                Connections { target: root; function onIdKChanged() { tmb.isiTeks() } }
+                Component.onCompleted: isiTeks()
+                visible: !!root.k && !!root.k.output_path && (!root.terkunci || pilihanT.length > 0)
+                judul: "Thumbnail"
+                info: lebar ? "Orangnya dipotong dari latar lalu diberi teks. Yang dipilih ikut terpasang saat diposting ke YouTube." : "Shorts dan Reels memakai gambar dari videonya, jadi gambar ini untuk kamu pakai sendiri."
+                GridLayout {
+                    visible: tmb.pilihanT.length > 0
+                    Layout.fillWidth: true; columns: 3; columnSpacing: 10; rowSpacing: 10
+                    Repeater {
+                        model: tmb.pilihanT
+                        delegate: Rectangle {
+                            id: pt
+                            required property var modelData
+                            readonly property bool dipakai: !!root.k && root.k.thumbnail === modelData.path
+                            Layout.fillWidth: true; Layout.preferredWidth: 100; Layout.maximumWidth: tmb.lebar ? 320 : 150
+                            Layout.preferredHeight: width * (tmb.lebar ? 9 / 16 : 16 / 9)
+                            radius: Theme.r; color: Theme.hover
+                            Image { anchors { fill: parent; margins: 4 } source: Theme.url(pt.modelData.path); asynchronous: true; cache: false; sourceSize.width: 640; fillMode: Image.PreserveAspectFit; opacity: hp.hovered && !pt.dipakai ? 0.85 : 1 }
+                            Rectangle { anchors.fill: parent; radius: parent.radius; color: "transparent"; border { width: pt.dipakai ? 3 : 0; color: Theme.accent } }
+                            HoverHandler { id: hp; enabled: !root.terkunci; cursorShape: Qt.PointingHandCursor }
+                            TapHandler { enabled: !root.terkunci; onTapped: Store.call("thumbnail.use", {id: root.k.id, path: pt.dipakai ? "" : pt.modelData.path}) }
+                        }
+                    }
+                }
+                Txt { visible: tmb.pilihanT.length > 0; dim: true; font.pixelSize: 13; Layout.fillWidth: true
+                    text: root.terkunci ? "" : root.k && root.k.thumbnail ? "Yang bergaris tepi dipakai. Pencet gambar lain untuk mengganti." : "Belum ada yang dipakai. Pencet satu gambar." }
+                Isian { id: eThumb; visible: !root.terkunci; label: "Teks di gambar"; placeholder: tmb.pilihanT.length ? "Kosong = tanpa teks" : "Kosong = diambil dari hook klip ini"; enabled: !tmb.sibuk }
+                Flow { Layout.fillWidth: true; spacing: 8
+                    Btn { visible: !root.terkunci; primary: !tmb.pilihanT.length; ikon: "gambar"; enabled: !tmb.sibuk; text: tmb.sibuk ? "Membuat thumbnail…" : tmb.pilihanT.length ? "Buat lagi" : "Buat thumbnail"; onClicked: tmb.buat() }
+                    Btn { visible: tmb.pilihanT.length > 0; text: "Buka folder"; onClicked: Store.ask("link.open", {target: tmb.pilihanT[0].path.replace(/[\/\\][^\/\\]*$/, "")}) } }
+            }
+            Kartu {
                 visible: lanjut.lain
                 judul: "Judul dan teks"
                 info: root.terkunci ? "Sudah masuk antrean, jadi teksnya dikunci." : ""

@@ -2215,7 +2215,7 @@ impl Engine {
             async move {
                 let r = async {
                     // Olah foto berat, jadi tidak di utas antarmuka.
-                    if name == "photo.process" || name.starts_with("upload.") || name.starts_with("link.") || ["clip.storage", "learn.get", "saran.get", "editor.scopes"].contains(&name.as_str()) {
+                    if name == "photo.process" || name == "thumbnail.make" || name.starts_with("upload.") || name.starts_with("link.") || ["clip.storage", "learn.get", "saran.get", "editor.scopes"].contains(&name.as_str()) {
                         return tokio::task::spawn_blocking(move || e.call(&name, &a)).await?;
                     }
                     let s = e.settings();
@@ -2751,9 +2751,14 @@ impl Engine {
             "upload.check" => return self.rt.block_on(crate::upload::check(&self.settings(), &local_path(text(a, "path")))),
             "photo.process" => {
                 let adj: photo::Adjust = serde_json::from_value(a["adjust"].clone()).unwrap_or_default();
+                if adj.person {
+                    self.rt.block_on(crate::thumbnail::ready())?;
+                }
                 let (p, w, h) = photo::process(&self.settings(), &local_path(text(a, "src")), &adj, if num("max") > 0.0 { num("max") as u32 } else { 2400 })?;
                 return Ok(json!({"path":p,"w":w,"h":h}));
             }
+            "thumbnail.make" => return self.rt.block_on(crate::thumbnail::run(&self.db, &self.settings(), a)),
+            "thumbnail.use" => crate::thumbnail::choose(&self.db(), id(a)?, text(a, "path"))?,
             "photo.save" => {
                 let doc = a["doc"].to_string();
                 let title = Some(text(a, "title")).filter(|t| !t.is_empty()).unwrap_or("Tanpa judul");

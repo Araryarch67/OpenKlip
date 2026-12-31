@@ -898,7 +898,8 @@ impl Poster<'_> {
 
     /// Pasang thumbnail; kegagalannya tidak membatalkan video yang sudah terbit.
     async fn youtube_thumbnail(&self, p: &PublicationRow, it: &Item, id: &str) -> &'static str {
-        let Some(f) = &it.thumb else { return "" };
+        // Shorts memakai gambar dari videonya sendiri.
+        let Some(f) = it.thumb.as_ref().filter(|_| it.long) else { return "" };
         let r = async {
             let bytes = tokio::fs::read(f).await.map_err(reject)?;
             let t = self.hub.token(&p.account).await?;

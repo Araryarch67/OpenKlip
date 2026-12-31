@@ -115,7 +115,8 @@ Rectangle {
                     Judul { text: "Tampilan cepat" }
                     GrupAlir { Layout.fillWidth: true; Repeater { model: [{id: "", name: "Asli"}].concat(Store.catalog.photo_looks || []); delegate: Btn { required property var modelData; text: modelData.name; on: root.a.look === modelData.id; onClicked: root.ed.atur("look", modelData.id) } } }
                     Judul { text: "Latar belakang" }
-                    Geser { label: "Hapus latar"; to: 100; value: root.a.cutout || 0; onDipasang: v => root.ed.atur("cutout", v) }
+                    Btn { text: root.a.person ? "Kembalikan latar" : "Hapus latar di belakang orang"; ikon: "gambar"; on: !!root.a.person; onClicked: root.ed.atur("person", !root.a.person) }
+                    Geser { label: "Latar polos"; to: 100; value: root.a.cutout || 0; onDipasang: v => root.ed.atur("cutout", v) }
                     Txt { dim: true; font.pixelSize: 12; Layout.fillWidth: true; text: "Untuk latar polos seperti studio atau layar warna. Naikkan sampai latarnya hilang." }
                     Judul { text: "Potong dan arah" }
                     Repeater { model: ["Kiri", "Atas", "Kanan", "Bawah"]; delegate: Geser { required property string modelData; required property int index; label: modelData; to: 90; satuan: "%"; value: Math.round((root.a.crop || [0, 0, 0, 0])[index] * 100)

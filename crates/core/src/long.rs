@@ -218,7 +218,12 @@ pub async fn produce(ctx: &Ctx, row: &ClipRow) -> Result<()> {
     ctx.say(&cy, "sunting", "ok", format!("Selesai dalam {} ({engine})", pipeline::took(t)));
     ctx.say(&cy, "cek", "ok", format!("Lolos: {}×{}, {:.0} fps, {}", info.width, info.height, info.fps, pipeline::clock(info.duration)));
 
+    let thumbs = crate::thumbnail::auto(ctx, &cy, clip, &doc, "", &script.title).await;
+
     let db = ctx.db.lock().unwrap();
+    if let Some(l) = thumbs {
+        crate::thumbnail::save(&db, clip, &l)?;
+    }
     db.set_clip_output(clip, &out.to_string_lossy(), info.duration, &script.title, desc.trim(), &script.hashtags.join(" "))?;
     db.set_clip_doc(clip, &doc)?;
     db.flow(&cy, "cek", "ok", &format!("Disimpan: {}", out.display()))?;

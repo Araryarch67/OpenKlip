@@ -189,6 +189,8 @@ pub async fn check(s: &Settings) -> Vec<Tool> {
         t("docker", "Docker", "Menjalankan OpenPost gratis di komputer ini", false, dk, win, "https://www.docker.com/products/docker-desktop/"),
         t("whisper", "Teks otomatis", "Mengubah ucapan jadi subtitle di komputer ini (unduhan 148 MB)", false,
             speech.clone().filter(|_| model), speech.is_some() || win, "https://github.com/ggml-org/whisper.cpp"),
+        t("modnet", "Pemotong orang", "Menghapus latar untuk thumbnail dan foto, di komputer ini (unduhan 26 MB)", false,
+            crate::thumbnail::model().exists().then(|| "Siap".into()), true, "https://github.com/ZHKKKe/MODNet"),
         t("ai", "ChatGPT desktop, Codex, Claude Code, atau Antigravity CLI", "Menulis naskah animasi. Memakai kuota akunmu sendiri", false, ai.map(|a| anim::ai_name(a.0).to_string()), false, "https://claude.com/claude-code"),
         t("skills", "Gaya animasi", "Mesin gambar untuk mode Animasi", false, skills, missing.is_empty(), anim::SKILLS_REPO),
     ];
@@ -210,6 +212,19 @@ async fn whisper_engine(s: &Settings) -> Option<String> {
     c.args(["-hide_banner", "-filters"]);
     let o = proc::run(c, Duration::from_secs(20), "ffmpeg").await.ok()?;
     String::from_utf8_lossy(&o.stdout).lines().any(|l| l.split_whitespace().nth(1) == Some("whisper")).then(|| "FFmpeg whisper".into())
+}
+
+/// Unduh satu berkas model dan pakai hanya kalau isinya persis seperti yang diharapkan.
+pub(crate) async fn install_model(url: &str, sha: &str, out: &std::path::Path) -> Result<()> {
+    std::fs::create_dir_all(out.parent().context("folder model")?)?;
+    let data = client()?.get(url).send().await?.error_for_status()?.bytes().await?;
+    if hex(&Sha256::digest(&data)) != sha {
+        bail!("checksum model tidak cocok, unduhan dibuang");
+    }
+    let tmp = out.with_extension("tmp");
+    std::fs::write(&tmp, &data)?;
+    std::fs::rename(tmp, out)?;
+    Ok(())
 }
 
 async fn install_whisper(s: &mut Settings) -> Result<()> {
@@ -236,14 +251,7 @@ async fn install_whisper(s: &mut Settings) -> Result<()> {
     }
     let out = crate::fx::whisper_model();
     if !out.exists() {
-        std::fs::create_dir_all(out.parent().unwrap())?;
-        let data = c.get(crate::fx::WHISPER_URL).send().await?.error_for_status()?.bytes().await?;
-        if hex(&Sha256::digest(&data)) != crate::fx::WHISPER_SHA {
-            bail!("checksum model tidak cocok, unduhan dibuang");
-        }
-        let tmp = out.with_extension("tmp");
-        std::fs::write(&tmp, &data)?;
-        std::fs::rename(tmp, &out)?;
+        install_model(crate::fx::WHISPER_URL, crate::fx::WHISPER_SHA, &out).await?;
     }
     Ok(())
 }
@@ -315,6 +323,9 @@ pub async fn install(s: &mut Settings, id: &str) -> Result<()> {
         }
         "whisper" => install_whisper(s).await?,
         "docker" => winget("Docker.DockerDesktop").await?,
+        "modnet" => {
+            crate::thumbnail::ready().await?;
+        }
         "skills" => anim::install_skills(&s.skills_dir).await?,
         _ => bail!("alat ini harus dipasang sendiri"),
     }

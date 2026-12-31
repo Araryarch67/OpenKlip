@@ -36,6 +36,8 @@ pub struct Adjust {
     pub look: String,
     /// Hapus latar polos dengan toleransi 0–100; 0 = mati.
     pub cutout: f64,
+    /// Hapus latar di belakang orang.
+    pub person: bool,
     /// Kuas hapus objek: (x, y, jari-jari) relatif terhadap lebar foto asli.
     pub erase: Vec<[f64; 3]>,
 }
@@ -283,6 +285,9 @@ pub fn process(settings: &Settings, src: &Path, a: &Adjust, max: u32) -> Result<
     if big > max {
         let k = max as f64 / big as f64;
         img = imageops::resize(&img, (img.width() as f64 * k).max(1.0) as u32, (img.height() as f64 * k).max(1.0) as u32, imageops::FilterType::Triangle);
+    }
+    if a.person {
+        crate::thumbnail::cutout(&crate::thumbnail::model(), &mut img)?;
     }
     let img = apply(img, a);
     let tmp = out.with_extension(format!("{}.png", uuid::Uuid::new_v4()));

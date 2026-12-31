@@ -53,6 +53,7 @@ pub mod sound;
 pub mod story;
 pub mod target;
 pub mod studio;
+pub mod thumbnail;
 pub mod timeline;
 pub mod tools;
 pub mod update;

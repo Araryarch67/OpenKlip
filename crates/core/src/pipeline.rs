@@ -757,7 +757,12 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
         info.audio_codec.as_deref().unwrap_or("tanpa suara").to_uppercase(), info.duration));
     let report = seo::score(&copy.title, &plan.hook, &copy.description, &copy.hashtags, info.duration, research.as_ref());
 
+    let thumbs = if crate::upload::regular(&info) { crate::thumbnail::auto(ctx, &cy, clip, &doc, &plan.hook, &copy.title).await } else { None };
+
     let db = db!(ctx);
+    if let Some(l) = thumbs {
+        crate::thumbnail::save(&db, clip, &l)?;
+    }
     db.set_clip_output(clip, &job.output.to_string_lossy(), info.duration, &copy.title, &copy.description, &copy.hashtags.join(" "))?;
     db.set_clip_doc(clip, &doc)?;
     db.set_clip_seo(clip, &report)?;

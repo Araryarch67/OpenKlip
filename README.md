@@ -77,6 +77,7 @@ sudo apt install ffmpeg
 
 **Lainnya**
 - Menghapus banyak klip sekaligus, dan pembaruan aplikasi otomatis.
+- Thumbnail otomatis: wajah paling ekspresif dipotong dari latarnya di komputermu, lalu diberi teks pendek.
 - Editor foto, pembuat animasi dari ide, remote dari HP, dan kendali lewat MCP.
 
 ## Menyambungkan akun
@@ -193,6 +194,7 @@ OpenKlip masih versi awal. Upload YouTube sudah dicoba ke akun asli, sedangkan F
 Komponen pihak ketiga:
 
 - Font [Inter](crates/core/assets/OFL-Inter.txt), [Space Grotesk](crates/core/assets/OFL-SpaceGrotesk.txt), dan [Bangers](crates/core/assets/OFL-Bangers.txt): OFL
+- Model pemotong orang [MODNet](https://github.com/ZHKKKe/MODNet), diunduh saat thumbnail pertama dibuat: Apache 2.0
 - Model wajah [YuNet](crates/core/assets/wajah/LICENSE): MIT
 - [Material Symbols](crates/core/assets/LICENSE-MaterialSymbols.txt): Apache 2.0
 - Qt dan pustaka FFmpeg-nya di paket siap pakai: LGPL

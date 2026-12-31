@@ -96,6 +96,7 @@ pub fn build(db: &Db, s: &Settings) -> Result<Value> {
            doc_json IS NOT NULL AS editable,
            (kind='long' OR json_extract(plan_json,'$.kind')='video' OR COALESCE(json_extract(doc_json,'$.w')>json_extract(doc_json,'$.h'),0) OR COALESCE(duration_s,0)>180.5) IS TRUE AS regular,
            json_extract(plan_json,'$.segments') AS segments_json, json_extract(plan_json,'$.hook') AS hook,
+           json_extract(plan_json,'$.thumbnail') AS thumbnail, json_extract(plan_json,'$.thumbnails') AS thumbnails_json,
            (SELECT message FROM clip_events e WHERE e.clip_id=clips.id ORDER BY e.id DESC LIMIT 1) AS note
          FROM clips WHERE status<>'imported' AND ((kind<>'post' AND gone=0) OR id IN (SELECT clip_id FROM publications)) ORDER BY id DESC LIMIT 120",
         [],
