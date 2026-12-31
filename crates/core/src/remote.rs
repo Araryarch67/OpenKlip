@@ -177,13 +177,13 @@ pub fn take_over() -> Result<()> {
     }
 }
 
-/// Mesin tanpa jendela untuk MCP; berhenti sendiri setelah lama tidak dipakai.
+/// Mesin tanpa jendela untuk MCP; berhenti sendiri setelah lama tidak dipakai dan tidak ada post yang menunggu.
 pub fn service() -> Result<()> {
     let e = Engine::start_quiet()?;
     let door = serve(e.clone(), "layanan")?;
     loop {
         std::thread::sleep(Duration::from_secs(5));
-        if door.idle() > 600 && !e.busy() {
+        if door.idle() > 600 && !e.busy() && !e.posts_waiting() {
             let _ = std::fs::remove_file(file());
             std::process::exit(0);
         }

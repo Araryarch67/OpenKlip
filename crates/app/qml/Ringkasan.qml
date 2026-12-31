@@ -22,9 +22,18 @@ Laman {
         return null
     }
     function ubahKanal(i, p) { const l = JSON.parse(JSON.stringify(Store.settings.channels)); Object.assign(l[i], p); Store.simpan({channels: l}) }
+    // Brief yang dipilih di halaman Brief langsung terpasang di sini.
+    property int brief: 0
+    function terima() { const d = Store.draft; if (!d || !d.brief) return; Store.draft = null; brief = d.brief; cara = "url" }
+    onVisibleChanged: if (visible) terima()
+    Component.onCompleted: terima()
+    // 0 = satu klip terbaik langsung dibuat; selain itu daftar momennya ditampilkan dulu.
+    property int jumlah: 0
+    readonly property var sisa: Store.moments ? Store.moments.items.filter(m => !m.clip).length : 0
     function buat() {
-        if (Store.call("clip.url", {url: url.text, at: menit.text, allowed: boleh.checked}) === undefined) return
-        url.text = ""; menit.text = ""; boleh.checked = false; cara = ""; lain = false
+        const b = Store.briefs.some(b => b.id === brief) ? brief : 0
+        if ((jumlah ? Store.call("moments.find", {url: url.text, count: jumlah, allowed: boleh.checked, brief: b}) : Store.call("clip.url", {url: url.text, at: menit.text, allowed: boleh.checked, brief: b})) === undefined) return
+        url.text = ""; menit.text = ""; boleh.checked = false; cara = ""; lain = false; brief = 0; jumlah = 0
     }
     aksi: Btn { visible: !!root.cara && !Store.job; text: "Kembali"; ikon: "kiri"; onClicked: { root.cara = ""; root.lain = false } }
 
@@ -40,6 +49,15 @@ Laman {
                 Txt { text: root.berikut ? root.berikut.k : ""; dim: true; font.pixelSize: 14; Layout.fillWidth: true } }
             Denyut { text: root.berikut ? root.berikut.b : ""; tunjuk: !root.alat; onClicked: root.berikut.f() }
         }
+    }
+
+    Kartu {
+        visible: root.sisa > 0 && !Store.job && !root.cara
+        judul: root.sisa + " momen menunggu dipilih"
+        info: Store.moments ? Store.moments.title : ""
+        Flow { Layout.fillWidth: true; spacing: 8
+            Btn { primary: true; ikon: "cek"; text: "Pilih momennya"; onClicked: Store.page = "Momen" }
+            Btn { ikon: "tutup"; text: "Buang daftarnya"; onClicked: Store.call("moments.clear") } }
     }
 
     Rectangle {
@@ -122,10 +140,19 @@ Laman {
             Txt { visible: !!url.text.trim() && !root.alamat; color: Theme.warn; font.pixelSize: 14; Layout.fillWidth: true; text: "Itu belum alamat video YouTube. Contohnya https://youtu.be/abc123" } }
         Langkah { no: 2; judul: "Videonya boleh dipakai?"; bantu: "Nyalakan kalau ini videomu sendiri, atau pemiliknya mengizinkan."; sudah: boleh.checked; giliran: root.alat && root.alamat && !boleh.checked
             Saklar { id: boleh; Layout.fillWidth: true; font.pixelSize: 16; text: "Ya, aku boleh memakainya" } }
-        Langkah { no: 3; judul: "Buat klipnya"; bantu: "Momen serunya dicari dan diedit sendiri. Biasanya beberapa menit."; giliran: root.alat && root.alamat && boleh.checked
-            Btn { flat2: true; leftPadding: 0; visible: !root.lain; text: "Aku mau pilih menitnya sendiri"; onClicked: root.lain = true }
-            Isian { id: menit; visible: root.lain; label: "Momennya di menit"; placeholder: "12:30" }
-            Utama { Layout.fillWidth: true; text: "Buat klip"; ikon: "kilau"; kurang: !root.alat ? "Pasang alatnya dulu, tombolnya di atas" : !root.alamat ? "Isi langkah 1 dulu: tempel alamat videonya" : !boleh.checked ? "Isi langkah 2 dulu: nyalakan izinnya" : ""; onClicked: root.buat() } }
+        Langkah { no: 3; judul: "Buat klipnya"; bantu: root.jumlah ? "Momennya dicari dulu, lalu kamu memilih mana yang dijadikan klip." : "Momen serunya dicari dan diedit sendiri. Biasanya beberapa menit."; giliran: root.alat && root.alamat && boleh.checked
+            RowLayout { Layout.fillWidth: true; spacing: 12
+                Txt { text: "Berapa klip"; font.pixelSize: 15 }
+                Pilih { value: root.jumlah; opsi: [{id: 0, name: "1 klip terbaik"}, {id: 5, name: "Pilih dari 5 momen"}, {id: 10, name: "Pilih dari 10 momen"}, {id: 15, name: "Pilih dari 15 momen"}]; onDipilih: i => root.jumlah = i }
+                Item { Layout.fillWidth: true } }
+            RowLayout { Layout.fillWidth: true; spacing: 12
+                Txt { text: "Ikuti brief"; font.pixelSize: 15 }
+                Pilih { value: Store.briefs.some(b => b.id === root.brief) ? root.brief : 0; opsi: [{id: 0, name: "Tanpa brief"}].concat(Store.briefs.map(b => ({id: b.id, name: b.name})), [{id: -1, name: "Brief baru…"}])
+                    onDipilih: i => { if (i < 0) { sync(); Store.page = "Brief" } else root.brief = i } }
+                Item { Layout.fillWidth: true } }
+            Btn { flat2: true; leftPadding: 0; visible: !root.lain && !root.jumlah; text: "Aku mau pilih menitnya sendiri"; onClicked: root.lain = true }
+            Isian { id: menit; visible: root.lain && !root.jumlah; label: "Momennya di menit"; placeholder: "12:30" }
+            Utama { Layout.fillWidth: true; text: root.jumlah ? "Cari momen" : "Buat klip"; ikon: "kilau"; kurang: !root.alat ? "Pasang alatnya dulu, tombolnya di atas" : !root.alamat ? "Isi langkah 1 dulu: tempel alamat videonya" : !boleh.checked ? "Isi langkah 2 dulu: nyalakan izinnya" : ""; onClicked: root.buat() } }
     }
 
     // ---------- dari kanal ----------

@@ -40,6 +40,7 @@ ApplicationWindow {
             MenuSeparator {}
             MenuItem { enabled: false; text: Store.job ? Store.kerjaan : Store.paused ? "Jadwal dijeda" : Store.settings.schedule_enabled ? "Menunggu putaran berikutnya" : "Tidak ada pekerjaan" }
             MenuItem { text: "Jalankan sekarang"; enabled: { Store.jobs; return Store.bisaJalan("") } onTriggered: Store.call("run.now") }
+            MenuItem { visible: !!Store.job; text: "Hentikan sekarang"; onTriggered: Store.call("run.stop") }
             MenuItem { visible: !!Store.settings.schedule_enabled; text: Store.paused ? "Lanjutkan jadwal" : "Jeda jadwal"; onTriggered: Store.call("run.pause", {paused: !Store.paused}) }
             MenuSeparator {}
             MenuItem { text: "Keluar"; onTriggered: { win.keluar = true; Qt.quit() } }
@@ -62,9 +63,9 @@ ApplicationWindow {
     readonly property bool penuh: ["Editor", "Foto"].includes(Store.page)
     // Lima tujuan saja di samping; laman lain jadi tab di dalamnya. Nama laman tetap, supaya semua pintasan lama jalan.
     readonly property var menu: [
-        {n: "Ringkasan", t: "Beranda", i: "rumah"},
+        {n: "Ringkasan", t: "Beranda", i: "rumah", anak: ["Ringkasan", "Momen"]},
         {n: "Klip", i: "klip"},
-        {n: "Buat", i: "gunting", anak: ["Buat", "Editor", "Foto", "Animasi"]},
+        {n: "Buat", i: "gunting", anak: ["Buat", "Brief", "Editor", "Foto", "Animasi"]},
         {n: "Unggah", t: "Posting", i: "kirim", tab: [["Unggah", "Unggah video"], ["Tulis", "Tulis post"], ["Kalender", "Kalender"], ["Publikasi", "Terkirim"], ["Analitik", "Analitik"], ["Inbox", "Inbox"], ["Ide", "Ide"], ["Pustaka", "Pustaka"]]},
         {n: "Alur", t: "Automation", i: "putar", tab: [["Alur", "Langkah"], ["Kandidat", "Kandidat"]]},
     ]
@@ -125,7 +126,7 @@ ApplicationWindow {
                 Layout.fillWidth: true; Layout.fillHeight: true
                 clip: true
                 Repeater {
-                    model: ["Ringkasan", "Buat", "Alur", "Kandidat", "Klip", "Publikasi", "Editor", "Foto", "Animasi", "Unggah", "Tulis", "Kalender", "Inbox", "Analitik", "Ide", "Pustaka", "Pengaturan"]
+                    model: ["Ringkasan", "Momen", "Buat", "Brief", "Alur", "Kandidat", "Klip", "Publikasi", "Editor", "Foto", "Animasi", "Unggah", "Tulis", "Kalender", "Inbox", "Analitik", "Ide", "Pustaka", "Pengaturan"]
                     delegate: Loader {
                         id: lm
                         required property string modelData

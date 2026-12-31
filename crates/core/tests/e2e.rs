@@ -146,6 +146,91 @@ async fn pasted_link_becomes_a_clip_but_never_posts_itself() {
 }
 
 #[tokio::test]
+async fn clip_for_a_campaign_follows_its_brief() {
+    use openklip_core::brief::{Brief, Check};
+    let d = tempfile::tempdir().unwrap();
+    let mut c = ctx(d.path());
+    make_media(&c.settings.media_library_dir, "bebas", 90);
+    let b = Brief {
+        name: "Kopi Senja".into(), min: 25.0, max: 45.0, ratio: "1:1".into(), texts: vec!["Kopi Senja x OpenKlip".into()], caption: vec!["Cek link di bio".into()],
+        hashtags: vec!["#KopiSenja".into()], mentions: vec!["@kopi.senja".into()], rules: vec!["Jangan ada logo lain".into()], ..Default::default()
+    };
+    let b = openklip_core::brief::save(&c.db.lock().unwrap(), b).unwrap();
+    c.settings = b.settings(&c.settings);
+    let id = pipeline::from_url(&c, "bebas", None).await.unwrap();
+    let db = c.db.lock().unwrap();
+    let k = db.clip(id).unwrap().unwrap();
+    let checks = |db: &openklip_core::db::Db| -> Vec<Check> {
+        serde_json::from_str(&db.conn.query_row("SELECT json_extract(plan_json,'$.brief_checks') FROM clips WHERE id=?1", [id], |r| r.get::<_, String>(0)).unwrap()).unwrap()
+    };
+    let l = checks(&db);
+    assert!(l.len() == 7 && l.iter().all(|x| x.ok == Some(true) || x.label == "Jangan ada logo lain" && x.ok.is_none()), "{l:?}");
+    let info = render::probe(&c.settings, Path::new(k.output_path.as_deref().unwrap())).await;
+    let info = info.unwrap();
+    assert!((info.width, info.height) == (1080, 1080) && (25.0..=45.05).contains(&info.duration), "{info:?}");
+    // Mengubah teks langsung diperiksa ulang.
+    db.set_clip_copy(id, "Judul", "Tanpa apa-apa", "#lain").unwrap();
+    assert_eq!(checks(&db).iter().filter(|x| x.ok == Some(false)).count(), 3);
+}
+
+#[tokio::test]
+async fn one_video_gives_several_moments_and_only_the_picked_ones_become_clips() {
+    use openklip_core::momen;
+    let d = tempfile::tempdir().unwrap();
+    let mut c = ctx(d.path());
+    c.settings.publishing_enabled = true;
+    make_media(&c.settings.media_library_dir, "bebas", 260);
+    let n = momen::find(&c, "bebas", 3).await.unwrap();
+    assert_eq!(n, 3);
+    {
+        let db = c.db.lock().unwrap();
+        assert!(db.clip(1).unwrap().is_none());
+        assert!(momen::pick(&db, &c.settings, &[9]).is_err());
+        assert!(momen::pick(&db, &Settings { keep_clips: 2, ..c.settings.clone() }, &[]).is_err());
+        assert_eq!(momen::pick(&db, &c.settings, &[1, 3]).unwrap(), [1, 3]);
+    }
+    assert_eq!(momen::make(&c, &[1, 3]).await.unwrap(), (2, 0));
+    {
+        let db = c.db.lock().unwrap();
+        let v = momen::view(&db);
+        assert_eq!(v["items"].as_array().unwrap().iter().map(|m| m["clip"].as_i64()).collect::<Vec<_>>(), [Some(1), None, Some(2)]);
+        for id in [1, 2] {
+            let k = db.clip(id).unwrap().unwrap();
+            assert_eq!(k.status, ClipStatus::Ready.code());
+            assert!(Path::new(k.output_path.as_deref().unwrap()).is_file() && db.publications_for_clip(id).unwrap().is_empty());
+        }
+        assert_eq!(momen::pick(&db, &c.settings, &[]).unwrap(), [2]);
+    }
+    // Pencarian berikutnya tidak menawarkan bagian yang sudah jadi klip.
+    let before: Vec<(f64, f64)> = [1, 2].iter().map(|i| serde_json::from_str::<timeline::Plan>(c.db.lock().unwrap().clip(*i).unwrap().unwrap().plan_json.as_deref().unwrap()).unwrap().span().unwrap()).collect();
+    momen::find(&c, "bebas", 5).await.unwrap();
+    for m in momen::view(&c.db.lock().unwrap())["items"].as_array().unwrap() {
+        let (a, b) = (m["start"].as_f64().unwrap(), m["end"].as_f64().unwrap());
+        assert!(before.iter().all(|x| b.min(x.1) - a.max(x.0) <= 2.0));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ai_finds_several_moments_and_repairs_only_the_wrong_one() {
+    use openklip_core::momen;
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let mut c = ctx(d.path());
+    let ai = d.path().join("ai");
+    std::fs::write(&ai, FAKE_AI).unwrap();
+    std::fs::set_permissions(&ai, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(d.path().join("mode"), "siap").unwrap();
+    openklip_core::anim::retry();
+    (c.settings.ai_planner, c.settings.ai_tool, c.settings.claude_path) = (true, "claude".into(), ai.to_string_lossy().into_owned());
+    make_media(&c.settings.media_library_dir, "bebas", 260);
+    let n = momen::find(&c, "bebas", 5).await;
+    assert_eq!(n.unwrap(), 2, "{:?}", notes(&c));
+    let v = momen::view(&c.db.lock().unwrap());
+    assert_eq!((v["items"][0]["title"].as_str(), v["items"][0]["score"].as_u64(), v["items"][1]["score"].as_u64()), (Some("Pintu keluar ketemu juga"), Some(95), Some(80)));
+}
+
+#[tokio::test]
 async fn manual_clip_is_export_only() {
     let d = tempfile::tempdir().unwrap();
     let mut c = ctx(d.path());
@@ -428,6 +513,12 @@ if mode == "habis" or mode == "rencana" and edit:
     print(json.dumps({"is_error": True, "result": "You've hit your weekly limit · resets Jan 2, 11pm (Asia/Jakarta)"})); sys.exit()
 if not edit:
     seg = lambda x, y, r: {"start": x, "end": y, "role": r}
+    if "Pilih sampai" in ask:
+        one = lambda o, **k: {"score": 80, "why": "Lucu", "hook": "Kok muter ke situ lagi?", "title": "Tersesat di jalan yang sama terus", "description": "Mencari jalan.", "hashtags": ["#a"], "hook_style": "langsung", "teaser_start": 0, "teaser_end": 0, "hook_frame_at": o + 30,
+            "segments": [seg(o, o + 14, "setup"), seg(o + 14, o + 30.8, "action"), seg(o + 30.8, o + 44.8, "resolution"), seg(o + 44.8, o + 51.3, "reaction")], **k}
+        fixed = "belum bisa dipakai" in ask
+        late = one(105.6, score=95, title="Pintu keluar ketemu juga" if fixed else "", hook="Ini beneran pintunya?")
+        print(json.dumps({"structured_output": {"moments": [late] if fixed else [one(0), one(5.6, hook="Lain", title="Lain lagi"), late]}})); sys.exit()
     print(json.dumps({"structured_output": {"found": True, "reason": "", "hook": "Jalan ini kok buntu terus?", "title": "Windah tersesat di jalan yang itu-itu saja", "description": "Percobaan ke sekian mencari jalan keluar.",
         "hashtags": ["#windah"], "hook_style": "langsung", "teaser_start": 0, "teaser_end": 0, "hook_frame_at": 30,
         "segments": [seg(0, 14, "setup"), seg(14, 30.8, "action"), seg(30.8, 44.8, "resolution"), seg(44.8, 51.3, "reaction")]}})); sys.exit()

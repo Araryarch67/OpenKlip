@@ -49,8 +49,11 @@ Laman {
         }
         Isian { id: mJudul; label: "Judul (boleh kosong)" }
         Isian { id: mTrans; label: "Transkrip (boleh kosong)"; placeholder: "SRT atau VTT"; pilihan: Btn { text: "Pilih"; onClicked: { fd.jenis = "teks"; fd.target = mTrans; fd.open() } } }
+        RowLayout { visible: Store.briefs.length > 0; spacing: 12
+            Txt { text: "Ikuti brief"; dim: true; font.pixelSize: 13 }
+            Pilih { id: mBrief; value: 0; opsi: [{id: 0, name: "Tanpa brief"}].concat(Store.briefs.map(b => ({id: b.id, name: b.name}))); onDipilih: i => value = i } }
         Btn { text: "Buat klip"; primary: true; enabled: !Store.job && mVideo.text && mAt.text
-            onClicked: if (Store.call("clip.manual", {path: mVideo.text, at: mAt.text, hook: mHook.text, title: mJudul.text, transcript: mTrans.text}) !== undefined) root.manual = false }
+            onClicked: if (Store.call("clip.manual", {path: mVideo.text, at: mAt.text, hook: mHook.text, title: mJudul.text, transcript: mTrans.text, brief: Store.briefs.some(b => b.id === mBrief.value) ? mBrief.value : 0}) !== undefined) root.manual = false }
         PilihBerkas { id: fd; property var target; onDipilih: p => target.text = p }
     }
     Kartu {
@@ -146,6 +149,25 @@ Laman {
             Layout.fillWidth: true; Layout.alignment: Qt.AlignTop
             spacing: 16
             Player { visible: root.landscape; Layout.fillWidth: true; Layout.preferredHeight: width * 9 / 16; path: root.landscape ? root.k.output_path || "" : "" }
+            Kartu {
+                id: kb
+                readonly property var cek: root.k && root.k.brief_checks || []
+                readonly property int salah: cek.filter(c => c.ok === false).length
+                readonly property int mata: cek.filter(c => c.ok === null).length
+                visible: cek.length > 0
+                judul: salah ? salah + " syarat brief belum terpenuhi" : mata ? "Sesuai brief, tinggal " + mata + " yang perlu kamu lihat" : "Sesuai brief"
+                info: root.k && root.k.brief || ""
+                Repeater {
+                    model: kb.cek
+                    delegate: RowLayout {
+                        id: ck
+                        required property var modelData
+                        Layout.fillWidth: true; spacing: 10
+                        Ikon { name: ck.modelData.ok ? "cek" : ck.modelData.ok === null ? "main" : "kurang"; size: 16; color: ck.modelData.ok ? Theme.ok : ck.modelData.ok === null ? Theme.dim : Theme.warn; Layout.alignment: Qt.AlignTop; Layout.topMargin: 2 }
+                        Txt { text: ck.modelData.label + (ck.modelData.ok ? "" : ". " + ck.modelData.tip); font.pixelSize: 14; Layout.fillWidth: true }
+                    }
+                }
+            }
             Kartu {
                 id: rev
                 readonly property var riwayat: root.k && root.k.revisions || []

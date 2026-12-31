@@ -596,7 +596,7 @@ impl Db {
             "UPDATE clips SET error=NULL, output_path=?2, duration_s=?3, title=?4, description=?5, hashtags=?6, updated_at=?7 WHERE id=?1",
             params![clip_id, path, duration, title, description, hashtags, now()],
         )?;
-        Ok(())
+        self.check_brief(clip_id)
     }
 
     pub fn clip_event(&self, clip_id: i64, status: ClipStatus, message: &str) -> Result<()> {
@@ -783,7 +783,7 @@ impl Db {
 
     pub fn set_clip_doc(&self, id: i64, doc: &crate::editor::Doc) -> Result<()> {
         self.conn.execute("UPDATE clips SET doc_json=?2, updated_at=?3 WHERE id=?1", params![id, serde_json::to_string(doc)?, now()])?;
-        Ok(())
+        self.check_brief(id)
     }
 
     pub fn clip_doc(&self, id: i64) -> Result<Option<crate::editor::Doc>> {
@@ -802,6 +802,20 @@ impl Db {
             "UPDATE clips SET title=?2, description=?3, hashtags=?4, updated_at=?5 WHERE id=?1",
             params![id, title, description, hashtags, now()],
         )?;
+        self.check_brief(id)
+    }
+
+    /// Cocokkan ulang klip dengan brief-nya setiap isinya berubah.
+    pub fn check_brief(&self, id: i64) -> Result<()> {
+        type Row = (String, Option<String>, Option<f64>, Option<String>, Option<String>, Option<String>);
+        let r: Option<Row> = self.conn.query_row(
+            "SELECT json_extract(plan_json,'$.brief'),doc_json,duration_s,title,description,hashtags FROM clips WHERE id=?1 AND json_extract(plan_json,'$.brief') IS NOT NULL",
+            [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        ).optional()?;
+        let Some((b, Some(doc), Some(sec), title, desc, tags)) = r else { return Ok(()) };
+        let (b, doc): (crate::brief::Brief, crate::editor::Doc) = (serde_json::from_str(&b)?, serde_json::from_str(&doc)?);
+        let l = b.check(&doc, sec, &title.unwrap_or_default(), &desc.unwrap_or_default(), &tags.unwrap_or_default());
+        self.conn.execute("UPDATE clips SET plan_json=json_set(plan_json,'$.brief_checks',json(?2)) WHERE id=?1", params![id, serde_json::to_string(&l)?])?;
         Ok(())
     }
 
@@ -1033,5 +1047,17 @@ mod tests {
         assert_eq!(db.publication(&a).unwrap().unwrap().status, "published");
         assert!(db.claim_notification(&a).unwrap());
         assert!(!db.claim_notification(&a).unwrap());
+    }
+
+    /// Suntingan yang sudah diekspor harus terbaca persis sama. Kalau angkanya bergeser sedikit,
+    /// editor mengira masih ada yang belum diekspor dan agent tidak bisa membuka klip lain.
+    #[test]
+    fn clip_doc_survives_saving_exactly() {
+        let db = Db::open_in_memory().unwrap();
+        let clip = db.create_clip(None, "manual", None, None, None, "{}").unwrap();
+        let mut doc = crate::editor::Doc { markers: vec![1.9333333333333331, 0.9666666666666668, 0.23333333333333336], ..Default::default() };
+        doc.markers.extend((1..5000).map(|i| f64::from(i) / 30.0 - f64::from(i % 97) / 7.0));
+        db.set_clip_doc(clip, &doc).unwrap();
+        assert!(db.clip_doc(clip).unwrap().as_ref() == Some(&doc));
     }
 }

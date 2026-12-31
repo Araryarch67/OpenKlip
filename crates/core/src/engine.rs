@@ -260,6 +260,19 @@ impl Engine {
         Ctx { db: self.db.clone(), discovery: Discovery::from_settings(&settings), settings, shared: self.shared.clone() }
     }
 
+    /// Seperti `ctx`, dengan batas dan aturan brief yang dipilih.
+    fn ctx_for(&self, brief: Option<&crate::brief::Brief>) -> Ctx {
+        let mut c = self.ctx();
+        if let Some(b) = brief {
+            c.settings = b.settings(&c.settings);
+        }
+        c
+    }
+
+    fn brief(&self, a: &Value) -> Result<Option<crate::brief::Brief>> {
+        a["brief"].as_i64().filter(|i| *i > 0).map(|i| crate::brief::get(&self.db(), i)).transpose()
+    }
+
     // ---------- latar ----------
 
     fn boot(&self) {
@@ -740,11 +753,29 @@ impl Engine {
         })
     }
 
-    /// `which` kosong = hentikan semuanya.
+    /// `which` kosong = hentikan semuanya, dan pengulangannya dijeda sampai pengguna melanjutkan.
+    /// Menghentikan satu automation saja memberi jeda satu putaran penuh.
     fn stop(&self, which: &str) -> Result<()> {
+        let runs = self.st().jobs.iter().any(|j| j.kind == "run" && (which.is_empty() || j.who == which));
         let tasks: Vec<(u64, tokio::task::JoinHandle<()>)> = self.st().jobs.iter_mut().filter(|j| which.is_empty() || j.who == which).filter_map(|j| Some((j.id, j.task.take()?))).collect();
         if tasks.is_empty() {
             bail!("tidak ada pekerjaan yang berjalan");
+        }
+        // Sebelum tugasnya benar-benar berhenti, supaya jadwal tidak sempat memulai putaran baru.
+        let mut paused = false;
+        if runs {
+            let mut s = self.st();
+            if s.settings.schedule_enabled && !s.paused {
+                if which.is_empty() {
+                    s.paused = true;
+                    paused = true;
+                } else {
+                    s.next_run = Some(Utc::now() + Span::minutes(s.settings.schedule_minutes as i64));
+                }
+            }
+        }
+        if paused {
+            self.db().set_state("paused", "1")?;
         }
         let which = which.to_string();
         self.spawn(|e| async move {
@@ -770,7 +801,7 @@ impl Engine {
             let _ = e.db().conn.execute("UPDATE revisions SET status='failed', reply='Dihentikan' WHERE status='running'", []);
             let _ = e.db().conn.execute("UPDATE animations SET status='review', error='Dihentikan' WHERE status='rendering'", []);
             e.st().jobs.retain(|j| !stopped.contains(&j.id));
-            e.notice("info", "Pekerjaan dihentikan");
+            e.notice("info", if paused { "Automation dihentikan dan dijeda. Pencet Lanjutkan kalau mau jalan lagi." } else { "Pekerjaan dihentikan" });
         });
         Ok(())
     }
@@ -861,6 +892,7 @@ impl Engine {
         merge(&mut v, patch);
         let mut n: Settings = serde_json::from_value(v).context("pengaturan tidak valid")?;
         n.openpost_url = n.openpost_url.trim().trim_end_matches('/').into();
+        n.brief = None;
         n.validate()?;
         let moved = n.openpost_url != s.settings.openpost_url;
         if moved {
@@ -2215,7 +2247,7 @@ impl Engine {
             async move {
                 let r = async {
                     // Olah foto berat, jadi tidak di utas antarmuka.
-                    if name == "photo.process" || name == "thumbnail.make" || name.starts_with("upload.") || name.starts_with("link.") || ["clip.storage", "learn.get", "saran.get", "editor.scopes"].contains(&name.as_str()) {
+                    if name == "photo.process" || name == "thumbnail.make" || name == "brief.read" || name.starts_with("upload.") || name.starts_with("link.") || ["clip.storage", "learn.get", "saran.get", "editor.scopes"].contains(&name.as_str()) {
                         return tokio::task::spawn_blocking(move || e.call(&name, &a)).await?;
                     }
                     let s = e.settings();
@@ -2335,8 +2367,9 @@ impl Engine {
                     path, at, transcript: Some(text(a, "transcript")).filter(|t| !t.is_empty()).map(local_path),
                     hook: text(a, "hook").into(), title: text(a, "title").into(),
                 };
+                let b = self.brief(a)?;
                 self.begin("manual", "Membuat klip manual", move |e| async move {
-                    pipeline::manual(&e.ctx(), &r).await?;
+                    pipeline::manual(&e.ctx_for(b.as_ref()), &r).await?;
                     Ok(Some("Klip manual selesai diekspor".into()))
                 })?;
             }
@@ -2364,7 +2397,7 @@ impl Engine {
                 if let Some(j) = self.st().jobs.first() {
                     bail!("tunggu sampai selesai: {}", j.label);
                 }
-                let (clip, run, v) = self.rt.block_on(crate::agent::create(&self.ctx(), a))?;
+                let (clip, run, v) = self.rt.block_on(crate::agent::create(&self.ctx_for(self.brief(a)?.as_ref()), a))?;
                 let r = self.begin("url", "Merender klip dari agent", move |e| async move {
                     crate::agent::make(&e.ctx(), clip, run).await?;
                     Ok(Some(format!("Klip {clip} siap ditonton")))
@@ -2375,6 +2408,41 @@ impl Engine {
                 }
                 return Ok(v);
             }
+            "moments.find" => {
+                let (id, _) = crate::discovery::video_of(text(a, "url")).context("tempel alamat video YouTube, misalnya https://www.youtube.com/watch?v=…")?;
+                if a["allowed"] != json!(true) {
+                    bail!("pastikan dulu kamu boleh memakai video ini");
+                }
+                let n = a["count"].as_u64().unwrap_or(5).clamp(1, crate::momen::MAX as u64) as usize;
+                let b = self.brief(a)?;
+                crate::anim::retry();
+                self.begin("moments", "Mencari momen di video", move |e| async move {
+                    let n = crate::momen::find(&e.ctx_for(b.as_ref()), &id, n).await?;
+                    Ok(Some(format!("{n} momen ditemukan. Pilih yang mau dijadikan klip")))
+                })?;
+            }
+            "moments.list" => return Ok(crate::momen::view(&self.db())),
+            "moments.make" => {
+                let ids: Vec<usize> = a["ids"].as_array().into_iter().flatten().map(|x| x.as_u64().map(|x| x as usize).context("daftar momen tidak valid")).collect::<Result<_>>()?;
+                let s = self.settings();
+                let ids = crate::momen::pick(&self.db(), &s, &ids)?;
+                crate::anim::retry();
+                self.begin("moments", format!("Membuat {} klip dari momen pilihan", ids.len()), move |e| async move {
+                    let (ok, left) = crate::momen::make(&e.ctx(), &ids).await?;
+                    if ok == 0 {
+                        bail!("belum ada klip yang jadi. Lihat alasannya di halaman Klip");
+                    }
+                    Ok(Some(if left == 0 { format!("{ok} klip siap ditonton") } else { format!("{ok} klip siap, {left} belum jadi. Lihat alasannya di halaman Klip") }))
+                })?;
+            }
+            "moments.clear" => crate::momen::clear(&self.db())?,
+            "brief.read" => {
+                let files: Vec<PathBuf> = a["files"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(local_path).collect();
+                return self.rt.block_on(crate::brief::read(&self.settings(), text(a, "text"), &files));
+            }
+            "brief.save" => return Ok(json!(crate::brief::save(&self.db(), serde_json::from_value(a["brief"].clone()).context("isi brief salah bentuk")?)?)),
+            "brief.list" => return Ok(json!(crate::brief::all(&self.db()))),
+            "brief.delete" => crate::brief::delete(&self.db(), id(a)?)?,
             "clip.url" => {
                 let (id, t) = crate::discovery::video_of(text(a, "url")).context("tempel alamat video YouTube, misalnya https://www.youtube.com/watch?v=…")?;
                 if a["allowed"] != json!(true) {
@@ -2384,9 +2452,10 @@ impl Engine {
                     "" => t,
                     x => Some(media::parse_timestamp(x).context("tulis menitnya seperti 12:30")?),
                 };
+                let b = self.brief(a)?;
                 crate::anim::retry();
                 self.begin("url", "Membuat klip dari video", move |e| async move {
-                    pipeline::from_url(&e.ctx(), &id, at).await?;
+                    pipeline::from_url(&e.ctx_for(b.as_ref()), &id, at).await?;
                     Ok(Some("Klip dari video siap ditonton".into()))
                 })?;
             }
@@ -2807,6 +2876,13 @@ impl Engine {
         self.st().raise += 1;
     }
 
+    /// Masih ada post yang harus dikirim dalam sehari ini, jadi layanan latar belum boleh berhenti.
+    pub fn posts_waiting(&self) -> bool {
+        let on = self.settings().publishing_enabled;
+        let soon = chrono::Utc::now() + chrono::Duration::hours(24);
+        self.db().publications_with_status(&[PublicationStatus::Queued]).unwrap_or_default().iter().any(|p| (p.by_user || on) && p.retry_at.is_none_or(|t| t <= soon))
+    }
+
     pub fn busy(&self) -> bool {
         let s = self.st();
         if !s.jobs.is_empty() || s.preparing > 0 || !s.installing.is_empty() {
@@ -2834,6 +2910,90 @@ mod tests {
         let mut a = json!({"x":{"y":1,"z":2},"openpost_accounts":{"youtube":"a","facebook":"b"},"l":[1,2]});
         merge(&mut a, &json!({"x":{"y":5},"openpost_accounts":{"youtube":"c"},"l":[3]}));
         assert_eq!(a, json!({"x":{"y":5,"z":2},"openpost_accounts":{"youtube":"c"},"l":[3]}));
+    }
+
+    /// Mesin tanpa jaringan, tanpa data pengguna, dan tanpa pekerjaan latar.
+    #[cfg(target_os = "linux")]
+    fn bare(settings: Settings) -> Arc<Engine> {
+        Arc::new_cyclic(|me| Engine {
+            rt: tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap(),
+            db: Arc::new(Mutex::new(Db::open_in_memory().unwrap())),
+            shared: Default::default(),
+            st: Mutex::new(State { settings, ..Default::default() }),
+            hub: Arc::new(Hub::new(Default::default()).unwrap()),
+            listener: OnceLock::new(),
+            me: me.clone(),
+            schedule: true,
+            _lock: tempfile::tempfile().unwrap(),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_service_stays_up_for_posts_that_are_due() {
+        let e = bare(Settings { publishing_enabled: false, ..Default::default() });
+        assert!(!e.posts_waiting());
+        let set = |by_user: i64, hours: i64, status: &str| {
+            let at = chrono::Utc::now() + chrono::Duration::hours(hours);
+            let db = e.db();
+            db.conn.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM publications").unwrap();
+            db.conn.execute("INSERT INTO publications(id,clip_id,platform,account,status,by_user,retry_at,created_at,updated_at) VALUES('p',1,'youtube','a',?1,?2,?3,?3,?3)", rusqlite::params![status, by_user, at]).unwrap();
+        };
+        for (by_user, hours, status, want) in [(1, 1, "queued", true), (0, 1, "queued", false), (1, 72, "queued", false), (1, -1, "published", false)] {
+            set(by_user, hours, status);
+            assert_eq!(e.posts_waiting(), want, "{by_user} {hours} {status}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stop_ends_the_work_and_the_schedule_does_not_restart_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = bare(Settings { schedule_enabled: true, parallel_runs: 2, ..Default::default() });
+        let start = |who: &'static str| {
+            let f = dir.path().join(who);
+            let _ = std::fs::remove_file(&f);
+            let sh = format!("sh -c 'sleep 60 & echo $! > \"{}\"; wait'; true", f.display());
+            e.begin_for("run", who, who, move |_| async move {
+                let mut c = crate::proc::cmd("sh");
+                c.arg("-c").arg(sh);
+                crate::proc::run(c, Duration::from_secs(60), "uji").await?;
+                Ok(None)
+            }).unwrap();
+            f
+        };
+        let until = |what: &str, ok: &dyn Fn() -> bool| {
+            for _ in 0..300 {
+                if ok() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("{what}");
+        };
+        let pid = |f: &Path| std::fs::read_to_string(f).ok().filter(|x| x.ends_with('\n')).map(|x| x.trim().to_string());
+        let dead = |p: &str| std::fs::read_to_string(format!("/proc/{p}/stat")).map_or(true, |s| s.rsplit_once(')').is_some_and(|x| x.1.trim_start().starts_with('Z')));
+
+        let (a, b) = (start("a"), start("b"));
+        until("prosesnya tidak mulai", &|| pid(&a).is_some() && pid(&b).is_some());
+        let (pa, pb) = (pid(&a).unwrap(), pid(&b).unwrap());
+
+        // Satu saja: yang lain tetap jalan, dan putaran berikutnya menunggu penuh walau jadwalnya sudah lewat.
+        e.st().next_run = Some(Utc::now() - Span::minutes(5));
+        e.call("run.stop", &json!({"automation":"a"})).unwrap();
+        until("a masih hidup", &|| dead(&pa) && e.st().jobs.len() == 1);
+        assert!(!dead(&pb) && !e.st().paused);
+        assert!(e.st().next_run.unwrap() > Utc::now() + Span::minutes(1));
+
+        // Semuanya: pengulangan dijeda, juga setelah aplikasi dibuka lagi.
+        e.call("run.stop", &json!({})).unwrap();
+        until("b masih hidup", &|| dead(&pb) && e.st().jobs.is_empty());
+        assert!(e.st().paused);
+        assert_eq!(e.db().get_state("paused").unwrap().as_deref(), Some("1"));
+        e.schedule_tick();
+        assert!(e.st().next_run.is_none() && e.st().jobs.is_empty());
+        e.call("run.pause", &json!({"paused":false})).unwrap();
+        assert!(!e.st().paused);
     }
 
     #[test]

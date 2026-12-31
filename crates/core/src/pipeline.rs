@@ -618,6 +618,11 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
         let own = Ctx { db: ctx.db.clone(), discovery: ctx.discovery.clone(), settings: Settings { ai_planner: false, ..s.clone() }, shared: ctx.shared.clone() };
         return Box::pin(produce(&own, clip)).await;
     }
+    if let Some(b) = plan.brief.as_ref().filter(|b| s.brief.as_ref() != Some(b)) {
+        // Juga saat klipnya dilanjutkan nanti: batas durasi dan mereknya ikut brief.
+        let own = Ctx { db: ctx.db.clone(), discovery: ctx.discovery.clone(), settings: b.settings(s), shared: ctx.shared.clone() };
+        return Box::pin(produce(&own, clip)).await;
+    }
     let dir = clip_dir(s, clip);
     let transcript: Transcript = match std::fs::read(dir.join("transkrip.json")) {
         Ok(b) => serde_json::from_slice(&b)?,
@@ -683,10 +688,19 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
             l.end = (l.end + 0.6).min(next.max(l.end));
         }
     }
+    if let Some(b) = &s.brief {
+        ctx.say(&cy, "sunting", "info", format!("Mengikuti brief {}", b.name));
+        if let Some((x, y)) = local.teaser && !b.fits(local.content_seconds() + y - x) {
+            local.teaser = None;
+        }
+    }
+    let upright = s.brief.as_ref().is_none_or(|b| b.vertical());
     let path = |p: &str| Some(PathBuf::from(p)).filter(|p| !p.as_os_str().is_empty() && p.exists());
     let turn = ctx.heavy(&cy, "sunting").await;
-    let cam = face(ctx, clip, &video, &local, ch.as_ref().map(|c| c.facecam.as_str()).unwrap_or(""), &dir).await?;
+    // Susunan wajah di atas gameplay hanya pas di video tegak.
+    let cam = if upright { face(ctx, clip, &video, &local, ch.as_ref().map(|c| c.facecam.as_str()).unwrap_or(""), &dir).await? } else { None };
     ctx.say(&cy, "sunting", "info", match cam {
+        _ if !upright => "Gambar dipakai penuh karena rasio dari brief tidak tegak",
         Some(_) => "Wajah ditemukan: ditaruh di atas, gameplay di bawah",
         None => "Kamera wajah tidak ada, gambar dipakai penuh",
     });
@@ -721,8 +735,23 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
     let mut ready = None;
     if s.etaklip_renderer_command.trim().is_empty() {
         let mut doc = render::doc_from_job(s, &job).await?;
+        let body = |d: &crate::editor::Doc| d.video.iter().filter(|v| std::path::absolute(&job.video).is_ok_and(|p| p.to_string_lossy() == v.src)).map(|v| v.start + v.dur).fold(0.0, f64::max);
+        if let Some(b) = &s.brief {
+            if let Some(c) = b.canvas() {
+                (doc.w, doc.h) = c;
+            }
+            if b.ratio == "16:9" {
+                doc.video.iter_mut().filter(|v| v.look == crate::editor::Look::Framed).for_each(|v| (v.look, v.zoom) = (crate::editor::Look::Cover, 1.0));
+            }
+            let end = body(&doc);
+            b.stamp(&mut doc, end);
+        }
         if ai {
             polish(ctx, clip, &cy, &mut doc, &mut plan, &job, &About { live: title, channel: name, id: row.channel_id.as_deref().unwrap_or(""), research: research.as_ref() }).await?;
+        }
+        if let Some(b) = &s.brief {
+            let end = body(&doc);
+            b.stamp(&mut doc, end);
         }
         ready = Some(doc);
     }
@@ -734,6 +763,9 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
         if let Some(t) = written {
             copy.title = t;
         }
+    }
+    if let Some(b) = &s.brief {
+        b.dress_copy(&mut copy);
     }
 
     ctx.say(&cy, "teks", "ok", format!("{} {}{}", copy.title, copy.hashtags.join(" "), if research.is_some() { " (dibantu riset kata kunci YouTube)" } else { "" }));
@@ -774,6 +806,11 @@ pub async fn produce(ctx: &Ctx, clip: i64) -> Result<()> {
     if let Some(e) = &source {
         db.record_usage(e, "openklip")?;
         db.mark_channel_turn(&e.channel_id)?;
+    }
+    if let Some(b) = &plan.brief {
+        let l = b.check(&doc, info.duration, &copy.title, &copy.description, &copy.hashtags.join(" "));
+        let bad: Vec<&str> = l.iter().filter(|c| c.ok == Some(false)).map(|c| c.label.as_str()).collect();
+        db.flow(&cy, "cek", if bad.is_empty() { "ok" } else { "salah" }, &if bad.is_empty() { format!("Sesuai brief {}: {} syarat terpenuhi", b.name, l.iter().filter(|c| c.ok == Some(true)).count()) } else { format!("Belum sesuai brief {}: {}", b.name, bad.join("; ")) })?;
     }
     db.set_clip_status(clip, ClipStatus::Ready, &format!("Lolos pemeriksaan ({engine}, {:.0} dtk)", info.duration))?;
     if row.kind == URL_KIND {
@@ -831,8 +868,8 @@ async fn polish(ctx: &Ctx, clip: i64, cy: &str, doc: &mut crate::editor::Doc, pl
         title: doc.text.iter().find(|x| !head.is_empty() && x.text == head).map(|x| x.id),
         src: std::path::absolute(&job.video)?.to_string_lossy().into_owned(),
         research: about.research.cloned(),
-        min: s.min_content_seconds.min(content) + extra - 0.5,
-        max: s.max_content_seconds.max(content) + extra + 0.5,
+        min: s.brief.as_ref().map(|b| b.min).filter(|x| *x > 0.0).unwrap_or(s.min_content_seconds.min(content) + extra - 0.5),
+        max: s.brief.as_ref().map(|b| b.max).filter(|x| *x > 0.0).unwrap_or(s.max_content_seconds.max(content) + extra + 0.5),
         doc: doc.clone(),
         own_hook, own_title, past,
     };
@@ -1003,6 +1040,7 @@ pub async fn manual(ctx: &Ctx, r: &ManualRequest) -> Result<i64> {
         plan.title = Some(r.title.trim().into());
     }
     plan.title.get_or_insert(stem);
+    plan.brief = s.brief.clone();
     let id = db!(ctx).create_clip(None, "manual", None, None, Some(&r.path.to_string_lossy()), &serde_json::to_string(&plan)?)?;
     save_transcript(s, id, &transcript)?;
     if let Err(e) = produce(ctx, id).await {
@@ -1042,10 +1080,20 @@ pub async fn from_url(ctx: &Ctx, id: &str, at: Option<f64>) -> Result<i64> {
     r
 }
 
-async fn url_clip(ctx: &Ctx, run: i64, id: &str, at: Option<f64>) -> Result<i64> {
+/// Video dari alamat yang ditempel, sudah dibaca ucapannya.
+pub(crate) struct Watched {
+    pub entry: SourceEntry,
+    pub transcript: Transcript,
+    pub duration: Option<f64>,
+    pub name: String,
+    pub rule: ChannelRule,
+    pub hint: crate::learn::Hint,
+    pub local: Option<PathBuf>,
+}
+
+pub(crate) async fn watch(ctx: &Ctx, cy: &str, id: &str, at: Option<f64>) -> Result<Watched> {
     let s = &ctx.settings;
-    let cy = format!("r{run}");
-    ctx.say(&cy, "pindai", "mulai", "Membaca data video");
+    ctx.say(cy, "pindai", "mulai", "Membaca data video");
     // Video dari kanal yang sudah dikenal tetap memakai aturan kanalnya.
     let known = db!(ctx).source(id)?.filter(|e| s.channel(&e.channel_id).is_some());
     let base = known.unwrap_or_else(|| SourceEntry {
@@ -1066,14 +1114,14 @@ async fn url_clip(ctx: &Ctx, run: i64, id: &str, at: Option<f64>) -> Result<i64>
         }
     }
     db!(ctx).upsert_source(&entry)?;
-    ctx.say(&cy, "pindai", "ok", format!("Video: {}", entry.title));
+    ctx.say(cy, "pindai", "ok", format!("Video: {}", entry.title));
 
-    ctx.say(&cy, "momen", "mulai", "Membaca ucapan di video");
+    ctx.say(cy, "momen", "mulai", "Membaca ucapan di video");
     let access = MediaAccess::new(s);
     let local = media::find_by_stem(&s.media_library_dir, id, media::VIDEO_EXT);
     let mut transcript = match access.transcript(id).await {
         Ok(t) if !t.cues.is_empty() => t,
-        _ => hear(ctx, &cy, &entry, local.as_deref(), at, &lim).await?,
+        _ => hear(ctx, cy, &entry, local.as_deref(), at, &lim).await?,
     };
     if transcript.words.is_empty() && transcript.cues.is_empty() {
         transcript = Transcript::default();
@@ -1084,7 +1132,6 @@ async fn url_clip(ctx: &Ctx, run: i64, id: &str, at: Option<f64>) -> Result<i64>
     };
     let name = entry.channel_id.strip_prefix(URL_CHANNEL).map(String::from).or_else(|| s.channel(&entry.channel_id).map(|c| c.name.clone())).unwrap_or_default();
     let rule = s.channel(&entry.channel_id).map(|c| c.rule.clone()).unwrap_or(ChannelRule::General);
-    ctx.say(&cy, "momen", "info", if at.is_some() { "Menyusun cerita di sekitar menit yang kamu pilih" } else { "Mencari satu momen utuh: awal, kejadian, penyelesaian, reaksi" });
     let mut hint = crate::learn::hint(&db!(ctx), s, &entry.channel_id);
     if at.is_some() {
         hint.seconds = None; // panjangnya mengikuti menit yang dipilih pengguna
@@ -1093,28 +1140,38 @@ async fn url_clip(ctx: &Ctx, run: i64, id: &str, at: Option<f64>) -> Result<i64>
         crate::learn::with_topic(&mut hint, research(ctx, &seo::query_for(&entry.title, &name)).await.as_ref());
     }
     refresh_advice(ctx);
-    let made = timeline::plan(s, &s.work_dir.join("rencana"), &transcript, &PlanRequest {
-        source_id: id, title: &entry.title, channel: &name, topic: entry.channel_id.starts_with(crate::config::TOPIC), rule: &rule, anchor: at, media_duration: duration, hint: Some(&hint),
+    Ok(Watched { entry, transcript, duration, name, rule, hint, local })
+}
+
+async fn url_clip(ctx: &Ctx, run: i64, id: &str, at: Option<f64>) -> Result<i64> {
+    let s = &ctx.settings;
+    let cy = format!("r{run}");
+    let lim = Limits::from_settings(s);
+    let v = watch(ctx, &cy, id, at).await?;
+    ctx.say(&cy, "momen", "info", if at.is_some() { "Menyusun cerita di sekitar menit yang kamu pilih" } else { "Mencari satu momen utuh: awal, kejadian, penyelesaian, reaksi" });
+    let made = timeline::plan(s, &s.work_dir.join("rencana"), &v.transcript, &PlanRequest {
+        source_id: id, title: &v.entry.title, channel: &v.name, topic: v.entry.channel_id.starts_with(crate::config::TOPIC), rule: &v.rule, anchor: at, media_duration: v.duration, hint: Some(&v.hint),
     })
     .await;
-    let plan = match (made, at, duration) {
+    let mut plan = match (made, at, v.duration) {
         (Ok((p, _)), ..) => p,
         (Err(e), ..) if e.is::<crate::anim::Waiting>() => return Err(e),
         (Err(_), Some(a), Some(d)) => plan_without_transcript(a, d, &lim),
         (Err(e), ..) => return Err(e.context("belum ketemu momen yang utuh. Coba isi menit momennya")),
     };
+    plan.brief = s.brief.clone();
     let clip = {
         let db = db!(ctx);
         for g in &plan.segments {
             db.flow(&cy, "momen", "info", &format!("{} {}–{}", g.role.label(), clock(g.start), clock(g.end)))?;
         }
         db.flow(&cy, "momen", "ok", &format!("Momen ditemukan.{}", on_video(&plan)))?;
-        let clip = db.create_clip(Some(run), URL_KIND, Some(id), Some(&entry.channel_id), local.as_deref().map(|p| p.to_string_lossy()).as_deref(), &serde_json::to_string(&plan)?)?;
+        let clip = db.create_clip(Some(run), URL_KIND, Some(id), Some(&v.entry.channel_id), v.local.as_deref().map(|p| p.to_string_lossy()).as_deref(), &serde_json::to_string(&plan)?)?;
         db.set_run_selection(run, id, "Dipilih lewat alamat video", 1)?;
-        db.set_run_status(run, RunStatus::Rendering, &format!("Merender klip dari: {}", entry.title))?;
+        db.set_run_status(run, RunStatus::Rendering, &format!("Merender klip dari: {}", v.entry.title))?;
         clip
     };
-    save_transcript(s, clip, &transcript)?;
+    save_transcript(s, clip, &v.transcript)?;
     if let Err(e) = produce(ctx, clip).await {
         unfinished(ctx, clip, None, &e)?;
         return Err(e.context("render klip"));

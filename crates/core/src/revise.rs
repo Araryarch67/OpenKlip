@@ -176,13 +176,21 @@ pub struct Revised {
 
 /// Tanya AI lalu jalankan jawabannya. Bila hasilnya tidak bisa dipakai, AI diberi tahu sekali.
 pub async fn ask(s: &Settings, work: &Path, c: &ClipRow, doc: &Doc, note: &str) -> Result<Revised> {
-    let base = prompt(doc, c, note, &crate::saran::block(s));
+    let campaign = c.plan_json.as_deref().and_then(|p| serde_json::from_str::<crate::timeline::Plan>(p).ok()).and_then(|p| p.brief);
+    let base = format!("{}\n{}", prompt(doc, c, note, &crate::saran::block(s)), campaign.as_ref().map(|b| b.prompt()).unwrap_or_default());
     let mut text = base.clone();
     let mut last = String::new();
     for _ in 0..2 {
         let v = crate::anim::ask_json(s, work, &schema(false), &text).await?;
         match result(c, doc, &v) {
-            Ok(r) => return Ok(r),
+            Ok(mut r) => {
+                if let Some(b) = &campaign {
+                    let tags: Vec<String> = r.hashtags.split_whitespace().map(String::from).collect();
+                    let (d, t) = b.dress(&r.description, &tags);
+                    (r.description, r.hashtags) = (d, t.join(" "));
+                }
+                return Ok(r);
+            }
             Err(e) => last = format!("{e:#}"),
         }
         if v["ops"].as_array().is_some_and(|l| l.is_empty()) {
@@ -237,6 +245,7 @@ pub fn undo(db: &Db, clip: i64) -> Result<Option<Doc>> {
         .map_err(|_| anyhow::anyhow!("belum ada revisi yang bisa dikembalikan"))?;
     ensure!(path.as_deref().is_some_and(|p| Path::new(p).exists()), "video versi sebelumnya sudah tidak ada");
     db.conn.execute("UPDATE clips SET (title,description,hashtags,output_path,duration_s,doc_json)=(SELECT title,description,hashtags,output_path,duration_s,doc_json FROM revisions WHERE id=?2),updated_at=?3 WHERE id=?1", params![clip, id, chrono::Utc::now()])?;
+    db.check_brief(clip)?;
     db.conn.execute("UPDATE revisions SET status='undone' WHERE id=?1", [id])?;
     doc.map(|d| serde_json::from_str(&d).context("versi sebelumnya tidak terbaca")).transpose()
 }

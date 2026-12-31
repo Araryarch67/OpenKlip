@@ -97,6 +97,7 @@ pub fn build(db: &Db, s: &Settings) -> Result<Value> {
            (kind='long' OR json_extract(plan_json,'$.kind')='video' OR COALESCE(json_extract(doc_json,'$.w')>json_extract(doc_json,'$.h'),0) OR COALESCE(duration_s,0)>180.5) IS TRUE AS regular,
            json_extract(plan_json,'$.segments') AS segments_json, json_extract(plan_json,'$.hook') AS hook,
            json_extract(plan_json,'$.thumbnail') AS thumbnail, json_extract(plan_json,'$.thumbnails') AS thumbnails_json,
+           json_extract(plan_json,'$.brief.name') AS brief, json_extract(plan_json,'$.brief_checks') AS brief_checks_json,
            (SELECT message FROM clip_events e WHERE e.clip_id=clips.id ORDER BY e.id DESC LIMIT 1) AS note
          FROM clips WHERE status<>'imported' AND ((kind<>'post' AND gone=0) OR id IN (SELECT clip_id FROM publications)) ORDER BY id DESC LIMIT 120",
         [],
@@ -126,7 +127,7 @@ pub fn build(db: &Db, s: &Settings) -> Result<Value> {
     let (summary, patterns) = analytics::summarize(&db.metric_rows()?, s.analytics_min_sample as usize);
     Ok(json!({
         "runs": runs, "flow": flow, "events": events, "candidates": candidates, "clips": clips, "posts": posts, "accounts": db.accounts()?, "animations": animations, "designs": designs,
-        "channels": channels, "news": news, "imported": imported[0]["n"],
+        "channels": channels, "briefs": crate::brief::all(db), "moments": crate::momen::view(db), "news": news, "imported": imported[0]["n"],
         "analytics": {"summary": summary, "patterns": patterns, "min_sample": s.analytics_min_sample},
         "settings": s,
     }))

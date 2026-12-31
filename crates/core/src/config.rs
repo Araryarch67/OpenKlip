@@ -133,6 +133,9 @@ pub struct Settings {
     /// Automation yang sedang memakai pengaturan ini; tidak pernah disimpan.
     #[serde(skip)]
     pub automation: String,
+    /// Brief kampanye untuk klip yang sedang dibuat; tidak pernah disimpan ke pengaturan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brief: Option<crate::brief::Brief>,
     /// Alamat instance OpenPost (lokal atau hosted), tanpa garis miring di akhir.
     pub openpost_url: String,
     pub openpost_workspace_id: String,
@@ -230,6 +233,7 @@ impl Default for Settings {
             account_mode: "semua".into(),
             automations: vec![],
             automation: String::new(),
+            brief: None,
             youtube_privacy: "public".into(),
             youtube_category_id: "20".into(),
             platforms: vec!["youtube".into(), "facebook".into(), "instagram".into()],

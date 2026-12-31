@@ -40,7 +40,7 @@ sudo apt install ffmpeg
 ## Mulai
 
 1. **Ikuti panduannya.** Saat pertama dibuka, OpenKlip menuntun satu per satu: pasang alat, sambungkan AI (atau pilih tanpa AI), pilih channel, sambungkan akun.
-2. **Buat klip.** Pilih **Aku punya videonya** untuk satu alamat YouTube, atau **Carikan untukku** untuk mencari dari channel pilihanmu.
+2. **Buat klip.** Pilih **Aku punya videonya** untuk satu alamat YouTube, atau **Carikan untukku** untuk mencari dari channel pilihanmu. Dari satu video kamu bisa membuat satu klip terbaik, atau memilih dari sampai 15 momen. Untuk kampanye clipper, masukkan brief-nya di **Buat → Klip sesuai brief**.
 3. **Lihat hasilnya di halaman Klip.** Revisi atau edit kalau perlu, lalu tekan **Posting**.
 
 > [!IMPORTANT]

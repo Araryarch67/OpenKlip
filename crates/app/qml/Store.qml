@@ -32,6 +32,8 @@ Item {
     property int imported: 0
     property var uploads: ({})
     property var news: []
+    property var briefs: []
+    property var moments: null
     property int kabarAkhir: -1
     signal adaKabar(var k)
     property bool paused: false

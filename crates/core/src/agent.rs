@@ -158,6 +158,10 @@ pub async fn create(ctx: &Ctx, a: &Value) -> Result<(i64, i64, Value)> {
     };
     timeline::snap_to_cues(&mut plan, &t);
     let mut errs = timeline::validate(&plan, &t, seconds, &Limits::from_settings(s), known.as_ref().map_or(&ChannelRule::General, |c| &c.rule));
+    if let Some(b) = &s.brief {
+        errs.extend(timeline::broken(b, &plan, &t));
+    }
+    plan.brief = s.brief.clone();
     let past = crate::studio::past(&ctx.db.lock().unwrap(), 0)?;
     for (k, x) in [("hook", plan.hook.as_str()), ("title", plan.title.as_deref().unwrap_or(""))] {
         if x.is_empty() {

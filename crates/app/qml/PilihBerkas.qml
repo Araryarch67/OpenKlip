@@ -7,7 +7,7 @@ import openklip
 // sendiri supaya tombolnya tidak pernah terasa mati. Windows memakai jendela bawaannya.
 QtObject {
     id: root
-    property string jenis // video | foto | suara | media | teks | data | lut
+    property string jenis // video | foto | suara | media | teks | data | lut | brief
     property string title: "Pilih berkas"
     property int fileMode: FileDialog.OpenFile
     readonly property bool banyak: fileMode === FileDialog.OpenFiles
@@ -15,7 +15,7 @@ QtObject {
     readonly property string f: "*.png *.jpg *.jpeg *.webp *.bmp *.gif"
     readonly property string a: "*.mp3 *.wav *.m4a *.aac *.ogg *.flac *.opus"
     readonly property var saring: ({video: ["Video", v], foto: ["Foto", f], suara: ["Suara", a], media: ["Media", v + " " + f + " " + a],
-        teks: ["Transkrip", "*.srt *.vtt *.json *.txt"], data: ["Data", "*.json *.csv"], lut: ["LUT", "*.cube"]})[jenis] || ["Semua berkas", ""]
+        teks: ["Transkrip", "*.srt *.vtt *.json *.txt"], data: ["Data", "*.json *.csv"], brief: ["Brief", f.replace(" *.gif", "") + " *.pdf *.txt *.md"], lut: ["LUT", "*.cube"]})[jenis] || ["Semua berkas", ""]
     signal dipilih(string path)
     property int minta: 0
     function open() {
