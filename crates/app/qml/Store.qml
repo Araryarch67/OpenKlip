@@ -71,6 +71,7 @@ Item {
     property string settingTab: "Kanal"
     property string panduan: ""
     property bool gantiKunci: false
+    property bool tambahAkun: false
     property var draft: null
     property var toast: null
     property var jendela: null
@@ -151,6 +152,13 @@ Item {
     }
     function salinAlamat(u) { salin(u); toast = {kind: "ok", text: "Alamat disalin. Buka browser-mu, lalu tempel di kolom alamat."} }
     function kunci() { return "ok-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10) }
+    // Akun yang dipakai klip otomatis; boleh lebih dari satu.
+    function pakaiAkun(a, on) {
+        const m = Object.assign({}, settings.accounts), l = (m[a.platform] || []).filter(i => i !== a.id)
+        if (on) l.push(a.id)
+        if (l.length) m[a.platform] = l; else delete m[a.platform]
+        return simpan({accounts: m})
+    }
     function simpan(patch) { return call("settings.save", patch) !== undefined }
     function buka(p, tab) { if (tab) settingTab = tab; page = p }
     function tulis(d) { draft = d; page = "Tulis" }

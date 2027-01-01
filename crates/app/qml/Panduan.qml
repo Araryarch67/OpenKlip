@@ -14,10 +14,23 @@ Rectangle {
     readonly property var ytLayar: ["yt1", "yt2", "yt3"]
     readonly property var metaLayar: ["fb1", "fb2", "fb3", "fb4", "fb5"]
     readonly property var layar: {
+        if (tambah) return tujuan === "youtube" ? ["ytTambah"].concat(punya === "lain" ? ytLayar : ["yt3"]) : ["fbTambah"].concat(punya === "lain" ? ["fbPeran"] : [], ["fb5"])
         const l = tujuan === "youtube" ? ytLayar : tujuan ? metaLayar : []
         return sendirian ? l : ["halo", "alat", "ai", "kanal", "izin", "posting"].concat(l, ["selesai"])
     }
     property int n: 0
+    // Menambah akun: ditanya dulu akunnya milik siapa, karena kunci Google hanya berlaku untuk akun pembuatnya.
+    property bool tambah: false
+    property bool ganti: false
+    property string punya          // sama | lain
+    property string seperti        // akun yang kuncinya dipakai lagi
+    property var awal: []          // akun yang sudah ada sebelum panduan dibuka
+    property bool masuk: false     // baru saja selesai masuk di browser
+    readonly property var ytJadi: tambah ? baruSaja(kanalYt) : ganti && !masuk ? [] : kanalYt
+    readonly property var fbJadi: tambah ? baruSaja(halamanFb) : ganti && !masuk ? [] : halamanFb
+    readonly property bool kembar: tambah && masuk && !(tujuan === "youtube" ? ytJadi : fbJadi).length
+    function baruSaja(l) { return l.filter(a => !awal.includes(a.id)) }
+    function pilihPunya(p, id) { punya = p; seperti = id || ""; maju() }
     readonly property string kini: layar[Math.min(n, layar.length - 1)]
     property string galat
     property bool caraLama: false
@@ -43,14 +56,14 @@ Rectangle {
 
     function maju() { if (n + 1 < layar.length) n++; else tutup() }
     function mundur() { if (n > 0) n--; else if (sendirian) tutup() }
-    function tutup() { Store.panduan = ""; if (!Store.settings.setup_done) Store.simpan({setup_done: true}) }
+    function tutup() { Store.panduan = ""; Store.tambahAkun = false; if (!Store.settings.setup_done) Store.simpan({setup_done: true}) }
     function kanal(i, p) { const l = JSON.parse(JSON.stringify(Store.settings.channels)); Object.assign(l[i], p); return Store.simpan({channels: l}) }
-    function sambung(a) { galat = ""; const r = Store.call("accounts.connect", {platform: a}); if (r) Store.web(r.url) }
-    function pakai(p) { if (Store.call("accounts.google_app", {path: p}) !== undefined) { galat = ""; berkas = null; if (kini === "yt1") maju() } }
-    Connections { target: Store; function onToastChanged() { if (Store.toast && Store.toast.kind === "error") root.galat = Store.toast.text } }
-    Component.onCompleted: { if (!Store.gantiKunci && sendirian) n = bagian === "youtube" ? (Store.apps.google ? 2 : 0) : Store.apps.meta ? 4 : 0; Store.gantiKunci = false }
+    function sambung(a) { galat = ""; masuk = false; const r = Store.call("accounts.connect", seperti ? {platform: a, id: seperti} : {platform: a}); if (r) Store.web(r.url) }
+    function pakai(p) { if (Store.call("accounts.google_app", {path: p, new: tambah}) !== undefined) { galat = ""; berkas = null; if (kini === "yt1") maju() } }
+    Connections { target: Store; function onToastChanged() { if (Store.toast && Store.toast.kind === "error") root.galat = Store.toast.text; else if (Store.toast && Store.toast.text.startsWith("Tersambung:")) { root.galat = ""; root.masuk = true } } }
+    Component.onCompleted: { ganti = Store.gantiKunci; tambah = sendirian && Store.tambahAkun; awal = Store.accounts.map(a => a.id); if (!tambah && !Store.gantiKunci && sendirian) n = bagian === "youtube" ? (Store.apps.google ? 2 : 0) : Store.apps.meta ? 4 : 0; Store.gantiKunci = false }
 
-    Timer { running: root.kini === "yt1" && !Store.apps.google || root.kini === "yt1" && root.sendirian; interval: 2000; repeat: true; triggeredOnStart: true; onTriggered: root.berkas = Store.coba("accounts.google_find", {}) || null }
+    Timer { running: root.kini === "yt1" && !Store.apps.google || root.kini === "yt1" && root.sendirian; interval: 2000; repeat: true; triggeredOnStart: true; onTriggered: root.berkas = Store.coba("accounts.google_find", {new: root.tambah}) || null }
     PilihBerkas { id: klien; jenis: "data"; onDipilih: p => root.pakai(p) }
     PilihBerkas { id: cari; property string alat; title: "Pilih " + (alat === "ffmpeg" ? "ffmpeg" : "yt-dlp"); onDipilih: p => Store.call("tools.locate", {id: alat, path: p}) }
 
@@ -173,16 +186,41 @@ Rectangle {
                 Pilihan { judul: "Nanti saja"; ikon: "kalender"; utama: root.akun(["youtube", "facebook", "instagram"]).length > 0; ket: "Lanjut dan coba buat klip dulu"; onClicked: { root.tujuan = ""; root.n = 6 } }
             }
 
+            // ---------- menambah akun ----------
+            Layar { nama: "ytTambah"
+                Judul { text: "Tambah channel YouTube" }
+                Ket { text: "Channel barunya ada di akun Google yang mana? Ini menentukan langkah berikutnya, karena tiap akun Google butuh kuncinya sendiri." }
+                Pilihan { judul: "Akun Google lain"; ikon: "tambah"; utama: true; ket: "Kupandu dari awal: buat kunci, nyalakan YouTube, lalu masuk. Sekitar lima menit"; onClicked: root.pilihPunya("lain") }
+                Repeater { model: Store.accounts.filter(a => a.platform === "youtube" && root.awal.includes(a.id))
+                    delegate: Pilihan { required property var modelData; judul: "Akun Google yang sama dengan " + modelData.name; ikon: "klip"; ket: "Kuncinya sudah ada, tinggal masuk dan pilih channelnya"; onClicked: root.pilihPunya("sama", modelData.id) } }
+                Btn { flat2: true; text: "Belum punya channel kedua? Buat dulu di YouTube"; ikon: "tautan"; onClicked: Store.web("https://www.youtube.com/channel_switcher") }
+            }
+            Layar { nama: "fbTambah"
+                Judul { text: root.ig ? "Tambah akun Instagram" : "Tambah Halaman Facebook" }
+                Ket { text: root.ig ? "Akun Instagram barunya terhubung ke Halaman yang dikelola akun Facebook mana?" : "Halaman barunya dikelola akun Facebook mana?" }
+                Pilihan { judul: "Akun Facebook yang sama"; ikon: "gambar"; utama: true; ket: "Tinggal masuk lagi dan centang yang baru"; onClicked: root.pilihPunya("sama") }
+                Pilihan { judul: "Akun Facebook lain"; ikon: "tambah"; ket: "Akun itu perlu diundang dulu ke aplikasi Meta-mu. Kupandu"; onClicked: root.pilihPunya("lain") }
+            }
+            Layar { nama: "fbPeran"
+                property bool dibuka: false
+                Judul { text: "Undang akun Facebook itu" }
+                Ket { text: "Aplikasi Meta-mu hanya menerima akun yang punya peran di dalamnya." }
+                Denyut { text: "Buka daftar aplikasi"; ikon: "tautan"; tunjuk: !parent.dibuka; primary: !parent.dibuka; onClicked: { parent.dibuka = true; Store.web("https://developers.facebook.com/apps/") } }
+                Kotak { Perintah { isi: [{t: "Masuk dengan akun Facebook yang lama, lalu klik aplikasimu"}, {t: "Di menu kiri pilih App roles, lalu", k: "Roles"}, {t: "Tambahkan akun Facebook yang baru sebagai", k: "Tester"}, {t: "Ganti ke akun yang baru, lalu terima undangannya"}] } }
+                Btn { text: "Buka halaman undangan"; ikon: "tautan"; onClicked: Store.web("https://developers.facebook.com/requests/") }
+                Denyut { text: "Undangannya sudah diterima"; tunjuk: parent.dibuka; primary: parent.dibuka; onClicked: root.maju() }
+            }
+
             // ---------- YouTube ----------
             Layar { nama: "yt1"
-                Judul { text: "Ambil kunci dari Google" }
-                Ket { text: "Google minta tiap orang punya kunci sendiri untuk mengunggah. Gratis dan cukup sekali. Pencet tombol ini, lalu ikuti urutannya di browser." }
+                Judul { text: root.tambah ? "Buat kunci untuk akun yang baru" : "Ambil kunci dari Google" }
+                Ket { text: root.tambah ? "Kunci yang lama hanya berlaku untuk akun Google yang lama. Akun yang sudah tersambung tidak akan terganggu." : "Google minta tiap orang punya kunci sendiri untuk mengunggah. Gratis dan cukup sekali. Pencet tombol ini, lalu ikuti urutannya di browser." }
                 RowLayout { spacing: 12
                     Denyut { visible: !root.caraLama; text: "Buka halaman Google"; ikon: "tautan"; tunjuk: !root.berkas; primary: !root.berkas; onClicked: Store.web("https://console.cloud.google.com/auth/overview/personal") }
                     Btn { visible: !root.caraLama; text: "Salin alamatnya"; ikon: "salin"; tip: "Kalau browser tidak terbuka, tempel alamat ini di sana"; onClicked: Store.salinAlamat("https://console.cloud.google.com/auth/overview/personal") } }
                 Kotak { visible: !root.caraLama
                     Perintah { isi: [
-                        {t: "Masuk dengan akun Google yang punya channel YouTube-mu"},
+                        {t: root.tambah ? "Cek foto profil di kanan atas. Kalau masih akun lama, klik fotonya dan ganti ke akun Google yang baru" : "Masuk dengan akun Google yang punya channel YouTube-mu"},
                         {t: "Di Personal mode project, pilih", k: "Create a new project"},
                         {t: "Di Application type, pilih", k: "Desktop app"},
                         {t: "Centang kotak persetujuan Terms of Service"},
@@ -209,7 +247,7 @@ Rectangle {
             Layar { nama: "yt2"
                 property bool dibuka: false
                 Judul { text: "Nyalakan YouTube-nya" }
-                Ket { text: "Tinggal satu tombol di halaman Google." }
+                Ket { text: root.tambah ? "Tinggal satu tombol di halaman Google. Pastikan yang terbuka masih akun Google yang baru." : "Tinggal satu tombol di halaman Google." }
                 Txt { visible: !!Store.apps.in_file; Layout.fillWidth: true; dim: true; font.pixelSize: 13; text: "Komputer ini tidak punya penyimpan sandi, jadi kuncinya disimpan di berkas biasa yang hanya bisa dibaca akunmu. Mau lebih aman? Pasang GNOME Keyring, nanti dipindahkan sendiri." }
                 Denyut { text: "Buka halamannya"; ikon: "tautan"; tunjuk: !parent.dibuka; primary: !parent.dibuka; onClicked: { parent.dibuka = true; const p = Store.apps.google_project; Store.web("https://console.cloud.google.com/apis/library/youtube.googleapis.com" + (p ? "?project=" + encodeURIComponent(p) : "")) } }
                 Kotak { Perintah { isi: [{t: "Pencet tombol biru", k: "Enable"}, {t: "Tunggu sampai halamannya berganti, lalu kembali ke sini"}] } }
@@ -218,22 +256,27 @@ Rectangle {
             }
             Layar { nama: "yt3"
                 readonly property bool menunggu: !!Store.linking && Store.linking.app === "youtube"
-                Judul { text: root.kanalYt.length ? "YouTube sudah tersambung" : "Terakhir, masuk ke YouTube" }
-                Ket { visible: !root.kanalYt.length; text: "Halaman Google terbuka di browser. Setelah selesai, layar ini berubah sendiri." }
-                Denyut { visible: !root.kanalYt.length && !parent.menunggu; text: "Masuk dengan Google"; onClicked: root.sambung("youtube") }
-                Kotak { visible: !root.kanalYt.length; Perintah { isi: [{t: "Pilih akun Google yang sama dengan tadi"}, {t: "Centang semua izin yang diminta"}, {t: "Pencet", k: "Continue"}] } }
-                Txt { visible: !root.kanalYt.length && root.caraLama; dim: true; font.pixelSize: 14; Layout.fillWidth: true; text: "Kalau muncul peringatan aplikasinya belum diverifikasi, itu aplikasi buatanmu sendiri. Pencet Advanced, lalu lanjutkan." }
+                Judul { text: root.ytJadi.length ? root.tambah ? "Channel barunya tersambung" : "YouTube sudah tersambung" : "Terakhir, masuk ke YouTube" }
+                Ket { visible: !root.ytJadi.length; text: "Halaman Google terbuka di browser. Setelah selesai, layar ini berubah sendiri." }
+                Denyut { visible: !root.ytJadi.length && !parent.menunggu; text: "Masuk dengan Google"; onClicked: root.sambung("youtube") }
+                Kotak { visible: !root.ytJadi.length; Perintah { isi: [{t: root.punya === "sama" ? "Pilih akun Google yang lama, lalu pilih channel yang baru" : root.tambah ? "Pilih akun Google yang baru, yang tadi membuat kuncinya" : "Pilih akun Google yang sama dengan tadi"}, {t: "Centang semua izin yang diminta"}, {t: "Pencet", k: "Continue"}] } }
+                Txt { visible: !root.ytJadi.length && root.caraLama; dim: true; font.pixelSize: 14; Layout.fillWidth: true; text: "Kalau muncul peringatan aplikasinya belum diverifikasi, itu aplikasi buatanmu sendiri. Pencet Advanced, lalu lanjutkan." }
+                Txt { visible: root.kembar; Layout.fillWidth: true; font.pixelSize: 15; color: Theme.warn; text: "Yang kamu pilih channel yang sudah tersambung. Masuk sekali lagi, dan pilih channel yang baru." }
+                Kotak { visible: root.tambah && !root.ytJadi.length
+                    Txt { Layout.fillWidth: true; dim: true; font.pixelSize: 14; text: "Muncul Access blocked atau client_user_mismatch? Artinya akun Google itu bukan pembuat kuncinya, jadi butuh kunci sendiri." }
+                    Btn { text: "Buat kunci untuk akun itu"; ikon: "kunci"; onClicked: { if (Store.linking) Store.call("accounts.cancel"); root.punya = "lain"; root.seperti = ""; root.n = 1 } } }
                 Tunggu { visible: parent.menunggu; text: "Menunggu kamu selesai di browser…" }
                 Row { visible: parent.menunggu; spacing: 8; Btn { text: "Buka lagi halamannya"; ikon: "tautan"; onClicked: Store.web(Store.linking.url) } Btn { text: "Batal"; onClicked: Store.call("accounts.cancel") } }
-                Kotak { visible: root.kanalYt.length > 0
-                    Repeater { model: root.kanalYt; delegate: Beres { required property var modelData; text: modelData.name } }
-                    Txt { text: "Siapa yang boleh menonton klipnya?"; font.pixelSize: 15; Layout.topMargin: 6 }
-                    Grup {
+                Kotak { visible: root.ytJadi.length > 0
+                    Repeater { model: root.ytJadi; delegate: Beres { required property var modelData; text: modelData.name } }
+                    PakaiAkun { visible: root.tambah; akun: root.ytJadi; onKeAutomation: { root.tutup(); Store.page = "Alur" } }
+                    Txt { visible: !root.tambah; text: "Siapa yang boleh menonton klipnya?"; font.pixelSize: 15; Layout.topMargin: 6 }
+                    Grup { visible: !root.tambah
                         Btn { text: "Hanya yang punya link"; on: Store.settings.youtube_privacy === "unlisted"; onClicked: Store.simpan({youtube_privacy: "unlisted"}) }
                         Btn { text: "Semua orang"; on: Store.settings.youtube_privacy === "public"; onClicked: Store.simpan({youtube_privacy: "public"}) }
                         Btn { text: "Cuma aku"; on: Store.settings.youtube_privacy === "private"; onClicked: Store.simpan({youtube_privacy: "private"}) } }
-                    Txt { dim: true; font.pixelSize: 13; Layout.fillWidth: true; text: "Untuk percobaan pertama, pilih Hanya yang punya link." } }
-                Denyut { visible: root.kanalYt.length > 0; text: root.sendirian ? "Selesai" : "Lanjut"; onClicked: root.maju() }
+                    Txt { visible: !root.tambah; dim: true; font.pixelSize: 13; Layout.fillWidth: true; text: "Untuk percobaan pertama, pilih Hanya yang punya link." } }
+                Denyut { visible: root.ytJadi.length > 0; text: root.sendirian ? "Selesai" : "Lanjut"; onClicked: root.maju() }
             }
 
             // ---------- Facebook dan Instagram ----------
@@ -274,16 +317,18 @@ Rectangle {
             }
             Layar { nama: "fb5"
                 readonly property bool menunggu: !!Store.linking && Store.linking.app === root.tujuan
-                Judul { text: root.halamanFb.length ? (root.ig ? "Instagram sudah tersambung" : "Facebook sudah tersambung") : root.ig ? "Terakhir, sambungkan Instagram" : "Terakhir, masuk ke Facebook" }
-                Ket { visible: root.ig && !root.halamanFb.length; text: "Yang terbuka memang halaman Facebook. Meta hanya membolehkan aplikasi mengunggah video dari komputer ke Instagram lewat situ." }
-                Denyut { visible: !root.halamanFb.length && !parent.menunggu; text: "Masuk dengan Facebook"; onClicked: root.sambung(root.tujuan) }
-                Kotak { visible: !root.halamanFb.length; Perintah { isi: [{t: "Masuk dengan akun Facebook yang sama"}, {t: root.ig ? "Centang akun Instagram yang mau dipakai, dan Halaman yang terhubung dengannya" : "Centang Halaman yang mau dipakai"}, {t: "Setujui semua izinnya sampai selesai"}] } }
+                Judul { text: root.fbJadi.length ? (root.ig ? "Instagram sudah tersambung" : "Facebook sudah tersambung") : root.ig ? "Terakhir, sambungkan Instagram" : "Terakhir, masuk ke Facebook" }
+                Ket { visible: root.ig && !root.fbJadi.length; text: "Yang terbuka memang halaman Facebook. Meta hanya membolehkan aplikasi mengunggah video dari komputer ke Instagram lewat situ." }
+                Denyut { visible: !root.fbJadi.length && !parent.menunggu; text: "Masuk dengan Facebook"; onClicked: root.sambung(root.tujuan) }
+                Kotak { visible: !root.fbJadi.length; Perintah { isi: [{t: root.punya === "lain" ? "Masuk dengan akun Facebook yang baru" : "Masuk dengan akun Facebook yang sama"}, {t: "Kalau ditanya mau lanjut dengan pengaturan lama, pilih", k: "Edit settings", s: root.punya === "sama"}, {t: root.ig ? "Centang akun Instagram yang mau dipakai, dan Halaman yang terhubung dengannya" : "Centang Halaman yang mau dipakai"}, {t: "Setujui semua izinnya sampai selesai"}].filter(x => x.s !== false) } }
+                Txt { visible: root.kembar; Layout.fillWidth: true; font.pixelSize: 15; color: Theme.warn; text: "Belum ada akun baru yang dicentang. Masuk sekali lagi, dan centang yang baru juga." }
                 Tunggu { visible: parent.menunggu; text: "Menunggu kamu selesai di browser…" }
                 Row { visible: parent.menunggu; spacing: 8; Btn { text: "Buka lagi halamannya"; ikon: "tautan"; onClicked: Store.web(Store.linking.url) } Btn { text: "Batal"; onClicked: Store.call("accounts.cancel") } }
-                Kotak { visible: root.halamanFb.length > 0
-                    Repeater { model: root.halamanFb; delegate: Beres { required property var modelData; text: modelData.name + " (" + Theme.nama(modelData.platform) + ")" } }
-                    Txt { Layout.fillWidth: true; font.pixelSize: 14; color: Theme.warn; text: "Satu lagi supaya orang lain bisa melihat postingannya: di dashboard Meta, ubah aplikasimu dari Development ke Live. Selama masih Development, cuma kamu yang bisa melihatnya." } }
-                Denyut { visible: root.halamanFb.length > 0; text: root.sendirian ? "Selesai" : "Lanjut"; onClicked: root.maju() }
+                Kotak { visible: root.fbJadi.length > 0
+                    Repeater { model: root.fbJadi; delegate: Beres { required property var modelData; text: modelData.name + " (" + Theme.nama(modelData.platform) + ")" } }
+                    PakaiAkun { visible: root.tambah; akun: root.fbJadi; onKeAutomation: { root.tutup(); Store.page = "Alur" } }
+                    Txt { visible: !root.tambah; Layout.fillWidth: true; font.pixelSize: 14; color: Theme.warn; text: "Satu lagi supaya orang lain bisa melihat postingannya: di dashboard Meta, ubah aplikasimu dari Development ke Live. Selama masih Development, cuma kamu yang bisa melihatnya." } }
+                Denyut { visible: root.fbJadi.length > 0; text: root.sendirian ? "Selesai" : "Lanjut"; onClicked: root.maju() }
             }
 
             // ---------- selesai ----------

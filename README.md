@@ -82,9 +82,10 @@ sudo apt install ffmpeg
 
 ## Menyambungkan akun
 
-OpenKlip mengunggah tanpa server perantara, jadi kamu mendaftarkan aplikasimu sendiri, cukup sekali. Buka **Pengaturan › Posting › Pandu aku** dan ikuti langkahnya.
+OpenKlip mengunggah tanpa server perantara, jadi kamu mendaftarkan aplikasimu sendiri, cukup sekali per akun Google. Buka **Pengaturan › Posting › Pandu aku** dan ikuti langkahnya.
 
 - **YouTube:** OpenKlip membuka halaman Google yang tepat dan menemukan sendiri berkas yang kamu unduh.
+- **Akun tambahan:** pencet **Tambah akun**, nanti dipandu lagi. Akun Google yang berbeda butuh kuncinya sendiri, karena kunci dari Google hanya berlaku untuk akun pembuatnya.
 - **Facebook dan Instagram:** disambungkan terpisah, masing-masing dengan tombolnya sendiri. Keduanya butuh aplikasi di Meta for Developers, Halaman Facebook, dan untuk Instagram akun profesional. Selama aplikasinya masih mode Development, postingannya hanya terlihat oleh orang yang punya peran di sana.
 
 Video tegak atau kotak sampai 3 menit masuk ke Shorts. Reels di Facebook paling lama 90 detik. Pengguna [OpenPost](https://github.com/getopenpost/openpost) juga bisa menyambungkannya.

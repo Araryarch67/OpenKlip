@@ -118,13 +118,14 @@ struct App {
 }
 
 /// Berkas klien yang baru diunduh dari Google, dicari di `dir`. Yang terbaru didahulukan.
-pub fn find_google_file(dir: &Path) -> Option<std::path::PathBuf> {
+/// `used`: ID klien yang sudah dipakai akun lain, jadi berkasnya dilewati.
+pub fn find_google_file(dir: &Path, used: &[String]) -> Option<std::path::PathBuf> {
     let day = Span::from_secs(24 * 3600);
     let mut found: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().filter_map(|e| {
         let (p, m) = (e.path(), e.metadata().ok()?);
         let at = m.modified().ok()?;
         let fresh = at.elapsed().map_or(true, |x| x < day);
-        let ok = m.is_file() && m.len() < 20_000 && fresh && p.extension().is_some_and(|x| x == "json") && google_client(&std::fs::read_to_string(&p).ok()?).is_ok();
+        let ok = m.is_file() && m.len() < 20_000 && fresh && p.extension().is_some_and(|x| x == "json") && google_client(&std::fs::read_to_string(&p).ok()?).is_ok_and(|a| !used.contains(&a.id));
         ok.then_some((at, p))
     }).collect();
     found.sort();
@@ -177,6 +178,7 @@ pub struct Login {
     state: String,
     verifier: String,
     redirect: String,
+    app: App,
     listener: std::net::TcpListener,
 }
 
@@ -273,11 +275,40 @@ impl Hub {
         Ok((g.is_some(), self.app(false).await?.is_some(), g.map(|a| a.project).unwrap_or_default()))
     }
 
-    pub async fn set_google_app(&self, file: &Path) -> Result<()> {
+    /// Kunci Google milik satu akun. Kunci mode Personal hanya berlaku untuk akun Google pembuatnya,
+    /// jadi tiap akun mengingat kuncinya sendiri; akun lama yang belum punya memakai kunci bersama.
+    async fn app_of(&self, account: &str) -> Result<Option<App>> {
+        match self.secret(&format!("kunci-{account}")).await? {
+            Some(s) => Ok(serde_json::from_str(&s).ok()),
+            None => self.app(true).await,
+        }
+    }
+
+    /// ID klien Google yang sedang dipakai akun-akun ini.
+    pub async fn google_used(&self, accounts: &[String]) -> Result<Vec<String>> {
+        let mut out = vec![];
+        for a in accounts {
+            out.extend(self.app_of(a).await?.map(|x| x.id));
+        }
+        Ok(out)
+    }
+
+    /// Pakai kunci dari berkas ini untuk akun berikutnya. `accounts` yang sudah tersambung tetap memakai kuncinya sendiri.
+    /// `new`: berkasnya harus kunci lain, karena dipakai untuk akun Google yang berbeda.
+    pub async fn set_google_app(&self, file: &Path, accounts: &[String], new: bool) -> Result<()> {
         if std::fs::metadata(file).context("berkas tidak ditemukan")?.len() > 100_000 {
             bail!("berkas ini bukan klien OAuth dari Google Cloud");
         }
         let a = google_client(&std::fs::read_to_string(file).context("berkas ini bukan JSON dari Google Cloud")?)?;
+        if new && self.google_used(accounts).await?.contains(&a.id) {
+            bail!("kunci ini milik akun yang sudah tersambung. Ganti dulu akun Google di halaman itu, lalu buat kunci baru.");
+        }
+        for x in accounts {
+            let name = format!("kunci-{x}");
+            if self.secret(&name).await?.is_none() && let Some(old) = self.app(true).await? {
+                self.keep(&name, &serde_json::to_string(&old)?).await?;
+            }
+        }
         self.keep(GOOGLE_APP, &serde_json::to_string(&a)?).await
     }
 
@@ -295,9 +326,13 @@ impl Hub {
     // ---------- masuk ----------
 
     /// Siapkan alamat masuk. Peramban kembali ke komputer ini, bukan ke server lain.
-    pub async fn begin(&self, platform: &'static str) -> Result<Login> {
+    /// `like`: masuk dengan kunci milik akun ini (menyambung ulang, atau channel lain di akun Google yang sama).
+    pub async fn begin(&self, platform: &'static str, like: Option<&str>) -> Result<Login> {
         let google = platform == "youtube";
-        let app = self.app(google).await?.context(if google {
+        let app = match like.filter(|_| google) {
+            Some(a) => self.app_of(a).await?,
+            None => self.app(google).await?,
+        }.context(if google {
             "pilih dulu berkas klien Google di Pengaturan, bagian Posting"
         } else {
             "isi dulu aplikasi Meta di Pengaturan, bagian Posting"
@@ -321,7 +356,7 @@ impl Hub {
                 self.hosts.dialog, enc(&app.id), enc(&redirect), enc(if platform == "instagram" { IG_SCOPES } else { FB_SCOPES })
             );
         }
-        Ok(Login { url, platform, state, verifier, redirect, listener })
+        Ok(Login { url, platform, state, verifier, redirect, app, listener })
     }
 
     /// Tunggu persetujuan, tukar kodenya, lalu ambil akun yang bisa dipakai.
@@ -329,10 +364,13 @@ impl Hub {
         let listener = tokio::net::TcpListener::from_std(l.listener)?;
         let code = tokio::time::timeout(Span::from_secs(600), wait_code(listener, &l.state)).await.context("waktu masuk habis, coba lagi")??;
         let google = l.platform == "youtube";
-        let app = self.app(google).await?.context("aplikasi belum diatur")?;
+        let app = l.app;
         let r = if google { self.google_accounts(&app, &code, &l.verifier, &l.redirect).await } else { self.meta_accounts(&app, &code, &l.redirect, l.platform).await };
         let list = r?;
         for a in &list {
+            if google {
+                self.keep(&format!("kunci-{}", a.id), &serde_json::to_string(&app)?).await?;
+            }
             self.keep(&format!("akun-{}", a.id), &a.token).await?;
             self.cache.lock().unwrap().access.remove(&a.id);
         }
@@ -390,7 +428,7 @@ impl Hub {
 
     /// Hapus izin dan token akun dari komputer ini. Izin YouTube juga dicabut di Google.
     pub async fn forget(&self, account: &str) -> Result<()> {
-        let name = format!("akun-{account}");
+        let (name, key) = (format!("akun-{account}"), format!("kunci-{account}"));
         if account.starts_with("yt:")
             && let Ok(Some(t)) = self.secret(&name).await
         {
@@ -399,9 +437,10 @@ impl Hub {
         {
             let mut c = self.cache.lock().unwrap();
             c.secrets.remove(&name);
+            c.secrets.remove(&key);
             c.access.remove(account);
         }
-        tokio::task::spawn_blocking(move || secrets::delete(&name)).await?
+        tokio::task::spawn_blocking(move || secrets::delete(&name).and(secrets::delete(&key))).await?
     }
 
     async fn token(&self, account: &str) -> R<String> {
@@ -414,7 +453,7 @@ impl Hub {
         {
             return Ok(t.clone());
         }
-        let app = self.app(true).await.map_err(|e| Fail::Busy(format!("{e:#}")))?.ok_or_else(|| Fail::Auth(RECONNECT.into()))?;
+        let app = self.app_of(account).await.map_err(|e| Fail::Busy(format!("{e:#}")))?.ok_or_else(|| Fail::Auth(RECONNECT.into()))?;
         let r = self.http.post(format!("{}/token", self.hosts.google_token)).timeout(Span::from_secs(30))
             .form(&[("client_id", app.id.as_str()), ("client_secret", &app.secret), ("refresh_token", &saved), ("grant_type", "refresh_token")])
             .send().await?;
@@ -1125,10 +1164,11 @@ mod tests {
         assert!(google_client("{}").is_err());
         let t = tempfile::tempdir().unwrap();
         std::fs::write(t.path().join("lain.json"), "{}").unwrap();
-        assert!(find_google_file(t.path()).is_none());
+        assert!(find_google_file(t.path(), &[]).is_none());
         let f = t.path().join("client_secret_1.json");
         std::fs::write(&f, ok.replace("{\"client_id", "{\"project_id\":\"personal-mode-app-1\",\"client_id")).unwrap();
-        assert_eq!(find_google_file(t.path()), Some(f.clone()));
+        assert_eq!(find_google_file(t.path(), &[]), Some(f.clone()));
+        assert!(find_google_file(t.path(), &["1-a.apps.googleusercontent.com".into()]).is_none());
         assert_eq!(google_client(&std::fs::read_to_string(f).unwrap()).unwrap().project, "personal-mode-app-1");
     }
 

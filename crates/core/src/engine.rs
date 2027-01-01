@@ -964,7 +964,7 @@ impl Engine {
     }
 
     /// Mulai menyambungkan akun. Mengembalikan alamat yang dibuka di peramban pengguna.
-    fn link(&self, what: &str) -> Result<Value> {
+    fn link(&self, what: &str, like: Option<&str>) -> Result<Value> {
         let platform = match what {
             "youtube" | "google" => "youtube",
             "facebook" => "facebook",
@@ -972,7 +972,7 @@ impl Engine {
             _ => bail!("platform tidak dikenal"),
         };
         self.unlink();
-        let l = self.rt.block_on(self.hub.begin(platform))?;
+        let l = self.rt.block_on(self.hub.begin(platform, like))?;
         let url = l.url.clone();
         let mut s = self.st();
         let task = self.spawn(move |e| async move {
@@ -985,6 +985,10 @@ impl Engine {
         });
         s.linking = Some((platform, url.clone(), task));
         Ok(json!({"url":url}))
+    }
+
+    fn youtube_ids(&self) -> Result<Vec<String>> {
+        Ok(self.db().accounts()?.into_iter().filter(|a| a.platform == "youtube").map(|a| a.id).collect())
     }
 
     fn unlink(&self) {
@@ -2326,16 +2330,17 @@ impl Engine {
                 self.spawn(|e| async move { e.update_check(true).await });
             }
             "update.apply" => self.update_apply(a["hidden"].as_bool() == Some(true))?,
-            "accounts.connect" => return self.link(text(a, "platform")),
+            "accounts.connect" => return self.link(text(a, "platform"), a["id"].as_str()),
             "accounts.cancel" => self.unlink(),
             "accounts.disconnect" => self.disconnect(text(a, "id"))?,
             "accounts.google_app" => {
-                self.rt.block_on(self.hub.set_google_app(&local_path(text(a, "path"))))?;
+                self.rt.block_on(self.hub.set_google_app(&local_path(text(a, "path")), &self.youtube_ids()?, a["new"] == true))?;
                 let r = self.rt.block_on(self.hub.ready())?;
                 self.st().apps = r;
             }
             "accounts.google_find" => {
-                let f = dirs::download_dir().and_then(|d| crate::direct::find_google_file(&d));
+                let used = if a["new"] == true { self.rt.block_on(self.hub.google_used(&self.youtube_ids()?))? } else { vec![] };
+                let f = dirs::download_dir().and_then(|d| crate::direct::find_google_file(&d, &used));
                 return Ok(json!(f.map(|p| json!({"path":p,"name":p.file_name().map(|n| n.to_string_lossy())}))));
             }
             "accounts.meta_app" => {

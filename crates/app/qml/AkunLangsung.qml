@@ -12,17 +12,10 @@ Kartu {
     readonly property bool siap: !!Store.apps[aplikasi]
     readonly property bool menunggu: !!Store.linking && Store.linking.app === panduan
     readonly property var akun: Store.accounts.filter(a => platform.includes(a.platform))
-    function sambung() { const r = Store.call("accounts.connect", {platform: panduan}); if (r) Store.web(r.url) }
-    // Akun yang dipakai klip otomatis; boleh lebih dari satu.
-    function pakai(a, on) {
-        const m = Object.assign({}, Store.settings.accounts), l = (m[a.platform] || []).filter(i => i !== a.id)
-        if (on) l.push(a.id)
-        if (l.length) m[a.platform] = l; else delete m[a.platform]
-        return Store.simpan({accounts: m})
-    }
+    function sambungUlang(id) { const r = Store.call("accounts.connect", {platform: panduan, id: id}); if (r) Store.web(r.url) }
     readonly property bool banyak: platform.some(p => (Store.settings.accounts[p] || []).length > 1)
     aksi: [
-        Btn { text: root.akun.length ? "Tambah akun" : "Sambungkan"; ikon: "tambah"; primary: !root.akun.length; visible: root.siap && !root.menunggu; onClicked: root.sambung() }
+        Btn { text: root.akun.length ? "Tambah akun" : "Sambungkan"; ikon: "tambah"; primary: !root.akun.length; visible: root.siap && !root.menunggu; onClicked: { Store.tambahAkun = root.akun.length > 0; Store.panduan = root.panduan } }
     ]
     Repeater {
         model: root.akun
@@ -38,19 +31,12 @@ Kartu {
                 Txt { Layout.fillWidth: true; font.pixelSize: 13; dim: ak.modelData.active; color: ak.modelData.active ? Theme.dim : Theme.warn
                     text: ak.modelData.active ? Theme.nama(ak.modelData.platform) + (ak.modelData.followers !== null ? ", " + Theme.angka(ak.modelData.followers) + " pengikut" : "") : ak.modelData.error || "Perlu disambung ulang" }
             }
-            Saklar { visible: ak.modelData.active; text: "Pakai untuk klip"; checked: ak.dipakai; onDiubah: on => { if (!root.pakai(ak.modelData, on)) checked = Qt.binding(() => ak.dipakai) } }
-            Btn { visible: !ak.modelData.active; text: "Sambungkan ulang"; primary: true; onClicked: root.sambung() }
+            Saklar { visible: ak.modelData.active; text: "Pakai untuk klip"; checked: ak.dipakai; onDiubah: on => { if (!Store.pakaiAkun(ak.modelData, on)) checked = Qt.binding(() => ak.dipakai) } }
+            Btn { visible: !ak.modelData.active; text: "Sambungkan ulang"; primary: true; onClicked: root.sambungUlang(ak.modelData.id) }
             Btn { text: ak.yakin ? "Putuskan akun ini?" : "Putuskan"; danger: ak.yakin; onClicked: if (ak.yakin) Store.call("accounts.disconnect", {id: ak.modelData.id}); else ak.yakin = true }
         }
     }
-    ColumnLayout {
-        visible: root.banyak; spacing: 8; Layout.fillWidth: true
-        Txt { text: "Kalau akunnya lebih dari satu"; bold: true }
-        Grup {
-            Btn { text: "Kirim ke semua"; on: Store.settings.account_mode !== "giliran"; onClicked: Store.simpan({account_mode: "semua"}) }
-            Btn { text: "Bergantian"; on: Store.settings.account_mode === "giliran"; onClicked: Store.simpan({account_mode: "giliran"}) } }
-        Txt { Layout.fillWidth: true; dim: true; font.pixelSize: 13; text: Store.settings.account_mode === "giliran" ? "Satu klip hanya masuk ke satu akun, digilir. Isi tiap akun jadi berbeda." : "Klip yang sama masuk ke semua akun. Video kembar di banyak channel bisa dianggap konten berulang; pilih Bergantian kalau mau lebih aman." }
-    }
+    ModeAkun { visible: root.banyak }
     ColumnLayout {
         visible: root.menunggu; spacing: 10; Layout.fillWidth: true
         Txt { Layout.fillWidth: true; text: "Setujui di browser, lalu kembali ke sini. Akunnya muncul sendiri." }
