@@ -34,6 +34,8 @@ struct Fake {
     yt_body: Value,
     thumbs: Vec<usize>,
     thumb_denied: bool,
+    /// Berapa kali videonya masih diproses sesudah unggahannya diterima.
+    still: u32,
 }
 
 type S = Arc<Mutex<Fake>>;
@@ -117,6 +119,7 @@ fn reply(m: &mut Fake, base: &str, head: &str, path: &str, h: &dyn Fn(&str) -> O
         }
         "/upload/youtube/v3/thumbnails/set" => {
             assert!(path.ends_with("videoId=VID") && h("content-type").as_deref() == Some("image/jpeg"));
+            assert!(m.checks > 1 + m.still, "dikirim sebelum videonya selesai diproses");
             m.thumbs.push(body.len());
             if m.thumb_denied { Some((403, String::new(), json!({"error":{"errors":[{"reason":"forbidden"}],"message":"tidak boleh"}}))) } else { ok(json!({})) }
         }
@@ -147,7 +150,12 @@ fn reply(m: &mut Fake, base: &str, head: &str, path: &str, h: &dyn Fn(&str) -> O
         "/youtube/v3/videos" => {
             m.checks += 1;
             let st = if m.checks == 1 { "uploaded" } else { "processed" };
-            ok(json!({"items":[{"status":{"uploadStatus":st,"privacyStatus":"unlisted"}}]}))
+            let going = m.checks <= 1 + m.still;
+            let mut v = json!({"status":{"uploadStatus":st,"privacyStatus":"unlisted"}});
+            if path.contains("processingDetails") {
+                v["processingDetails"] = json!({"processingStatus":if going { "processing" } else { "succeeded" }});
+            }
+            ok(json!({"items":[v]}))
         }
         "/youtube/v3/channels" => ok(json!({"items":[{"statistics":{"subscriberCount":"46"},"contentDetails":{"relatedPlaylists":{"uploads":"UU1"}}}]})),
         "/youtube/v3/playlistItems" => ok(json!({"items":m.yt_videos})),
@@ -427,6 +435,36 @@ async fn own_videos_keep_their_text_and_get_a_thumbnail() {
         assert_eq!((f.thumbs.as_slice(), f.yt_sessions, f.yt_videos.len()), (&[500usize][..], 1, 1));
         assert_eq!((f.yt_body["snippet"]["description"].as_str(), f.yt_body["status"]["selfDeclaredMadeForKids"].as_bool()), (Some("Halo semua #seru"), Some(true)));
         assert_eq!(f.yt_body["snippet"]["tags"], json!(["seru"]));
+    }
+}
+
+#[tokio::test]
+async fn shorts_get_their_thumbnail_once_processing_is_done() {
+    for denied in [false, true] {
+        let r = rig(&["youtube"], Fake { still: 2, thumb_denied: denied, ..Default::default() }).await;
+        let pic = r._dir.path().join("t.jpg");
+        std::fs::write(&pic, [1u8; 500]).unwrap();
+        let poster = || Poster { db: &r.db, settings: &r.s, hub: &r.hub };
+        assert!(poster().send_thumbnail(r.clip).await.is_err());
+        r.db.lock().unwrap().conn.execute("UPDATE clips SET plan_json=?1", [json!({"thumbnail":pic}).to_string()]).unwrap();
+        assert!(poster().send_thumbnail(r.clip).await.unwrap_err().to_string().contains("belum terbit"));
+        for _ in 0..3 {
+            r.tick().await;
+        }
+        assert!(r.of("youtube").status != "published" && r.fake.lock().unwrap().thumbs.is_empty());
+        for _ in 0..2 {
+            r.tick().await;
+        }
+        let p = r.of("youtube");
+        assert_eq!((p.status.as_str(), p.post_url.as_deref()), ("published", Some("https://www.youtube.com/shorts/VID")), "{:?}", p.last_error);
+        let sent = || { let f = r.fake.lock().unwrap(); (f.thumbs.len(), f.yt_sessions) };
+        assert_eq!(sent(), (1, 1));
+        let last: String = r.db.lock().unwrap().conn.query_row("SELECT message FROM publication_events ORDER BY id DESC LIMIT 1", [], |x| x.get(0)).unwrap();
+        assert!(last.contains(if denied { "youtube.com/verify" } else { "Thumbnail terpasang" }), "{last}");
+        // Yang sudah terbit bisa dipasangi lagi tanpa mengunggah ulang videonya.
+        let again = poster().send_thumbnail(r.clip).await;
+        assert_eq!(again.is_err(), denied);
+        assert_eq!(sent(), (2, 1));
     }
 }
 

@@ -244,9 +244,14 @@ Laman {
                 function isiTeks() { eThumb.text = pilihanT.length && pilihanT[0].text || "" }
                 Connections { target: root; function onIdKChanged() { tmb.isiTeks() } }
                 Component.onCompleted: isiTeks()
-                visible: !!root.k && !!root.k.output_path && (!root.terkunci || pilihanT.length > 0)
+                readonly property bool terbit: !!root.k && root.k.publications.some(p => p.platform === "youtube" && p.status === "published" && String(p.account).startsWith("yt:"))
+                function kirim() {
+                    const i = root.idK; sibukUntuk = i
+                    Store.ask("thumbnail.send", {id: i}, () => { tmb.sibukUntuk = 0; Store.toast = {kind: "ok", text: "Thumbnail terpasang di YouTube. Kadang perlu beberapa menit sampai terlihat."} }, e => { tmb.sibukUntuk = 0; Store.gagal(e) })
+                }
+                visible: !!root.k && !!root.k.output_path
                 judul: "Thumbnail"
-                info: lebar ? "Orangnya dipotong dari latar lalu diberi teks. Yang dipilih ikut terpasang saat diposting ke YouTube." : "Shorts dan Reels memakai gambar dari videonya, jadi gambar ini untuk kamu pakai sendiri."
+                info: terbit ? "Videonya sudah terbit. Pilih gambarnya, lalu pasang di YouTube." : "Orangnya dipotong dari latar lalu diberi teks. Yang dipilih ikut terpasang di YouTube" + (lebar ? "." : ", sedangkan Reels memakai gambar dari videonya.")
                 GridLayout {
                     visible: tmb.pilihanT.length > 0
                     Layout.fillWidth: true; columns: 3; columnSpacing: 10; rowSpacing: 10
@@ -261,16 +266,17 @@ Laman {
                             radius: Theme.r; color: Theme.hover
                             Image { anchors { fill: parent; margins: 4 } source: Theme.url(pt.modelData.path); asynchronous: true; cache: false; sourceSize.width: 640; fillMode: Image.PreserveAspectFit; opacity: hp.hovered && !pt.dipakai ? 0.85 : 1 }
                             Rectangle { anchors.fill: parent; radius: parent.radius; color: "transparent"; border { width: pt.dipakai ? 3 : 0; color: Theme.accent } }
-                            HoverHandler { id: hp; enabled: !root.terkunci; cursorShape: Qt.PointingHandCursor }
-                            TapHandler { enabled: !root.terkunci; onTapped: Store.call("thumbnail.use", {id: root.k.id, path: pt.dipakai ? "" : pt.modelData.path}) }
+                            HoverHandler { id: hp; cursorShape: Qt.PointingHandCursor }
+                            TapHandler { onTapped: Store.call("thumbnail.use", {id: root.k.id, path: pt.dipakai ? "" : pt.modelData.path}) }
                         }
                     }
                 }
                 Txt { visible: tmb.pilihanT.length > 0; dim: true; font.pixelSize: 13; Layout.fillWidth: true
-                    text: root.terkunci ? "" : root.k && root.k.thumbnail ? "Yang bergaris tepi dipakai. Pencet gambar lain untuk mengganti." : "Belum ada yang dipakai. Pencet satu gambar." }
-                Isian { id: eThumb; visible: !root.terkunci; label: "Teks di gambar"; placeholder: tmb.pilihanT.length ? "Kosong = tanpa teks" : "Kosong = diambil dari hook klip ini"; enabled: !tmb.sibuk }
+                    text: root.k && root.k.thumbnail ? "Yang bergaris tepi dipakai. Pencet gambar lain untuk mengganti." : "Belum ada yang dipakai. Pencet satu gambar." }
+                Isian { id: eThumb; label: "Teks di gambar"; placeholder: tmb.pilihanT.length ? "Kosong = tanpa teks" : "Kosong = diambil dari hook klip ini"; enabled: !tmb.sibuk }
                 Flow { Layout.fillWidth: true; spacing: 8
-                    Btn { visible: !root.terkunci; primary: !tmb.pilihanT.length; ikon: "gambar"; enabled: !tmb.sibuk; text: tmb.sibuk ? "Membuat thumbnail…" : tmb.pilihanT.length ? "Buat lagi" : "Buat thumbnail"; onClicked: tmb.buat() }
+                    Btn { visible: tmb.terbit && !!root.k.thumbnail; primary: true; ikon: "unggah"; enabled: !tmb.sibuk; text: "Pasang di YouTube"; onClicked: tmb.kirim() }
+                    Btn { primary: !tmb.pilihanT.length; ikon: "gambar"; enabled: !tmb.sibuk; text: tmb.sibuk ? "Membuat thumbnail…" : tmb.pilihanT.length ? "Buat lagi" : "Buat thumbnail"; onClicked: tmb.buat() }
                     Btn { visible: tmb.pilihanT.length > 0; text: "Buka folder"; onClicked: Store.ask("link.open", {target: tmb.pilihanT[0].path.replace(/[\/\\][^\/\\]*$/, "")}) } }
             }
             Kartu {

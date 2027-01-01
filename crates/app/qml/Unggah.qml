@@ -62,7 +62,7 @@ Laman {
     property bool sibukThumb: false
     function buatThumb(i) {
         const p = daftar[i].path; sibukThumb = true
-        Store.ask("thumbnail.make", {path: p, text: daftar[i].title || "", count: 1, wide: true}, r => { sibukThumb = false; if (r.note) Store.gagal(r.note); const j = daftar.findIndex(v => v.path === p); if (j >= 0) ubah(j, {thumb: r.images[0].path}) }, e => { sibukThumb = false; Store.gagal(e) })
+        Store.ask("thumbnail.make", {path: p, text: daftar[i].title || "", count: 1, wide: !!daftar[i].regular}, r => { sibukThumb = false; if (r.note) Store.gagal(r.note); const j = daftar.findIndex(v => v.path === p); if (j >= 0) ubah(j, {thumb: r.images[0].path}) }, e => { sibukThumb = false; Store.gagal(e) })
     }
     PilihBerkas { id: ft; property int ke: -1; jenis: "foto"; onDipilih: p => root.ubah(ke, {thumb: p}) }
 
@@ -103,11 +103,11 @@ Laman {
                     Txt { dim: true; font.pixelSize: 13; text: Theme.jam(vd.v.duration) + ", " + Math.max(1, Math.round(vd.v.size / 1e6)) + " MB" }
                     Pill { text: vd.v.regular && !vd.v.shorts ? "Masuk ke Video YouTube" : vd.v.shorts && vd.v.parts > 1 ? "Jadi " + vd.v.parts + " Shorts" : "Masuk ke Shorts dan Reels"; kind: "accent" }
                     Txt { visible: !!vd.v.tidy && root.pilih.some(a => a.platform !== "youtube"); dim: true; font.pixelSize: 13; text: "Formatnya dirapikan otomatis untuk Facebook dan Instagram" }
-                    Btn { visible: root.youtube && !!vd.v.regular && !vd.v.shorts; text: vd.v.thumb ? "Ganti thumbnail" : "Pasang thumbnail"; ikon: "gambar"; onClicked: { ft.ke = vd.index; ft.open() } }
-                    Btn { visible: root.youtube && !!vd.v.regular && !vd.v.shorts; enabled: !root.sibukThumb; text: root.sibukThumb ? "Membuat thumbnail…" : "Buatkan thumbnail"; ikon: "kilau"; onClicked: root.buatThumb(vd.index) } }
+                    Btn { visible: root.youtube && !vd.v.shorts; text: vd.v.thumb ? "Ganti thumbnail" : "Pasang thumbnail"; ikon: "gambar"; onClicked: { ft.ke = vd.index; ft.open() } }
+                    Btn { visible: root.youtube && !vd.v.shorts; enabled: !root.sibukThumb; text: root.sibukThumb ? "Membuat thumbnail…" : "Buatkan thumbnail"; ikon: "kilau"; onClicked: root.buatThumb(vd.index) } }
                 Saklar { visible: !!vd.v.parts; Layout.fillWidth: true; checked: !!vd.v.shorts; onDiubah: on => root.ubah(vd.index, {shorts: on})
                     text: vd.v.parts > 1 ? "Jadikan " + vd.v.parts + " Shorts bersambung. YouTube membatasi Shorts 3 menit, jadi videonya dipecah di jeda bicara" : "Jadikan Shorts. Videonya dibuat tegak dengan latar buram" }
-                Image { visible: !!vd.v.thumb && !vd.v.shorts; source: vd.v.thumb ? Theme.url(vd.v.thumb) : ""; asynchronous: true; sourceSize.width: 320; fillMode: Image.PreserveAspectFit; Layout.preferredWidth: 160; Layout.preferredHeight: 90 }
+                Image { visible: !!vd.v.thumb && !vd.v.shorts; source: vd.v.thumb ? Theme.url(vd.v.thumb) : ""; asynchronous: true; sourceSize.width: 320; fillMode: Image.PreserveAspectFit; Layout.preferredWidth: vd.v.regular ? 160 : 90; Layout.preferredHeight: vd.v.regular ? 90 : 160 }
             }
         }
         Isian { id: isi; visible: root.daftar.length > 0; label: "Keterangan dan hashtag (boleh kosong)"; multi: true; tinggi: 80; placeholder: "Contoh: Momen paling lucu minggu ini #gaming" }

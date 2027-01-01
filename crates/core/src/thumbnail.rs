@@ -64,10 +64,12 @@ fn matte(path: &Path, img: &RgbImage) -> Result<Vec<f32>> {
     Ok(imageops::resize(&flat, w, h, FilterType::CatmullRom).into_raw().into_iter().map(|a| ((a - 0.2) / 0.7).clamp(0.0, 1.0)).collect())
 }
 
-async fn grab(s: &Settings, src: &str, t: f64, (w, h): (u32, u32)) -> Result<RgbImage> {
+/// Cuplikan seukuran `w`×`h`; `fit` = gambarnya utuh dengan pinggiran hitam, bukan dipotong.
+async fn grab(s: &Settings, src: &str, t: f64, (w, h): (u32, u32), fit: bool) -> Result<RgbImage> {
+    let shape = if fit { format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2") } else { format!("scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}") };
     let mut c = proc::cmd(&s.ffmpeg_path);
     c.args(["-v", "error", "-ss", &format!("{:.3}", t.max(0.0)), "-i", src, "-frames:v", "1", "-vf"])
-        .arg(format!("scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}")).args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+        .arg(shape).args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
     let o = proc::run(c, Duration::from_secs(60), "FFmpeg cuplikan").await?;
     RgbImage::from_raw(w, h, o.stdout).context("cuplikan video tidak terbaca")
 }
@@ -81,6 +83,8 @@ struct Shot {
     at: f64,
     face: Option<Cam>,
     score: f64,
+    /// Lebar dibanding tinggi, kalau sumbernya tegak atau kotak: sudah jadi klip, bukan footage mentah.
+    ready: Option<f64>,
 }
 
 fn luma(p: &Rgb<u8>) -> f64 {
@@ -120,12 +124,19 @@ fn moments(doc: &Doc, at: Option<f64>, n: usize) -> Vec<(String, f64, f64)> {
 
 async fn shots(s: &Settings, doc: &Doc, at: Option<f64>) -> Result<Vec<Shot>> {
     let size = (wajah::FRAME.0 as u32, wajah::FRAME.1 as u32);
+    let mut ratio = std::collections::HashMap::new();
+    for v in doc.video.iter().filter(|v| !v.src.is_empty()) {
+        if !ratio.contains_key(&v.src) {
+            let r = crate::render::probe(s, Path::new(&v.src)).await.ok().map(|m| m.width as f64 / m.height.max(1) as f64).filter(|r| *r < 1.3);
+            ratio.insert(v.src.clone(), r);
+        }
+    }
     let mut l = vec![];
     // Beberapa cuplikan sekaligus; mencari titiknya di video lebih lama daripada memeriksanya.
     for part in moments(doc, at, 24).chunks(4) {
         let jobs: Vec<_> = part.iter().cloned().map(|m| {
-            let s = s.clone();
-            tokio::spawn(async move { grab(&s, &m.0, m.1, size).await.map(|g| (m, g)) })
+            let (s, fit) = (s.clone(), ratio.get(&m.0).copied().flatten().is_some());
+            tokio::spawn(async move { grab(&s, &m.0, m.1, size, fit).await.map(|g| (m, g)) })
         }).collect();
         for j in jobs {
             l.extend(j.await?.ok());
@@ -135,7 +146,7 @@ async fn shots(s: &Settings, doc: &Doc, at: Option<f64>) -> Result<Vec<Shot>> {
     tokio::task::spawn_blocking(move || {
         let found = l.iter().map(|x| wajah::faces(x.1.as_raw())).collect::<Result<Vec<_>>>()?;
         // Kalau ada facecam, wajah di tempat lain (tokoh game, benda yang mirip wajah) diabaikan.
-        let cam = if at.is_none() { wajah::settled(&found).map(|c| c.0) } else { None };
+        let cam = if at.is_none() && ratio.values().all(Option::is_none) { wajah::settled(&found).map(|c| c.0) } else { None };
         let inside = |f: &wajah::Face| cam.is_none_or(|c| {
             let (x, y) = (f.at[0] + f.at[2] / 2.0, f.at[1] + f.at[3] / 2.0);
             x > c[0] && x < c[0] + c[2] && y > c[1] && y < c[1] + c[3]
@@ -148,7 +159,11 @@ async fn shots(s: &Settings, doc: &Doc, at: Option<f64>) -> Result<Vec<Shot>> {
                 None => (sharp(&img, [0.1, 0.1, 0.8, 0.8]) / 40.0).min(0.9),
             };
             // Reaksi biasanya di paruh akhir.
-            Shot { src, t, at: clip, face: face.map(|f| f.at), score: score + 0.3 * clip / last }
+            let ready = ratio.get(&src).copied().flatten();
+            // Pinggiran hitamnya dibuang dari hitungan letak wajah.
+            let part = ready.map_or(1.0, |r| r * size.1 as f64 / size.0 as f64);
+            let face = face.map(|f| [(f.at[0] - (1.0 - part) / 2.0) / part, f.at[1], f.at[2] / part, f.at[3]]);
+            Shot { src, t, at: clip, face, score: score + 0.3 * clip / last, ready }
         }).collect();
         out.sort_by(|a, b| b.score.total_cmp(&a.score));
         Ok(out)
@@ -502,8 +517,10 @@ pub async fn make(s: &Settings, doc: &Doc, dir: &Path, ask: &Ask, model: Option<
     let stamp = chrono::Utc::now().timestamp_millis();
     let mut out = vec![];
     for (i, x) in pick.into_iter().enumerate() {
-        let full = grab(s, &x.src, x.t, FULL).await?;
-        let (face, text, size, accent, model) = (x.face, ask.text.clone(), ask.size, ACCENTS[i % 3], model.clone());
+        let full = grab(s, &x.src, x.t, x.ready.map_or(FULL, |r| (1080, (1080.0 / r) as u32)), false).await?;
+        // Klip yang sudah jadi punya beberapa panel dan teks sendiri, jadi orangnya tidak dipotong.
+        let model = if x.ready.is_some() { None } else { model.clone() };
+        let (face, text, size, accent, model) = (x.face, ask.text.clone(), ask.size, ACCENTS[i % 3], model);
         let file = dir.join(format!("thumbnail-{stamp}-{}.jpg", i + 1));
         let to = file.clone();
         let cut = tokio::task::spawn_blocking(move || -> Result<bool> {
@@ -579,7 +596,7 @@ pub async fn run(db: &Mutex<Db>, s: &Settings, a: &Value) -> Result<Value> {
     let ask = Ask {
         at: a["at"].as_f64().filter(|t| t.is_finite() && *t >= 0.0),
         text: a["text"].as_str().map_or(text, |t| t.split_whitespace().take(8).collect::<Vec<_>>().join(" ").chars().take(60).collect()),
-        size: if wide { (1280, 720) } else { (1080, 1920) },
+        size: size(wide),
         count: a["count"].as_u64().unwrap_or(3).clamp(1, 4) as usize,
     };
     let dir = clip.map_or_else(|| crate::paths::data_dir().join("thumbnail"), |id| crate::pipeline::clip_dir(s, id).join("thumbnail"));
@@ -603,8 +620,13 @@ fn words(s: &Settings, hook: Option<&str>, title: Option<&str>) -> String {
     }
 }
 
-/// Dipakai automation sesudah video biasa selesai dirender. Kegagalannya tidak membatalkan videonya.
-pub async fn auto(ctx: &crate::pipeline::Ctx, cy: &str, clip: i64, doc: &Doc, hook: &str, title: &str) -> Option<Vec<Value>> {
+/// Mendatar untuk video biasa, tegak untuk Shorts.
+fn size(wide: bool) -> (u32, u32) {
+    if wide { (1280, 720) } else { (1080, 1920) }
+}
+
+/// Dipakai automation sesudah videonya selesai dirender. Kegagalannya tidak membatalkan videonya.
+pub async fn auto(ctx: &crate::pipeline::Ctx, cy: &str, clip: i64, doc: &Doc, hook: &str, title: &str, wide: bool) -> Option<Vec<Value>> {
     let s = &ctx.settings;
     ctx.say(cy, "cek", "info", "Membuat thumbnail dari momen dengan ekspresi paling jelas");
     let net = match ready().await {
@@ -614,7 +636,7 @@ pub async fn auto(ctx: &crate::pipeline::Ctx, cy: &str, clip: i64, doc: &Doc, ho
             None
         }
     };
-    let ask = Ask { at: None, text: words(s, Some(hook), Some(title)), size: (1280, 720), count: 3 };
+    let ask = Ask { at: None, text: words(s, Some(hook), Some(title)), size: size(wide), count: 3 };
     match make(s, doc, &crate::pipeline::clip_dir(s, clip).join("thumbnail"), &ask, net).await {
         Ok(l) => {
             ctx.say(cy, "cek", "ok", format!("{} pilihan thumbnail siap", l.len()));

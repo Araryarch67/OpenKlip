@@ -178,7 +178,8 @@ pub async fn tidy(s: &Settings, platform: &str, path: &Path, clip: i64) -> Resul
 /// Salinan thumbnail yang memenuhi batas YouTube: JPEG, paling besar 2 MB.
 pub fn thumbnail(path: &Path) -> Result<PathBuf> {
     let img = image::open(path).context("gambar thumbnail tidak bisa dibaca")?;
-    let img = image::DynamicImage::ImageRgb8(img.resize(1280, 1280, image::imageops::FilterType::Lanczos3).to_rgb8());
+    let (w, h) = if img.height() > img.width() { (1080, 1920) } else { (1280, 1280) };
+    let img = image::DynamicImage::ImageRgb8(img.resize(w, h, image::imageops::FilterType::Lanczos3).to_rgb8());
     let mut out = vec![];
     for q in [90, 75, 55] {
         out.clear();

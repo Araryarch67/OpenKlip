@@ -2247,7 +2247,7 @@ impl Engine {
             async move {
                 let r = async {
                     // Olah foto berat, jadi tidak di utas antarmuka.
-                    if name == "photo.process" || name == "thumbnail.make" || name == "brief.read" || name.starts_with("upload.") || name.starts_with("link.") || ["clip.storage", "learn.get", "saran.get", "editor.scopes"].contains(&name.as_str()) {
+                    if name == "photo.process" || name == "thumbnail.make" || name == "thumbnail.send" || name == "brief.read" || name.starts_with("upload.") || name.starts_with("link.") || ["clip.storage", "learn.get", "saran.get", "editor.scopes"].contains(&name.as_str()) {
                         return tokio::task::spawn_blocking(move || e.call(&name, &a)).await?;
                     }
                     let s = e.settings();
@@ -2827,6 +2827,10 @@ impl Engine {
                 return Ok(json!({"path":p,"w":w,"h":h}));
             }
             "thumbnail.make" => return self.rt.block_on(crate::thumbnail::run(&self.db, &self.settings(), a)),
+            "thumbnail.send" => {
+                let (s, clip) = (self.settings(), id(a)?);
+                return Ok(json!({"sent":self.rt.block_on(Poster { db: &self.db, settings: &s, hub: &self.hub }.send_thumbnail(clip))?}));
+            }
             "thumbnail.use" => crate::thumbnail::choose(&self.db(), id(a)?, text(a, "path"))?,
             "photo.save" => {
                 let doc = a["doc"].to_string();

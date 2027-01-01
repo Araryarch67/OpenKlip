@@ -100,6 +100,10 @@ async fn run_picks_newest_with_media_then_archive_then_exhausts() {
         assert_eq!((i.width, i.height, i.video_codec.as_str(), i.audio_codec.as_deref()), (1080, 1920, "h264", Some("aac")));
         assert!((30.0..=103.0).contains(&i.duration), "{}", i.duration);
         assert!(c.db.lock().unwrap().clip_doc(id).unwrap().is_some());
+        // Shorts juga punya thumbnail, bentuknya tegak.
+        let plan: serde_json::Value = serde_json::from_str(clip.plan_json.as_deref().unwrap()).unwrap();
+        assert_eq!(plan["thumbnails"].as_array().map(|l| l.len()), Some(3), "{}", plan["thumbnails"]);
+        assert_eq!(image::image_dimensions(plan["thumbnail"].as_str().unwrap()).unwrap(), (1080, 1920));
         // Posting belum aktif: tidak ada tugas publikasi.
         assert!(c.db.lock().unwrap().publications_for_clip(id).unwrap().is_empty());
         picked.push(clip.source_id.unwrap());

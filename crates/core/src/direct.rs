@@ -874,14 +874,18 @@ impl Poster<'_> {
     }
 
     async fn youtube_check(&self, p: &PublicationRow, it: &Item, id: &str) -> R<()> {
-        let v = self.hub.youtube(&p.account, &format!("videos?part=status&id={}", enc(id))).await?;
+        // Thumbnail Shorts hanya diterima setelah videonya selesai diproses.
+        let short = !it.long && it.thumb.is_some();
+        let v = self.hub.youtube(&p.account, &format!("videos?part=status{}&id={}", if short { ",processingDetails" } else { "" }, enc(id))).await?;
         let s = &v["items"][0]["status"];
+        let busy = short && v["items"][0]["processingDetails"]["processingStatus"] == "processing" && p.submitted_at.is_none_or(|t| Utc::now() - t < Duration::hours(1));
         match s["uploadStatus"].as_str().unwrap_or("") {
+            "processed" if busy => self.wait(p),
             "processed" => {
                 let now = text(&s["privacyStatus"]);
                 let extra = self.youtube_thumbnail(p, it, id).await;
                 let msg = if now == it.privacy || now.is_empty() { format!("Terbit ({})", privacy(&it.privacy)) } else { format!("Sudah masuk YouTube, tetapi YouTube menjadikannya {}", privacy(&now)) };
-                self.published(p, Some(youtube_url(id, it.long)), Some(id.into()), msg + extra)
+                self.published(p, Some(youtube_url(id, it.long)), Some(id.into()), msg + &extra)
             }
             "failed" => Err(Fail::Reject(format!("YouTube gagal memproses video: {}", text(&s["failureReason"])))),
             "rejected" => Err(Fail::Reject(format!("YouTube menolak video: {}", match s["rejectionReason"].as_str().unwrap_or("") {
@@ -897,22 +901,50 @@ impl Poster<'_> {
     }
 
     /// Pasang thumbnail; kegagalannya tidak membatalkan video yang sudah terbit.
-    async fn youtube_thumbnail(&self, p: &PublicationRow, it: &Item, id: &str) -> &'static str {
-        // Shorts memakai gambar dari videonya sendiri.
-        let Some(f) = it.thumb.as_ref().filter(|_| it.long) else { return "" };
-        let r = async {
-            let bytes = tokio::fs::read(f).await.map_err(reject)?;
-            let t = self.hub.token(&p.account).await?;
-            google(self.hub.http.post(format!("{}/upload/youtube/v3/thumbnails/set?uploadType=media&videoId={}", self.hub.hosts.youtube, enc(id)))
-                .bearer_auth(t).header(header::CONTENT_TYPE, mime(f)).body(bytes).timeout(Span::from_secs(120)).send().await?).await
-        };
-        match r.await {
-            Ok(_) => ". Thumbnail terpasang",
+    async fn youtube_thumbnail(&self, p: &PublicationRow, it: &Item, id: &str) -> String {
+        let Some(f) = &it.thumb else { return String::new() };
+        match self.put_thumbnail(&p.account, id, f).await {
+            Ok(()) => ". Thumbnail terpasang".into(),
             Err(e) => {
                 tracing::warn!("thumbnail {id}: {e}");
-                ". Thumbnail belum terpasang; YouTube hanya mengizinkannya untuk channel yang nomor HP-nya sudah diverifikasi"
+                format!(". Thumbnail belum terpasang: {e}")
             }
         }
+    }
+
+    async fn put_thumbnail(&self, account: &str, id: &str, file: &Path) -> R<()> {
+        let bytes = tokio::fs::read(file).await.map_err(|_| Fail::Reject("gambarnya sudah tidak ada. Buat atau pilih lagi".into()))?;
+        let t = self.hub.token(account).await?;
+        let r = self.hub.http.post(format!("{}/upload/youtube/v3/thumbnails/set?uploadType=media&videoId={}", self.hub.hosts.youtube, enc(id)))
+            .bearer_auth(t).header(header::CONTENT_TYPE, mime(file)).body(bytes).timeout(Span::from_secs(120)).send().await?;
+        let st = r.status().as_u16();
+        if (200..300).contains(&st) {
+            return Ok(());
+        }
+        let v = json_of(r).await?;
+        Err(match v["error"]["errors"][0]["reason"].as_str().unwrap_or("") {
+            "forbidden" => Fail::Reject("YouTube tidak mengizinkannya untuk channel ini. Verifikasi nomor HP channel di youtube.com/verify, lalu pasang lagi".into()),
+            "uploadRateLimitExceeded" => Fail::Quota("jatah thumbnail harian channel ini habis. Pasang lagi besok".into()),
+            _ => google_fail(st, &v),
+        })
+    }
+
+    /// Pasang thumbnail yang dipilih ke video YouTube yang sudah terbit. Mengembalikan jumlah video yang diganti.
+    pub async fn send_thumbnail(&self, clip: i64) -> Result<usize> {
+        let (it, l) = {
+            let db = self.db.lock().unwrap();
+            (item(&db.clip(clip)?.context("klip tidak ditemukan")?, self.settings), db.publications_for_clip(clip)?)
+        };
+        let f = it.thumb.context("pilih thumbnail-nya dulu")?;
+        let mut n = 0;
+        for p in l.iter().filter(|p| p.platform == "youtube" && p.status == S::Published.code() && is_own(&p.account)) {
+            let Some(id) = p.platform_post_id.as_deref().filter(|x| !x.is_empty()) else { continue };
+            self.put_thumbnail(&p.account, id, &f).await.map_err(|e| anyhow::anyhow!("Thumbnail belum terpasang: {e}"))?;
+            self.db.lock().unwrap().publication_event(&p.id, S::Published, "Thumbnail terpasang")?;
+            n += 1;
+        }
+        anyhow::ensure!(n > 0, "klip ini belum terbit di YouTube. Thumbnail-nya ikut terpasang saat diposting");
+        Ok(n)
     }
 
     /// Berkas yang diterima Facebook dan Instagram.

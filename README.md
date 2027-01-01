@@ -77,7 +77,7 @@ sudo apt install ffmpeg
 
 **Lainnya**
 - Menghapus banyak klip sekaligus, dan pembaruan aplikasi otomatis.
-- Thumbnail otomatis: wajah paling ekspresif dipotong dari latarnya di komputermu, lalu diberi teks pendek.
+- Thumbnail otomatis untuk Shorts dan video panjang: wajah paling ekspresif dipotong dari latarnya di komputermu, lalu diberi teks pendek.
 - Editor foto, pembuat animasi dari ide, remote dari HP, dan kendali lewat MCP.
 
 ## Menyambungkan akun

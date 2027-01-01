@@ -79,7 +79,7 @@ pub fn build(db: &Db, s: &Settings) -> Result<Value> {
     )?;
     let mut pubs = rows(
         db,
-        "SELECT id,clip_id,platform,status,post_url,retry_at,attempts,last_error,confirmed_at,
+        "SELECT id,clip_id,platform,account,status,post_url,retry_at,attempts,last_error,confirmed_at,
            (SELECT views FROM metrics m WHERE m.publication_id=publications.id ORDER BY m.id DESC LIMIT 1) AS views
          FROM publications WHERE clip_id IN (SELECT id FROM clips WHERE status<>'imported' ORDER BY id DESC LIMIT 120)",
         [],
@@ -181,6 +181,7 @@ mod tests {
         assert_eq!(v["runs"][0]["label"], "Memindai");
         assert_eq!(v["clips"][0]["segments"][0]["start"], 1);
         assert_eq!(v["clips"][0]["publications"][0]["platform_label"], "YouTube Shorts");
+        assert!(v["clips"][0]["publications"][0]["account"].is_string());
         assert_eq!(styles().as_array().unwrap().len(), anim::STYLES.len());
     }
 }
