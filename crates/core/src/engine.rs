@@ -447,7 +447,28 @@ impl Engine {
         Ok(())
     }
 
+    /// Automation yang boleh jalan sekarang menurut hari, jam, dan batas hariannya. Bila belum ada, kapan yang berikutnya.
+    fn due(&self, s: &Settings) -> (Vec<String>, Option<DateTime<Utc>>) {
+        let utc = |t: chrono::NaiveDateTime| t.and_local_timezone(chrono::Local).earliest().map_or_else(|| t.and_utc(), |x| x.with_timezone(&Utc));
+        let now = chrono::Local::now().naive_local();
+        let on = || s.automations.iter().filter(|a| a.enabled);
+        let db = self.db();
+        let l: Vec<String> = on().filter(|a| a.open_since(now).is_some_and(|t| a.per_day == 0 || db.clips_since(&a.id, utc(t)).is_ok_and(|n| n < a.per_day))).map(|a| a.id.clone()).collect();
+        let next = if l.is_empty() { on().filter_map(|a| a.next_open(now)).min().map(utc) } else { None };
+        (l, next)
+    }
+
+    fn accounts_named(&self) -> Result<Vec<(String, String)>> {
+        Ok(self.db().accounts()?.into_iter().map(|a| (a.id, a.name)).collect())
+    }
+
+    fn schedule_view(&self) -> Result<Value> {
+        let (s, paused) = { let st = self.st(); (st.settings.clone(), st.paused) };
+        Ok(crate::jadwal::view(&s, &self.accounts_named()?, chrono::Local::now().naive_local(), paused, self.schedule))
+    }
+
     fn schedule_tick(&self) {
+        let (due, opens) = self.due(&self.settings());
         let start = {
             let mut s = self.st();
             if !self.schedule || !s.settings.schedule_enabled || s.paused {
@@ -455,12 +476,23 @@ impl Engine {
                 false
             } else {
                 let now = Utc::now();
-                let next = *s.next_run.get_or_insert(now + Span::seconds(20));
+                let every = Span::minutes(s.settings.schedule_minutes as i64);
+                if let Some(t) = opens {
+                    // Belum waktunya siapa pun: tampilkan kapan yang berikutnya mulai.
+                    s.next_run = Some(t);
+                }
+                let closed = !s.settings.automations.is_empty() && due.is_empty();
+                let mut next = *s.next_run.get_or_insert(now + Span::seconds(20));
+                if !closed && next > now + every {
+                    // Jadwalnya baru saja diubah sehingga sekarang sudah waktunya.
+                    next = now + Span::seconds(20);
+                    s.next_run = Some(next);
+                }
                 let running: Vec<String> = s.jobs.iter().map(|j| j.who.clone()).collect();
                 let room = running.is_empty()
-                    || running.len() < s.settings.parallel_runs as usize && s.jobs.iter().all(|j| j.kind == "run") && s.settings.next_automation("", &running).is_some();
-                if now >= next && room {
-                    s.next_run = Some(now + Span::minutes(s.settings.schedule_minutes as i64));
+                    || running.len() < s.settings.parallel_runs as usize && s.jobs.iter().all(|j| j.kind == "run") && s.settings.next_automation("", &running, |a| due.contains(&a.id)).is_some();
+                if now >= next && room && !closed {
+                    s.next_run = Some(now + every);
                     true
                 } else {
                     false
@@ -727,7 +759,9 @@ impl Engine {
         let running: Vec<String> = self.st().jobs.iter().filter(|j| j.kind == "run").map(|j| j.who.clone()).collect();
         let s = &ctx.settings;
         let next = match which {
-            "" => s.next_automation(&last, &running),
+            "" if kind == "auto" => { let due = self.due(s).0; s.next_automation(&last, &running, |a| due.contains(&a.id)) }
+            // Diminta langsung oleh pengguna: yang terjadwal sekarang didahulukan, tapi harinya tidak menghalangi.
+            "" => { let due = self.due(s).0; s.next_automation(&last, &running, |a| due.contains(&a.id)).or_else(|| s.next_automation(&last, &running, |_| true)) }
             id => Some(s.automations.iter().find(|a| a.id == id && a.channels.iter().any(|c| s.channel(c).is_some())).context("pilih dulu channel untuk automation ini")?),
         }.map(|a| (a.id.clone(), a.name.clone()));
         if next.is_none() && !s.automations.is_empty() {
@@ -2296,6 +2330,22 @@ impl Engine {
                 self.st().paused = p;
             }
             "settings.save" => self.save_settings(a)?,
+            "automation.list" => return self.schedule_view(),
+            "automation.save" => {
+                let l = crate::jadwal::plan(&self.settings(), &self.accounts_named()?, a)?;
+                self.save_settings(&json!({"automations":l}))?;
+                return self.schedule_view();
+            }
+            "automation.delete" => {
+                let (i, mut l) = (text(a, "id"), self.settings().automations);
+                let n = l.len();
+                l.retain(|m| m.id != i);
+                if l.len() == n {
+                    bail!("automation tidak ditemukan. Lihat automation.list");
+                }
+                self.save_settings(&json!({"automations":l}))?;
+                return self.schedule_view();
+            }
             "phone.info" => return Ok(self.phone_info()),
             "phone.forget" => crate::phone::forget(self)?,
             "flow.list" => return Ok(json!(snapshot::cycles(&self.db())?)),
@@ -2952,6 +3002,34 @@ mod tests {
             set(by_user, hours, status);
             assert_eq!(e.posts_waiting(), want, "{by_user} {hours} {status}");
         }
+    }
+
+    #[test]
+    fn weekly_schedule_starts_only_what_is_due() {
+        use chrono::Datelike;
+        let e = bare(Settings { schedule_enabled: true, ai_planner: false, ..Default::default() });
+        let today = chrono::Local::now().weekday().number_from_monday();
+        let other = today % 7 + 1;
+        let v = e.call("automation.save", &json!({"channels":["windah"],"days":[other]})).unwrap();
+        let id = v["automations"][0]["id"].as_str().unwrap().to_string();
+        e.st().next_run = Some(Utc::now() - Span::minutes(1));
+        e.schedule_tick();
+        // Bukan harinya: tidak ada yang jalan, dan waktu berikutnya adalah harinya.
+        assert!(e.st().jobs.is_empty());
+        assert!(e.st().next_run.unwrap() > Utc::now() && e.due(&e.settings()).0.is_empty());
+        // Diubah ke hari ini: tidak menunggu sampai besok.
+        e.call("automation.save", &json!({"id":id,"days":[today],"per_day":1})).unwrap();
+        e.schedule_tick();
+        assert!(e.st().next_run.unwrap() < Utc::now() + Span::minutes(1));
+        assert_eq!(e.due(&e.settings()).0, [id.clone()]);
+        // Batas hariannya tercapai; klip yang gagal tidak dihitung.
+        let c = e.db().create_clip(None, "auto", None, None, None, "{}").unwrap();
+        e.db().conn.execute("UPDATE clips SET automation=?1,status='failed' WHERE id=?2", rusqlite::params![id, c]).unwrap();
+        assert_eq!(e.due(&e.settings()).0.len(), 1);
+        e.db().conn.execute("UPDATE clips SET status='ready' WHERE id=?1", [c]).unwrap();
+        assert!(e.due(&e.settings()).0.is_empty());
+        assert!(e.call("automation.delete", &json!({"id":"x"})).is_err());
+        assert_eq!(e.call("automation.delete", &json!({"id":id})).unwrap()["automations"], json!([]));
     }
 
     #[cfg(target_os = "linux")]

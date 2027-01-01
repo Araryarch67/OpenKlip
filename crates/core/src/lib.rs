@@ -1,6 +1,7 @@
 //! Inti OpenKlip: pemilihan kandidat, penyuntingan, SEO, dan antrean publikasi. Tanpa ketergantungan UI.
 
 pub mod clean;
+pub mod jadwal;
 pub mod learn;
 pub mod link;
 pub mod pace;

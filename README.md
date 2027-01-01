@@ -55,6 +55,7 @@ sudo apt install ffmpeg
 - **AI-mu yang jadi editornya.** OpenKlip menyiapkan draf dari template, lalu AI melihat gambar dan transkripnya, memoles potongan, zoom, dan efek lewat alat edit OpenKlip, dan menulis hook, judul, serta caption.
 - Skor SEO diperiksa sebelum render. Kalimat umum dan judul yang mirip klip sebelumnya ditolak dan ditulis ulang.
 - Beberapa automation bisa berjalan bersamaan tanpa memakai live yang sama.
+- **Jadwal per hari.** Misalnya Senin Windah, Selasa DEANKT, paling banyak dua klip sehari. Atur di halaman Automation, atau minta ke AI-mu: "susun jadwal seminggu".
 - Wajah di atas, gameplay di bawah, subtitle kinetik, efek suara, dan animasi penutup.
 - Tiap langkahnya terlihat, termasuk alasan sebuah live ditolak.
 - Menggabungkan beberapa klip jadi video panjang landscape.

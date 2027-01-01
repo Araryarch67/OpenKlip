@@ -81,7 +81,7 @@ Laman {
         if (!Store.settings.schedule_enabled) return "Manual, tidak berulang sendiri"
         if (!Store.next_run) return "Sebentar lagi"
         const s = Math.max(0, Math.round((new Date(Store.next_run).getTime() - sekarang) / 1000))
-        return "Mulai lagi dalam " + Theme.jam(s)
+        return s > 3 * 3600 ? "Jadwal berikutnya " + Theme.waktu(Store.next_run) : "Mulai lagi dalam " + Theme.jam(s)
     }
     aksi: [
         Btn { text: Store.settings.schedule_enabled ? Store.paused ? "Lanjutkan" : "Jeda" : "Nyalakan pengulangan"; ikon: Store.settings.schedule_enabled && !Store.paused ? "jeda" : "putar"

@@ -550,6 +550,11 @@ impl Db {
         Ok(self.conn.query_row("SELECT automation FROM runs WHERE id=?1", [run], |r| r.get(0))?)
     }
 
+    /// Klip yang dibuat automation ini sejak `since`, tanpa yang gagal.
+    pub fn clips_since(&self, automation: &str, since: DateTime<Utc>) -> Result<u32> {
+        Ok(self.conn.query_row("SELECT COUNT(*) FROM clips WHERE automation=?1 AND created_at>=?2 AND status!='failed'", params![automation, since], |r| r.get(0))?)
+    }
+
     pub fn clip_automation(&self, clip: i64) -> Result<String> {
         Ok(self.conn.query_row("SELECT automation FROM clips WHERE id=?1", [clip], |r| r.get(0))?)
     }

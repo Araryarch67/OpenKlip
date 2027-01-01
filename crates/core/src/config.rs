@@ -57,6 +57,13 @@ pub struct Automation {
     pub channels: Vec<String>,
     pub accounts: Vec<String>,
     pub enabled: bool,
+    /// Hari jalannya, 1 = Senin sampai 7 = Minggu. Kosong = setiap hari.
+    pub days: Vec<u8>,
+    /// Jam mulai dan selesai (`18:30`) menurut jam komputer. Kosong = sepanjang hari.
+    pub from: String,
+    pub until: String,
+    /// Paling banyak klip per hari; 0 = tanpa batas.
+    pub per_day: u32,
 }
 
 /// Versi lama menyimpan satu akun per platform sebagai teks.
@@ -318,6 +325,7 @@ impl Settings {
         for a in &self.automations {
             ensure!(!a.id.is_empty() && seen.insert(&a.id), "ID automation harus unik");
             ensure!(!a.name.trim().is_empty(), "nama automation masih kosong");
+            a.check()?;
         }
         let mut ids = std::collections::HashSet::new();
         for c in &self.channels {
@@ -361,9 +369,9 @@ impl Settings {
         s
     }
 
-    /// Automation berikutnya setelah `last` yang belum berjalan. `None` bila tidak ada yang siap.
-    pub fn next_automation(&self, last: &str, running: &[String]) -> Option<&Automation> {
-        let l: Vec<&Automation> = self.automations.iter().filter(|a| a.enabled && !running.contains(&a.id) && a.channels.iter().any(|c| self.channel(c).is_some())).collect();
+    /// Automation berikutnya setelah `last` yang belum berjalan dan lolos `due`. `None` bila tidak ada yang siap.
+    pub fn next_automation(&self, last: &str, running: &[String], due: impl Fn(&Automation) -> bool) -> Option<&Automation> {
+        let l: Vec<&Automation> = self.automations.iter().filter(|a| a.enabled && !running.contains(&a.id) && a.channels.iter().any(|c| self.channel(c).is_some()) && due(a)).collect();
         // Urutannya mengikuti daftar, walau yang terakhir jalan sudah dimatikan.
         let from = self.automations.iter().position(|a| a.id == last).map_or(0, |i| i + 1);
         l.iter().find(|a| self.automations.iter().position(|x| x.id == a.id) >= Some(from)).or(l.first()).copied()
