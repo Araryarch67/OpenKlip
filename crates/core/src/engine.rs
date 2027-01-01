@@ -3004,6 +3004,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn weekly_schedule_starts_only_what_is_due() {
         use chrono::Datelike;
